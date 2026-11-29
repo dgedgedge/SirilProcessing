@@ -411,6 +411,19 @@ class DocumentationSiteTests(unittest.TestCase):
             self.assertEqual(ordered, sources)
             self.assertEqual([section.source for section in tree], sources)
 
+    def test_agent_instructions_are_not_published(self) -> None:
+        """Les consignes d'agents sont exclues ; une page homonyme de docs reste publiée."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("AGENTS.md", "CLAUDE.md", ".agents/rules/code.md",
+                         ".claude/agents/a.md", "README.md", "docs/AGENTS.md"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("# Page\n", encoding="utf-8")
+            self.assertEqual(
+                builder.renderer.discover_markdown_files(root, root / "out"),
+                [Path("README.md"), Path("docs/AGENTS.md")],
+            )
+
     def test_project_navigation_targets_and_anchors_exist(self) -> None:
         """Les accès directs aux manuels et options restent valides après numérotation."""
         root = SCRIPT.parents[1]

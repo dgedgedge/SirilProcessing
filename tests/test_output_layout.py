@@ -107,7 +107,7 @@ def test_interrupted_numbered_history_is_resumable_without_guessing(tmp_path: Pa
 
 
 def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """La vraie orchestration range GHS/couleur et reprend leurs couches immuables."""
     from lib.final_render import AutoGHSFinalRenderer
@@ -139,7 +139,11 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
     args = argparse.Namespace(enable_gradient=False, enable_photometry=False, enable_aberration=False,
                               enable_deconvolution=False, enable_denoise=False, enable_autoghs=True,
                               enable_final_color=True, final_annotation=False, compute_backend='cpu')
-    result = PostProcessingProcessor().post_process(layout.image, layout.report, args)
+    with caplog.at_level('INFO'):
+        result = PostProcessingProcessor().post_process(layout.image, layout.report, args)
+    assert 'étape 06 : Rendu final AutoGHS' in caplog.text
+    assert 'étape 07 : Couleur finale adaptative' in caplog.text
+    assert 'étape 06 : Couleur finale' not in caplog.text
     assert Path(result['output_image']) == layout.root / 'M_31.fits'
     assert Path(result['output_ghs_image']) == layout.root / '06_autoghs/render.fits'
     assert layout.stage_report('final_color').is_file()

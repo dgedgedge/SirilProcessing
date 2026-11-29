@@ -1,0 +1,11 @@
+# Réglages Codex propres au projet (pris en compte si le projet est approuvé).
+
+[mcp_servers.board]
+command = "python3"
+args = [".agents/bin/board", "mcp"]
+# board_delegate peut charger le modèle local : au-delà des 60 s par défaut.
+tool_timeout_sec = 240
+
+# La CLI `board` s'exécute dans la sandbox : lui ouvrir le répertoire de données.
+[sandbox_workspace_write]
+writable_roots = ["~/.local/share/agent-board"]

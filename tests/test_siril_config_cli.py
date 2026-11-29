@@ -41,7 +41,8 @@ def test_postprocess_save_reload_and_override(tmp_path: Path) -> None:
     # L’aperçu de qualité est désormais produit même sans traitement actif.
     fits.writeto(image, np.zeros((64, 64), dtype=np.float32))
     command = [str(root / 'bin/postProcess.sh'), str(image), str(tmp_path / 'report.json'),
-               '--config', str(config_path), '--disable-gradient', '--disable-photometry', '--disable-denoise', '--disable-autoghs', '--disable-deconvolution']
+               '--config', str(config_path), '--disable-gradient', '--disable-photometry', '--disable-aberration',
+               '--disable-denoise', '--disable-autoghs', '--disable-deconvolution']
 
     def run(*options: str) -> str:
         """Exécute le lanceur avec les surcharges et retourne son journal de session."""

@@ -2,6 +2,8 @@
 
 [Rendu stellaire](star-rendering.md) · [Courbe globale](stellar-selection.md)
 
+Étape du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md).
+
 ## 1.1. Périmètre
 
 `lib.stellar_appearance.StellarAppearanceQuality` mesure le résultat de la

@@ -548,6 +548,9 @@ Quand le GPU est utilisable :
 Quand CuPy, CUDA ou le GPU NVIDIA ne sont pas disponibles, le script utilise le
 chemin CPU sans erreur pour l'utilisateur.
 
+Dans les deux cas, le script a pendant tout son traitement la
+[priorite du GPU](../postProcess/gpu-lease.md) sur le modele de langage local.
+
 CuPy n'est pas force dans `requirements.txt`, car le paquet a installer depend
 de la version CUDA disponible localement, par exemple `cupy-cuda12x` ou
 `cupy-cuda11x`.

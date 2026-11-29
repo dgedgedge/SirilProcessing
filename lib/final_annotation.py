@@ -63,7 +63,8 @@ class FinalImageAnnotator(processor):
     def acquisition_lines(header: fits.Header) -> list[str]:
         """Formate les cartes présentes, sans déduire le nombre ou la durée des poses.
 
-        EXPTIME est en secondes, CCD-TEMP en degrés Celsius. DATE-OBS est
+        EXPTIME est en secondes. Température, gain et offset sont affichés
+        avec les comptes de poses par StackingAnnotation. DATE-OBS est
         reproduite sans inventer de fuseau. Les valeurs numériques non finies
         sont omises ; ni STACKCNT ni LIVETIME ne sont totalisés sur une mosaïque.
         OBJECT n'est pas affiché : les noms célestes sont placés sur l'image.
@@ -73,8 +74,6 @@ class FinalImageAnnotator(processor):
             ("DATE-OBS", "Date", ""),
             ("TELESCOP", "Instrument", ""), ("INSTRUME", "Caméra", ""),
             ("FILTER", "Filtre", ""), ("EXPTIME", "Pose de référence", " s"),
-            ("GAIN", "Gain", ""), ("OFFSET", "Offset", ""),
-            ("CCD-TEMP", "Température capteur", " °C"),
         ):
             value = header.get(key)
             if value is None or isinstance(value, bool):
@@ -437,6 +436,15 @@ class FinalImageAnnotator(processor):
                 stacking = StackingAnnotation.describe(
                     acquisition_source if acquisition_source is not None else source
                 )
+                if not stacking['lines']:
+                    reference = StackingAnnotation.acquisition_text(dict(
+                        acquisition=StackingAnnotation.summarize_headers([header]),
+                        acquisition_reference=True,
+                    ))
+                    if reference:
+                        stacking['lines'].append('Images traitées : non renseigné | ' + reference)
+                if stacking['lines'] and lines == ['Informations non renseignées']:
+                    lines = []
                 lines.extend(stacking['lines'])
                 lines.append(self.aberration_line(treatments))
                 lines.append(self.restoration_line(treatments))

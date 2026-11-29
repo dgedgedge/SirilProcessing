@@ -389,13 +389,14 @@ def test_postprocessor_abstract_methods():
 
 
 def test_seq_postprocessor_initialization() -> None:
-    """La séquence conserve le gradient en tête et ajoute AutoGHS facultatif à la fin."""
+    """La séquence standard conserve l'ordre documenté, AutoGHS facultatif en dernier."""
     from lib.postprocess import _PostProcessorSequence, GradientExtractor
     
     seq_processor = _PostProcessorSequence()
     
-    # Vérifier que la liste des processeurs contient GradientExtractor
-    assert len(seq_processor.processors) == 5
+    assert [treatment.get_prefix() for treatment in seq_processor.processors] == [
+        'gradient', 'photometry', 'aberration', 'deconvolution', 'denoise', 'autoghs',
+    ]
     assert isinstance(seq_processor.processors[0], GradientExtractor)
     assert seq_processor.processors[-1].get_prefix() == 'autoghs'
     assert seq_processor.processors[-1].enabled_by_default
@@ -430,7 +431,7 @@ def test_wrapper_options_reach_processing(tmp_path, image_enabled):
     import subprocess
     root = Path(__file__).resolve().parents[1]
     _create_test_fits_file(tmp_path / "image.fit")
-    options = ["--gradient-method", "polynomial", "--disable-photometry", "--disable-denoise", "--disable-autoghs", "--disable-deconvolution", "--gradient-min-order", "2", "--gradient-max-order", "2",
+    options = ["--gradient-method", "polynomial", "--disable-photometry", "--disable-aberration", "--disable-denoise", "--disable-autoghs", "--disable-deconvolution", "--gradient-min-order", "2", "--gradient-max-order", "2",
                "--gradient-points", "7", "--gradient-sample-fraction", "0.1",
                "--gradient-max-samples", "80", "--gradient-output", "points"]
     if not image_enabled:
@@ -485,7 +486,7 @@ def test_disabled_gradient(tmp_path):
     parser = argparse.ArgumentParser()
     sequence.add_arguments(parser)
     assert sequence.post_process(tmp_path / "unused.fit", tmp_path / "report.json",
-                                 parser.parse_args(["--disable-gradient", "--disable-photometry", "--disable-denoise", "--disable-autoghs", "--disable-deconvolution"])) == {}
+                                 parser.parse_args(["--disable-gradient", "--disable-photometry", "--disable-aberration", "--disable-denoise", "--disable-autoghs", "--disable-deconvolution"])) == {}
     assert (tmp_path / "report.json").read_text() == "{}"
 
 
@@ -558,7 +559,8 @@ def test_wrapper_file_logging(tmp_path, failure, level):
     result = subprocess.run([
         str(root / "bin/postProcess.sh"), "image.fit", "report.json",
         "--log-level", level, "--no-gradient-measurement-image",
-        "--disable-photometry", "--disable-denoise", "--disable-autoghs", "--disable-deconvolution",
+        "--disable-photometry", "--disable-aberration", "--disable-denoise", "--disable-autoghs",
+        "--disable-deconvolution",
     ], cwd=tmp_path, env={**os.environ, "VENV_DIR": sys.prefix}, capture_output=True, text=True)
     assert result.returncode == (1 if failure else 0), result.stderr
     log = log_file.read_text()
@@ -581,7 +583,8 @@ def test_default_output_uses_general_name_and_indexed_files(
     root = Path(__file__).resolve().parents[1]
     _create_test_fits_file(tmp_path / 'target.fit')
     result = subprocess.run([sys.executable, str(root / 'bin/postProcess.py'), 'target.fit',
-                             '--disable-photometry', '--disable-denoise', '--disable-autoghs', '--disable-deconvolution',
+                             '--disable-photometry', '--disable-aberration', '--disable-denoise',
+                             '--disable-autoghs', '--disable-deconvolution',
                              *clarity_options], cwd=tmp_path,
                             env={**os.environ, 'VENV_DIR': sys.prefix}, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

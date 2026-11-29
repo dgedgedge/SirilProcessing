@@ -10,8 +10,8 @@ Les options de validation peuvent maintenant être sauvegardées et restaurées 
 
 - `--validate-darks` : Active la validation des fichiers darks (activée par défaut)
 - `--no-validate-darks` : Désactive la validation des fichiers darks
-- `--validation-report` : Génère un rapport détaillé de validation
-- `--no-validation-report` : Désactive la génération du rapport de validation
+- `--report` (`-R`) : Génère un rapport détaillé du traitement et de la validation effectués (désactivé par défaut)
+- `--no-report` : Désactive la génération du rapport
 - `--input-dirs DIR1 DIR2 ...` : Spécifie les répertoires d'entrée
 
 Sans valeur sauvegardée, `validate_darks` vaut `true`. Une valeur JSON explicite
@@ -24,10 +24,10 @@ une désactivation temporaire avec `--no-validate-darks` ne modifie pas le fichi
 
 ```bash
 # Activer la validation et le rapport, spécifier des répertoires
-python bin/darkLibUpdate.py --validate-darks --validation-report --input-dirs /path/to/darks1 /path/to/darks2 --save-config
+python bin/darkLibUpdate.py --validate-darks --report --input-dirs /path/to/darks1 /path/to/darks2 --save-config
 
 # Désactiver la validation
-python bin/darkLibUpdate.py --no-validate-darks --no-validation-report --save-config
+python bin/darkLibUpdate.py --no-validate-darks --no-report --save-config
 ```
 
 ### 2. Utiliser la configuration sauvegardée
@@ -57,7 +57,7 @@ python bin/darkLibUpdate.py --help
 # Configuration initiale (une seule fois)
 python bin/darkLibUpdate.py \
     --validate-darks \
-    --validation-report \
+    --report \
     --input-dirs /observatory/darks/session1 /observatory/darks/session2 \
     --save-config
 
@@ -72,7 +72,7 @@ python bin/darkLibUpdate.py --input-dirs /observatory/darks/session3
 
 ```bash
 # Désactiver la validation pour des traitements rapides
-python bin/darkLibUpdate.py --no-validate-darks --no-validation-report --save-config
+python bin/darkLibUpdate.py --no-validate-darks --no-report --save-config
 
 # Utilisation sans validation
 python bin/darkLibUpdate.py --input-dirs /path/to/darks
@@ -85,7 +85,7 @@ Les options sont sauvegardées dans `~/.siril_darklib_config.json` :
 ```json
 {
   "validate_darks": true,
-  "validation_report": true,
+  "report": true,
   "input_dirs": ["/path/to/darks1", "/path/to/darks2"],
   "...": "autres options..."
 }

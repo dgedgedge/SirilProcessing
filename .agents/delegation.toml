@@ -1,0 +1,149 @@
+# Politique de délégation, commune à tous les assistants et à tous les modèles.
+# Le moteur de la machine (adresse, modèle) est dans ~/.config/agent-board/engine.toml.
+#
+# engines : ordre d'essai. deterministic = sans LLM ; local = moteur local ;
+#   remote = rendre la main à l'assistant, avec le rôle à appliquer.
+# Le moteur local n'est utilisé que si `board bench` a validé la tâche pour ce
+#   modèle et cette version de la tâche (empreinte), avec le score min_score.
+# on_busy : remote = rendre la main tout de suite ; defer = reprendre plus tard.
+
+[defaults]
+max_input_chars = 48000    # environ 14 000 tokens
+max_output_tokens = 1500
+attempts = 2               # une seule correction après un contrôle refusé
+temperature = 0.2
+return_chars = 1500        # réponse transmise à l'assistant ; le reste à la demande
+on_busy = "remote"
+min_score = 0.8
+# Une tâche dont les productions récentes ne servent pas n'est plus déléguée.
+window = 10
+min_rated = 4
+min_useful = 0.5
+
+[tasks.handoff]
+role = "main"
+engines = ["deterministic"]
+
+[tasks.commit-message]
+role = "main"
+engines = ["local", "remote"]
+context = "diff"
+check = "commit"
+max_output_tokens = 500
+instructions = """
+Write a git commit message in English for the diff below.
+subject: imperative mood, at most 72 characters, no final period, no prefix.
+body: 1 to 5 short bullet points starting with "- ". Describe the resulting
+behaviour and why, using only facts visible in the diff. Do not mention tests
+being run, authors or line counts.
+"""
+schema = '''{"type":"object","required":["subject","body"],"additionalProperties":false,
+"properties":{"subject":{"type":"string","maxLength":72},"body":{"type":"string","maxLength":900}}}'''
+
+[tasks.change-summary]
+role = "main"
+engines = ["local", "remote"]
+context = "diff"
+check = "summary"
+instructions = """
+Résume en français les modifications du diff, une entrée par fichier significatif.
+file : chemin exact. change : une phrase, comportement avant et après si visible.
+impact : utilisateur, calcul, test, documentation ou interne. N'invente rien :
+uniquement ce que montre le diff. Au plus 12 entrées.
+"""
+schema = '''{"type":"object","required":["changes"],"additionalProperties":false,"properties":{"changes":{
+"type":"array","maxItems":12,"items":{"type":"object","required":["file","change","impact"],"additionalProperties":false,
+"properties":{"file":{"type":"string"},"change":{"type":"string","maxLength":300},
+"impact":{"enum":["utilisateur","calcul","test","documentation","interne"]}}}}}}'''
+
+[tasks.analysis]
+role = "main"
+engines = ["local", "remote"]
+context = "files"
+check = "quotes"
+instructions = """
+Réponds en français à la question, uniquement d'après les fichiers fournis.
+answer : réponse courte et précise (valeurs exactes). evidence : 1 à 3 extraits
+copiés mot pour mot des fichiers, qui prouvent la réponse. Si les fichiers ne
+permettent pas de répondre, answer vaut "INCONNU" et evidence est vide.
+"""
+schema = '''{"type":"object","required":["answer","evidence"],"additionalProperties":false,"properties":{
+"answer":{"type":"string","maxLength":800},"evidence":{"type":"array","maxItems":3,"items":{
+"type":"object","required":["file","quote"],"additionalProperties":false,
+"properties":{"file":{"type":"string"},"quote":{"type":"string","maxLength":240}}}}}}'''
+
+[tasks.code-prereview]
+role = "code-reviewer"
+engines = ["local", "remote"]
+context = "files"
+check = "findings"
+on_busy = "defer"
+instructions = """
+Cherche les défauts réels du code fourni : résultat faux, cas limite non traité,
+erreur masquée, ressource non libérée, contradiction avec la docstring. Ignore le
+style. findings : liste vide si tu ne vois aucun défaut certain. Pour chaque
+défaut : file, quote (la ligne fautive copiée mot pour mot), problem (une phrase :
+entrée qui échoue et conséquence).
+"""
+schema = '''{"type":"object","required":["findings"],"additionalProperties":false,"properties":{"findings":{
+"type":"array","maxItems":5,"items":{"type":"object","required":["file","quote","problem"],"additionalProperties":false,
+"properties":{"file":{"type":"string"},"quote":{"type":"string","maxLength":240},"problem":{"type":"string","maxLength":300}}}}}}'''
+
+[tasks.doc-prereview]
+role = "doc-reviewer"
+engines = ["local", "remote"]
+context = "files"
+check = "findings"
+on_busy = "defer"
+instructions = """
+Compare la page Markdown au code fourni. Signale uniquement les affirmations de la
+page contredites par le code : valeur par défaut, nom d'option, unité, chemin,
+comportement. findings : liste vide si tout concorde. Pour chaque défaut : file (la
+page), quote (la phrase de la page copiée mot pour mot), problem (ce que dit le code).
+"""
+schema = '''{"type":"object","required":["findings"],"additionalProperties":false,"properties":{"findings":{
+"type":"array","maxItems":5,"items":{"type":"object","required":["file","quote","problem"],"additionalProperties":false,
+"properties":{"file":{"type":"string"},"quote":{"type":"string","maxLength":240},"problem":{"type":"string","maxLength":300}}}}}}'''
+
+[tasks.doc-draft]
+role = "doc-writer"
+engines = ["local", "remote"]
+context = "section"
+check = "section"
+rules = [".agents/rules/documentation.md"]
+instructions = """
+Mets à jour la section Markdown fournie pour qu'elle décrive exactement le code
+fourni. Conserve le titre, le style, les liens et tout ce qui reste exact ; change
+le minimum. N'ajoute aucun fait absent du code. section : la section complète,
+titre compris.
+"""
+schema = '''{"type":"object","required":["section"],"additionalProperties":false,
+"properties":{"section":{"type":"string"}}}'''
+
+[tasks.test-draft]
+role = "main"
+engines = ["local", "remote"]
+context = "files"
+check = "tests"
+instructions = """
+Écris des tests pytest en Python pour la fonction demandée. Importe-la depuis son
+module réel, donné par le chemin du fichier (lib/x.py donne lib.x). Couvre un cas
+nominal, les limites et les erreurs levées, avec des valeurs attendues calculées
+d'après le code. Docstring courte en français par test. Aucun accès réseau, GPU ou
+fichier hors tmp_path. code : le fichier complet.
+"""
+schema = '''{"type":"object","required":["code"],"additionalProperties":false,"properties":{"code":{"type":"string"}}}'''
+
+[tasks.code-draft]
+role = "main"
+engines = ["local", "remote"]
+context = "files"
+check = "edits"
+instructions = """
+Réalise la modification demandée dans le seul fichier fourni, au minimum.
+edits : remplacements à appliquer dans l'ordre ; search est un extrait copié mot
+pour mot du fichier, unique, indentation comprise ; replace est son remplacement.
+"""
+schema = '''{"type":"object","required":["edits"],"additionalProperties":false,"properties":{"edits":{
+"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","required":["search","replace"],"additionalProperties":false,
+"properties":{"search":{"type":"string"},"replace":{"type":"string"}}}}}}'''

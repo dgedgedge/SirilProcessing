@@ -15,6 +15,7 @@ import argparse
 import logging
 import math
 import shutil
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -31,6 +32,11 @@ try:
     import cupy as cp
 except Exception:
     cp = None
+
+# Le script reste exécutable hors du répertoire du projet.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.gpu_lease import GpuLease  # noqa: E402
 
 
 FITS_EXTENSIONS = {".fit", ".fits", ".fts"}
@@ -1854,7 +1860,12 @@ def main() -> int:
     """Exécute la chaîne FITS vers GIF et retourne le code de sortie du programme."""
     args = parse_args()
     setup_logging(args.log_level)
+    with GpuLease():
+        return run(args)
 
+
+def run(args: argparse.Namespace) -> int:
+    """Traite les images selon les arguments résolus et retourne le code de sortie."""
     input_dir = Path(args.input_dir).expanduser().resolve()
     output = Path(args.output).expanduser().resolve()
     debug_dir = (

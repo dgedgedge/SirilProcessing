@@ -1944,8 +1944,12 @@ class PostProcessingProcessor(processor):
                     raise ValueError(
                         'La couleur finale exige les couches sans étoiles et étoiles AutoGHS'
                     )
+                color_report = (layout.stage_report('final_color') if layout
+                                else steps_dir / '06_final_color.json')
+                # Le bandeau reprend le numéro sous lequel les fichiers sont rangés.
+                color_stage = color_report.parent.name if layout else color_report.name
                 log_section(
-                    'Post-traitement — étape 06 : Couleur finale adaptative'
+                    f'Post-traitement — étape {color_stage[:2]} : Couleur finale adaptative'
                 )
                 if color_only:
                     logging.info(
@@ -1956,7 +1960,7 @@ class PostProcessingProcessor(processor):
                     )
                 results['final_color'] = FinalColorProcessor().post_process(
                     Path(branch['starless_image']),
-                    layout.stage_report('final_color') if layout else steps_dir / '06_final_color.json',
+                    color_report,
                     runtime, stars_path=Path(stars['output_image']),
                     headroom=autoghs.get('parameters', {}).get(
                         'ghs_headroom', .95,
@@ -1966,7 +1970,7 @@ class PostProcessingProcessor(processor):
                     ),
                 )
                 if layout:
-                    layout.write_summary(layout.stage_report('final_color'), results['final_color'])
+                    layout.write_summary(color_report, results['final_color'])
                 results['final_color']['upstream_chroma'] = autoghs.get(
                     'parameters', {},
                 ).get('ghs_chroma')

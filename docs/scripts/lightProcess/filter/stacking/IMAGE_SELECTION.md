@@ -2,8 +2,10 @@
 
 [Documentation](../../../../README.md) › [lightProcess](../../README.md) › [Filtrage](../README.md) › [Stacking](README.md)
 
+Étape du processus : [01 — calibration](../../../../process/01_calibration.md).
 
-Dernière vérification du code : 17 septembre 2026.
+
+Dernière vérification du code : 28 novembre 2026.
 
 Ce document décrit le comportement implémenté pour le stack final des lights.
 Il sert de référence à mettre à jour lors des changements de sélection, de
@@ -23,10 +25,20 @@ pondération ou de valeurs par défaut. Les limites des contrôles existants son
    plafond FWHM non pondérée, FWHM pondérée par seuil, rejet proportionnel FWHM,
    rondeur, nombre d’étoiles, puis profils stellaires (R80 et allongement cohérent).
 4. Calcul des pondérations FWHM et rondeur, uniquement sur les poses retenues.
-5. Analyse Drizzle, application de l’alignement aux entrées sélectionnées avec
+5. Analyse Drizzle et, après les éventuels dématriçage/réalignement robuste,
+   [astrométrie des seules poses retenues](ASTROMETRY.md). Tout échec provoque
+   un recalcul global par étoiles sur ces mêmes poses, avec référence choisie
+   selon la qualité mesurée, sans refaire les filtres de qualité.
+6. Application de l’alignement aux entrées sélectionnées avec
    `seqapplyreg -filter-included`, puis création des répétitions par liens vers
    les FITS alignés et empilement. Tout nouvel alignement,
    après dématriçage ou réalignement robuste, est contrôlé avant son application.
+7. Résolution astrométrique de l'image empilée pour les étapes suivantes ;
+   un échec final conserve le stack et reste distinct du statut initial.
+
+Si une seule pose survit à la sélection ou à un contrôle géométrique ultérieur,
+le [parcours de pose unique](SINGLE_EXPOSURE.md) remplace les étapes de séquence
+et d'empilement : copie, dématriçage individuel si nécessaire, résolution finale.
 
 Ce parcours unique s’applique aux appels CLI et Python, avec ou sans Drizzle.
 La sélection précède le rééchantillonnage pour travailler sur les mesures natives.

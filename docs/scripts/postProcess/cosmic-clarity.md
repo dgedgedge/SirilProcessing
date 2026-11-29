@@ -2,10 +2,12 @@
 
 [postProcess](README.md) · [Installation](../../INSTALLATION.md)
 
+Étape du processus : [05 — restauration](../../process/05_restoration.md).
+
 ## Installation et lancement
 
-Cosmic Clarity et Siril sont activés par défaut. Les étapes 03 (netteté) et
-04 (débruitage) évaluent séquentiellement leurs moteurs actifs ; GraXpert peut
+Cosmic Clarity et Siril sont activés par défaut. Les étapes de netteté
+et de débruitage évaluent séquentiellement leurs moteurs actifs ; GraXpert peut
 s’ajouter au débruitage lorsqu’il dispose de poids locaux valides. En mode fiable,
 la meilleure sortie acceptée de score positif est retenue. Les étapes gradient et
 photométrie, ainsi que les options d’activation, restent inchangées.
@@ -89,7 +91,7 @@ d'appariement, `--deconvolution-layer`, `--deconvolution-output` et
 `psf-size`, `psf-method`, `alpha`, `step`, `adaptive`, etc.) et
 `--denoise-modulation` n'agissent pas sur les réseaux.
 
-En netteté (`03_deconvolution`), les seuils d’appariement stellaires sont
+En netteté (`04_deconvolution`), les seuils d’appariement stellaires sont
 automatiques en mode `--quality-mode legacy` : ils sont estimés depuis le catalogue `before.tsv`
 (rayon en fonction de la FWHM médiane et nombre minimal de correspondances).
 La comparaison utilise le [contrôle commun](reference-stars.md) : minimum
@@ -108,7 +110,9 @@ Une intensité nulle désactive le calcul correspondant, mais ne dispense pas de
 contrôles d'acceptation : une netteté inchangée ne peut pas satisfaire le gain
 minimal demandé. Le débruitage sans amélioration rend l'image précédente.
 
-## Déroulé comparatif des étapes 03 et 04
+<a id="déroulé-comparatif-des-étapes-03-et-04"></a>
+
+## Déroulé comparatif des étapes 04 et 05
 
 Chaque étape de restauration évalue les moteurs actifs sur la même entrée :
 
@@ -125,8 +129,8 @@ Chaque étape de restauration évalue les moteurs actifs sur la même entrée :
    score de sélection, puis retient le meilleur score strictement positif en
    mode fiable. Un candidat de score nul ne bat pas l’image d’entrée.
 6. Si aucun candidat éligible ne bat l’identité :
-   - étape 03 → statut `no_safe_improvement` ;
-   - étape 04 → statut `rejected` ;
+   - étape 04, netteté → statut `no_safe_improvement` ;
+   - étape 05, débruitage → statut `rejected` ;
    et l’image d’entrée de l’étape est conservée.
 
 Le journal de niveau `INFO` indique, pour la déconvolution et le débruitage,
@@ -152,7 +156,7 @@ flowchart TD
     C --> D["Évaluer GraXpert si débruitage<br/>actif, sur l’entrée commune"]
     D --> E["Écarter erreurs et rejets ;<br/>scorer les candidats accepted"]
     E --> F{"Un score strictement positif ?"}
-    F -->|Oui| G["Publier le meilleur<br/>candidat vers 03/04_*.fits"]
+    F -->|Oui| G["Publier le meilleur<br/>candidat vers 04/05_*.fits"]
     F -->|Non| H["Conserver l’entrée"]
 ```
 
@@ -283,7 +287,7 @@ Si aucun candidat ne bat l’identité, l’image reçue est
 conservée. En mode fiable, un incident technique écarte ce moteur avec un audit et permet
 d’essayer les autres. Le mode `legacy` conserve les erreurs bloquantes historiques.
 
-Les rapports `03_deconvolution.json` et `04_denoise.json` rassemblent les
+Les rapports `04_deconvolution.json` et `05_denoise.json` rassemblent les
 évaluations et le choix final. Les rapports enfants Cosmic Clarity conservent
 le périphérique, la version de PyTorch, les empreintes des poids utilisés,
 les réglages, les mesures et les motifs de rejet. Chaque dossier de travail

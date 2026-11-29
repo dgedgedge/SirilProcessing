@@ -5,6 +5,8 @@
 
 `darkLibUpdate.py` et `darkLibUpdate.sh` regroupent les acquisitions de darks,
 contrôlent les groupes à traiter et produisent les masters de la bibliothèque.
+Ce travail précède le [processus de traitement](../../process/README.md) : les
+masters sont utilisés dans son étape [01 — calibration](../../process/01_calibration.md).
 
 <a id="utilisation-et-configuration"></a>
 

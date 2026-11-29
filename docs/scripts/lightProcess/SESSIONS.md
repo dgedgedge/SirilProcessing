@@ -2,6 +2,8 @@
 
 [Documentation](../../README.md) › [lightProcess](README.md)
 
+Étape du processus : [01 — calibration](../../process/01_calibration.md).
+
 Une **session** est chacun des répertoires fournis en paramètre à la commande.
 Une **sous-session** est un répertoire d’acquisition contenant `light/` ou
 `Light/`, avec éventuellement `flat/` ou `Flat/`. Les sous-sessions sont

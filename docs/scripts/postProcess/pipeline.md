@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › Pipeline commun
 
+Place dans le traitement : [processus en sept étapes](../../process/README.md).
+
 ## Responsabilité et interface
 
 [`PostProcessingProcessor`](../../../lib/postprocess.py) hérite de
@@ -11,7 +13,7 @@ diagnostics de qualité et du gradient, puis exports FITS et
 JPEG, puis annotation finale PNG. Les deux scripts appellent cette même classe en mémoire.
 
 La [couleur finale adaptative](final-color.md) est activée par défaut entre
-AutoGHS et les exports. Son rapport porte le numéro `06_final_color` ; elle
+AutoGHS et les exports. Son rapport autonome porte le numéro `06_final_color` ; elle
 réutilise le fond GHS et les étoiles rendues, puis recompose la sortie colorée.
 Les exports `_ghs.fits/.jpg` conservent le rendu avant saturation ; les sorties
 finales portent `_saturated.fits/.jpg` et `_saturated_annotated.png`.
@@ -78,11 +80,23 @@ Post-traitement — étape 01 : Correction du gradient
 ============================================================
 ```
 
-Les étapes standard suivantes sont `02 : Étalonnage photométrique des couleurs`,
-`03 : Comparaison des chaînes de restauration` et
-`05 : Rendu final AutoGHS et étoiles`. Les numéros correspondent aux rapports,
-même si une étape est désactivée. Sans comparaison des chaînes, la restauration
-se décline en `03 : Déconvolution` puis `04 : Débruitage`.
+L’exemple correspond à un lancement autonome. Les numéros suivent les rapports,
+même si une étape est désactivée ; dans l’arborescence numérotée, ils reprennent
+ceux des [répertoires du processus](../../process/README.md#etapes) :
+
+| Titre de l’étape | Lancement autonome | Arborescence numérotée |
+|---|---|---|
+| Correction du gradient | `01` | `03` |
+| Étalonnage photométrique des couleurs | `02` | `03` |
+| Aberration Remover | `03` | `04` |
+| Comparaison des chaînes de restauration | `04` | `05` |
+| Déconvolution, sans comparaison des chaînes | `04` | `05` |
+| Débruitage, sans comparaison des chaînes | `05` | `05` |
+| Rendu final AutoGHS et étoiles | `06` | `06` |
+| Couleur finale adaptative | `06` | `07` |
+
+En lancement autonome, la couleur partage le numéro `06` avec AutoGHS, comme son
+rapport `06_final_color.json`.
 Une étape désactivée n’affiche pas de bandeau. Les réglages, chemins d’entrée
 et diagnostics restent sous le titre de l’étape concernée.
 
@@ -157,7 +171,8 @@ reste possible en simulation.
 
 Avec lightProcess, le relais est `<sortie>/M33/02_mosaic/image.fits` et les
 traitements suivent [le plan numéroté](../lightProcess/output-layout.md) :
-photométrie sous `03_photometrie`, restauration sous `05_restoration`, GHS sous
+photométrie sous `03_photometrie`, correction optique sous
+`04_aberration_remover`, restauration sous `05_restoration`, GHS sous
 `06_autoghs` et couleur sous `07_color`. Le rapport global est
 `07_color/postprocess.json`, avec son journal et son manifeste de reprise.
 Le résultat publié est `<sortie>/M33/M33.fits`, accompagné du JPEG et du PNG

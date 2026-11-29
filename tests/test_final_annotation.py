@@ -49,10 +49,36 @@ def test_metadata_does_not_invent_mosaic_integration() -> None:
                           "GAIN": 0, "FILTER": " ", "CCD-TEMP": -15.0})
     lines = FinalImageAnnotator.acquisition_lines(header)
     assert "Pose de référence : 120 s" in lines
-    assert "Gain : 0" in lines
-    assert "Température capteur : -15 °C" in lines
+    assert not any('Gain' in line or 'Température' in line or 'Offset' in line for line in lines)
     assert not any("6120" in line or "51" in line or "Filtre" in line for line in lines)
     assert "Informations non renseignées" in FinalImageAnnotator.acquisition_lines(fits.Header())
+
+
+def test_panel_displays_initial_astrometry_failure(tmp_path: Path) -> None:
+    """Le PNG et son audit gardent l'échec initial malgré une résolution finale réussie."""
+    source = tmp_path / 'stack.fits'
+    source.touch()
+    source.with_suffix('.drizzle.json').write_text(json.dumps({
+        'status': 'completed', 'output': str(source),
+        'metadata': {'unique_inputs': 27},
+        'final_selection': {'independent_retained': 20},
+        'initial_astrometry': {'status': 'failed', 'fallback': 'star_registration'},
+        'final_astrometry': {'status': 'completed'},
+    }))
+    rendered = tmp_path / 'render.fits'
+    fits.writeto(rendered, np.full((3, 300, 600), .2, dtype='f4'),
+                 fits.Header({'SPNLIN': True}))
+    expected = 'Résolution astrométrique initiale : échec — alignement par étoiles'
+    report = tmp_path / 'annotation.json'
+    result = FinalImageAnnotator().post_process(
+        rendered, report, argparse.Namespace(annotation_objects=False),
+        acquisition_source=source,
+    )
+    assert result['status'] == 'SUCCESS'
+    assert expected in result['lines']
+    assert expected in json.loads(report.read_text())['lines']
+    with Image.open(result['output_annotated_image']) as image:
+        assert image.size == (600, 300)
 
 
 @pytest.mark.parametrize('status,label', [
@@ -314,5 +340,47 @@ def test_catalog_names_written_to_final_image(tmp_path: Path) -> None:
 def test_acquisition_lines_start_with_metadata_without_title() -> None:
     """Une seule métadonnée suffit et n'est pas précédée d'un titre technique."""
     assert FinalImageAnnotator.acquisition_lines(
-        fits.Header({'OBJECT': 'M33', 'GAIN': 125})
-    ) == ['Gain : 125']
+        fits.Header({'OBJECT': 'M33', 'INSTRUME': 'Camera', 'GAIN': 125})
+    ) == ['Caméra : Camera']
+
+
+def test_stack_settings_share_count_line_in_final_png(tmp_path: Path) -> None:
+    """Le PNG associe les réglages aux poses retenues, sans trois lignes indépendantes."""
+    from lib.stacking_annotation import StackingAnnotation
+
+    source = tmp_path / 'stack.fits'
+    source.touch()
+    source.with_suffix('.drizzle.json').write_text(json.dumps({
+        'status': 'completed', 'output': str(source),
+        'metadata': {'unique_inputs': 27},
+        'final_selection': {'independent_retained': 20},
+        'acquisition': StackingAnnotation.summarize_headers([
+            fits.Header({'CCD-TEMP': -15., 'GAIN': 100, 'OFFSET': 20}) for _ in range(20)
+        ]),
+    }))
+    rendered = tmp_path / 'render.fits'
+    fits.writeto(rendered, np.full((3, 300, 600), .2, dtype='f4'),
+                 fits.Header({'SPNLIN': True, 'CCD-TEMP': -99., 'GAIN': 999, 'OFFSET': 999}))
+    result = FinalImageAnnotator().post_process(
+        rendered, tmp_path / 'annotation.json', argparse.Namespace(annotation_objects=False),
+        acquisition_source=source,
+    )
+    expected = ('Images empilées (retenues/total) : 20/27 | '
+                'Température : -15 °C | Gain : 100 | Offset : 20')
+    assert expected in result['lines']
+    assert not any(line.startswith(('Gain', 'Offset', 'Température')) for line in result['lines'])
+    assert not any('999' in line or '-99' in line for line in result['lines'])
+    with Image.open(result['output_annotated_image']) as image:
+        assert image.size == (600, 300)
+
+
+def test_unknown_counts_keep_reference_settings_together(tmp_path: Path) -> None:
+    """Sans rapport, les réglages restent visibles et explicitement limités à la référence."""
+    rendered = tmp_path / 'render.fits'
+    fits.writeto(rendered, np.full((3, 200, 400), .2, dtype='f4'),
+                 fits.Header({'SPNLIN': True, 'CCD-TEMP': -15., 'GAIN': 0, 'OFFSET': 20}))
+    result = FinalImageAnnotator().post_process(
+        rendered, tmp_path / 'annotation.json', argparse.Namespace(annotation_objects=False),
+    )
+    assert ('Images traitées : non renseigné | Température (référence) : -15 °C | '
+            'Gain (référence) : 0 | Offset (référence) : 20') in result['lines']

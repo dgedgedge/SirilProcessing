@@ -2,6 +2,8 @@
 
 [Documentation](../../README.md) › [lightProcess](README.md)
 
+Étape du processus : [02 — mosaïque](../../process/02_mosaic.md).
+
 `--mosaic` demande une mosaïque à la suite des traitements des sessions.
 Il faut au moins deux sessions fournies en paramètre et deux résultats de
 stacking disponibles pour lancer cette étape. Plusieurs sous-sessions d’une

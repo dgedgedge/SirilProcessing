@@ -45,6 +45,7 @@
 | [restoration_preview.py](../../lib/restoration_preview.py) | Présenter les restaurations en JPEG AutoStretch avec une courbe commune aux candidats |
 | [restoration_summary.py](../../lib/restoration_summary.py) | Présenter les essais, contrôles et motifs de sélection dans les journaux et rapports |
 | [quality_preview.py](../../lib/quality_preview.py) | Illustrer les exclusions de qualité et les tuiles de ciel retenues |
+| [gpu_lease.py](../../lib/gpu_lease.py) | Donner aux traitements la priorité du GPU sur l’inférence locale, par verrous de fichiers |
 | [power_guard.py](../../lib/power_guard.py) | Fournir le contexte de performance et d’inhibition de veille D-Bus, activé uniquement par les scripts de lancement |
 | [graxpert_inference.py](../../lib/graxpert_inference.py) | Exécuter le modèle ONNX avec préservation des FITS |
 | [graxpert_models.py](../../lib/graxpert_models.py) | Acquérir et vérifier les poids à la demande |
@@ -58,6 +59,9 @@
 | [quality_filter.py](../../lib/quality_filter.py) | Centraliser les décisions de sélection, les contrôles d’alignement et les pondérations des poses |
 | [stellar_quality.py](../../lib/stellar_quality.py) | Mesurer la forme et l’étalement des étoiles dans les pixels des images |
 | [drizzle.py](../../lib/drizzle.py) | Évaluer l’intérêt du Drizzle et orchestrer les étapes du stacking |
+| [stack_astrometry.py](../../lib/stack_astrometry.py) | Résoudre les poses sélectionnées puis le stack, avec repli sur l’[alignement par étoiles](../scripts/lightProcess/filter/stacking/ASTROMETRY.md) |
+| [stack_coverage.py](../../lib/stack_coverage.py) | Recadrer le stack à la [zone couverte par toutes les poses](../scripts/lightProcess/filter/stacking/COVERAGE_CROP.md) |
+| [single_exposure.py](../../lib/single_exposure.py) | Publier la [pose unique](../scripts/lightProcess/filter/stacking/SINGLE_EXPOSURE.md) retenue, sans empilement |
 | [mosaic.py](../../lib/mosaic.py) | Organiser l’assemblage des champs en mosaïque |
 
 Les bibliothèques de représentation alimentent les traitements de calibration

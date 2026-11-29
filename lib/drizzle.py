@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+import argparse
 import json
 import logging
 import os
@@ -29,8 +30,12 @@ from lib.siril import SequenceImage, SirilSequence
 from lib.siril import Siril
 from lib.type_defs import ConfigMap, JSONReport
 from lib.siril_api import SirilCommand, command
+from lib.stack_astrometry import StackAstrometryProcessor
+from lib.stack_coverage import StackCoverageCropper
+from lib.single_exposure import SingleExposureProcessor
+from lib.stacking_annotation import StackingAnnotation
 
-QUALITY_PIPELINE_VERSION = 17
+QUALITY_PIPELINE_VERSION = 21
 
 
 def _registration_snapshot(images: Sequence[SequenceImage]) -> JSONReport:
@@ -684,6 +689,14 @@ def run_stack(
     counts at each selection boundary, with ordered quality/profile substeps;
     weighting repetitions never enter these counts. The local selection audit
     separates the complete inventory from poses admissible after registration.
+    Optional astrometry runs only on retained independent poses, immediately
+    before final resampling. Any partial solve triggers a global stellar
+    realignment. Final image astrometry is attempted even when the optional
+    pre-stack solve is disabled; its failure preserves the completed stack.
+    The stack is then cropped to the rectangle covered by every aligned pose,
+    since distortion correction can leave empty borders that framing=min keeps.
+    A sole surviving exposure bypasses sequence processing, Drizzle and stacking;
+    it is copied (individually demosaiced for CFA) then solved for downstream use.
     """
     log_section("Stacking — Alignement initial des images")
     if not siril.run_commands(
@@ -940,6 +953,9 @@ def run_stack(
         and resources["estimated_memory_bytes"] < available
     )
     decision = analyse(records, cfg, metadata, resources)
+    if not error and len(records) == 1:
+        decision['enabled'] = False
+        decision['decision'] = 'Image unique, sans empilement'
     supported, capability_dir = None, None
     if decision["enabled"]:
         log_section("Stacking — Vérification de la compatibilité Drizzle")
@@ -1089,7 +1105,9 @@ def run_stack(
         if decision["reason_details"]
         else "tous les critères sont satisfaits",
     )
-    if cfg.get("drizzle") == "off":
+    if len(records) == 1:
+        logging.info('Une seule pose retenue : Drizzle et empilement seront ignorés.')
+    elif cfg.get("drizzle") == "off":
         logging.info("Drizzle désactivé explicitement (mode off).")
     elif not decision["enabled"]:
         logging.info(
@@ -1198,6 +1216,49 @@ def run_stack(
         save()
         return False
 
+    def finish_single_exposure(number: int) -> bool:
+        """Transmet la seule pose survivante sans traitement de séquence.
+
+        Repart de sa source calibrée pour éviter toute interpolation inutile.
+        Préserve l'audit des rejets et, si un essai a déjà eu lieu, le statut
+        astrométrique initial. La résolution finale agit sur une copie distincte.
+        """
+        source = Path(sources_by_number[number])
+        log_section('Stacking — Image unique, empilement ignoré')
+        try:
+            prepared = SingleExposureProcessor(siril).post_process(
+                source, Path(str(output_path) + '.fits'),
+                argparse.Namespace(single_exposure_work_dir=stacking_dir / 'single_exposure'),
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            report['single_exposure_error'] = str(exc)
+            failed_stage()
+            raise
+        report.update(
+            stacking_skipped=True, single_exposure=prepared,
+            output=prepared['output_image'], status='completed',
+            final_selection=dict(independent_retained=1, effective_stack_entries=1,
+                                 sources=[str(source)]),
+        )
+        report.setdefault('initial_astrometry', dict(
+            status='skipped', reason='single_exposure', fallback=None,
+        ))
+        report['acquisition'] = StackingAnnotation.capture_acquisition([source])
+        if stack_report is not None:
+            stack_report.update(
+                kept_unique_for_stack=1, kept_effective_for_stack=1,
+                rejected_registration_quality=metadata['unique_inputs'] - 1,
+                weighted_extra_entries=0, stacking_skipped=True,
+            )
+        log_section('Stacking — Résolution astrométrique de l’image unique')
+        report['final_astrometry'] = StackAstrometryProcessor(siril).post_process(
+            Path(prepared['output_image']), stacking_dir / 'final_astrometry.json',
+        )
+        save()
+        return True
+
+    if len(allowed) == 1:
+        return finish_single_exposure(next(iter(allowed)))
     if supported is False and cfg.get("drizzle") == "force":
         logging.error("Drizzle forcé impossible : Siril 1.4 requis")
         return failed_stage()
@@ -1218,6 +1279,8 @@ def run_stack(
             prefix = f"debayer_{sequence}"
             if not validate_new_registration(prefix):
                 return False
+            if len(allowed) == 1:
+                return finish_single_exposure(next(iter(allowed)))
     if not decision["enabled"] and cfg.get("robust_realign", True):
         log_section("Stacking — Réalignement robuste")
         if not execute(
@@ -1231,6 +1294,35 @@ def run_stack(
         prefix = f"r_{prefix}"
         if not validate_new_registration(prefix):
             return False
+        if len(allowed) == 1:
+            return finish_single_exposure(next(iter(allowed)))
+    astrometry = StackAstrometryProcessor(siril)
+    report['initial_astrometry'] = dict(status='disabled', fallback=None)
+    if cfg.get('enable_stack_platesolve', True):
+        log_section("Stacking — Astrométrie des poses sélectionnées")
+        # Compact again after the optional CFA/robust branches: a failed
+        # solve must never resurrect an exposure rejected by those checks.
+        selected = SirilSequence.read(stacking_dir / f'{prefix}.seq')
+        selected = selected.selected_registration_copy()
+        selected.write()
+        try:
+            report['initial_astrometry'] = astrometry.post_process(
+                selected.path, stacking_dir / 'initial_astrometry.json',
+                argparse.Namespace(align_transform=cfg.get('align_transform', 'affine')),
+            )
+        except (RuntimeError, OSError, ValueError, np.linalg.LinAlgError) as exc:
+            audit = stacking_dir / 'initial_astrometry.json'
+            if audit.is_file():
+                report['initial_astrometry'] = json.loads(audit.read_text())
+            report['alignment_error'] = str(exc)
+            failed_stage()
+            raise
+        if report['initial_astrometry']['status'] == 'failed':
+            if not validate_new_registration(prefix):
+                return False
+            if len(allowed) == 1:
+                return finish_single_exposure(next(iter(allowed)))
+        save()
     log_section(
         "Stacking — Application de l’alignement"
         + (" avec Drizzle" if decision["enabled"] else "")
@@ -1256,6 +1348,9 @@ def run_stack(
         sources=sorted(final_sources),
     )
     report["final_selection"]["effective_stack_entries"] = final_entries
+    report['acquisition'] = StackingAnnotation.capture_acquisition(
+        Path(source) for source in final_sources
+    )
     if stack_report is not None:
         stack_report.update(
             kept_unique_for_stack=len(final_sources),
@@ -1280,6 +1375,20 @@ def run_stack(
                 for ext in (".fits", ".fit")
                 if Path(str(output_path) + ext).exists()
             )
+        )
+        log_section("Stacking — Recadrage à la zone couverte par toutes les poses")
+        try:
+            report['coverage_crop'] = StackCoverageCropper().post_process(
+                stacking_dir / f'r_{prefix}.seq', Path(report['output']),
+            )
+        except (OSError, ValueError) as exc:
+            # Le stack non recadré reste celui de Siril : l'échec est signalé
+            # dans le journal et le rapport, sans publier un recadrage douteux.
+            logging.warning('Recadrage à la zone couverte impossible : %s', exc)
+            report['coverage_crop'] = dict(status='failed', error=str(exc))
+        log_section("Stacking — Résolution astrométrique du stack final")
+        report['final_astrometry'] = astrometry.post_process(
+            Path(report['output']), stacking_dir / 'final_astrometry.json',
         )
     save()
     return success

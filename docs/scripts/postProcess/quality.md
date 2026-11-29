@@ -2,12 +2,14 @@
 
 [postProcess](README.md) · [Classes de restauration](restoration.md)
 
+Étape du processus : [05 — restauration](../../process/05_restoration.md).
+
 Les contrôles distinguent acceptation, classement et absence de mesure. Le mode
 `--quality-mode reliable`, par défaut, remplace le score de bruit sur les 40 %
 de pixels sombres par une mesure sur des masques fixes. `--quality-mode legacy`
 retrouve les métriques historiques, les règles d’appariement Clarity et le
-contrat historique des erreurs. L’ordre historique gradient → photométrie →
-netteté → débruitage reste inchangé hors compétition des chaînes.
+contrat historique des erreurs. Hors compétition des chaînes, l’ordre est gradient → photométrie →
+Aberration Remover → netteté → débruitage.
 
 ## Responsabilités
 
@@ -242,7 +244,7 @@ amont. Il nécessite les moteurs configurés ; l’exemple est une commande de
 lancement, pas une annonce de validation scientifique de M33.
 
 Les produits de comparaison des chaînes sont rangés directement dans
-`03_restoration_work/` : masques communs, opérations numérotées de débruitage et
+`04_restoration_work/` : masques communs, opérations numérotées de débruitage et
 netteté, avec les contrôles finaux dans le dossier du traitement évalué. Il n’y a
 pas de sous-niveau `001` autour de cet ensemble : la comparaison n’est pas une
 boucle de restauration successive. La réinitialisation à chaque lancement
@@ -303,22 +305,15 @@ uniquement le dossier concerné et refusent une source qui s’y trouve.
 Ces chemins sont vérifiés par tests avec moteurs simulés ; aucune nouvelle
 validation scientifique avec Siril ou les moteurs neuronaux n’est annoncée.
 
-Le modèle [Aberration Remover livré](aberration.md) ajoute par défaut une
-correction préalable des aberrations ; un chemin vide (`--aberration-model ""`)
-la désactive. Aberration Remover compte comme une étape de netteté : il est
-comparé seul ou suivi d'un débruitage, jamais associé à un autre moteur de
-netteté/déconvolution. Chaque chaîne comporte au plus deux traitements et ne
-répète aucun type : une netteté au plus, un débruitage au plus. L’option d’ordre
-inverse ne déplace jamais Aberration Remover après le débruitage.
+[Aberration Remover](aberration-stage.md) ne participe pas à cette comparaison :
+il possède sa propre étape, avant la restauration. Chaque chaîne comporte au plus
+deux traitements et ne répète aucun type : une netteté au plus, un débruitage au
+plus. Les chaînes à trois traitements sont interdites, y compris avec l’ordre
+inverse.
 
 Avec trois débruiteurs et deux moteurs de netteté, la liste contient 12 chaînes :
 identité, trois débruitages seuls, deux nettetés seules et six associations.
 `--restoration-reverse-order` ajoute les six associations inversées, soit 18.
-Avec Aberration Remover actif, on ajoute la correction seule et ses trois
-associations avec les débruiteurs : 16/22 chaînes au total. La correction
-n'est calculée qu'une fois sur la référence, puis sa sortie est réutilisée.
-Les associations Aberration Remover → autre netteté et toutes les chaînes à
-trois traitements sont interdites, y compris avec l'ordre inverse.
 Les activations `--disable-denoise` / `--disable-deconvolution` sont respectées.
 Il n’existe pas de plafond de candidats ni de classement préalable top-N.
 
@@ -326,9 +321,8 @@ Chaque opération passe ses contrôles locaux. Chaque chaîne admissible est
 ensuite réévaluée contre l’image commune : les gains stellaires et de bruit ne
 sont comptés qu’une fois. Un résultat nul ne bat pas l’identité. Les opérations
 identiques sont partagées selon l’empreinte de l’entrée effective, l’opération,
-la classe, les paramètres et les empreintes des dépendances présentes au début de cet appel. Sans échec ou recherche interne,
-Sans Aberration Remover, 11/17 exécutions de moteurs suffisent pour les 12/18
-variantes ; avec lui, 15/21 exécutions suffisent pour les 16/22 variantes. Le cache n’est
+la classe, les paramètres et les empreintes des dépendances présentes au début de cet appel. Sans échec ni recherche
+interne, 11/17 exécutions de moteurs suffisent pour les 12/18 variantes. Le cache n’est
 pas persistant entre lancements ; modèles et exécutables doivent rester fixes
 pendant un appel. Versions et empreintes disponibles sont conservées dans les
 rapports enfants. Les opérations GPU ne sont jamais lancées en parallèle.
@@ -336,7 +330,7 @@ rapports enfants. Les opérations GPU ne sont jamais lancées en parallèle.
 ### Synthèse des essais et des éliminations
 
 Le début du journal indique le mode réellement utilisé. En comparaison des
-chaînes, le journal INFO et `03_restoration_summary.txt` présentent chaque
+chaînes, le journal INFO et `04_restoration_summary.txt` présentent chaque
 variante, ses contrôles locaux, son contrôle final sur la référence commune,
 son score et le motif de son élimination ou de sa sélection. Le JSON contient
 la même synthèse dans `summary.rows` et son chemin dans `summary_path`.
@@ -374,7 +368,7 @@ comme des chaînes supplémentaires. Un audit écrit avant une erreur technique
 reste disponible dans le rapport de l’opération.
 
 Avec `--no-restoration-compare-chains`, les synthèses sont
-`03_deconvolution_summary.txt` et `04_denoise_summary.txt`. Elles portent la
+`04_deconvolution_summary.txt` et `05_denoise_summary.txt`. Elles portent la
 mention **ÉTAPE ISOLÉE** et précisent l’absence de classement global des chaînes.
 Les chemins des synthèses produites figurent aussi dans les résultats du journal.
 

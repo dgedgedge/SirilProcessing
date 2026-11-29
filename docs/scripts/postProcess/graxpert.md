@@ -2,6 +2,8 @@
 
 [postProcess](README.md) · [Qualité astrophotographique](quality.md)
 
+Étape du processus : [05 — restauration](../../process/05_restoration.md).
+
 Le débruitage utilise directement ONNX Runtime dans notre processus Python.
 `GraXpert-linux` ne traite pas les images utilisateur : il intervient seulement
 si un poids manque et n’est pas déjà disponible dans un cache GraXpert/Siril.

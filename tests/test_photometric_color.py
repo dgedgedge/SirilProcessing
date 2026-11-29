@@ -85,7 +85,8 @@ def test_object_resolution_and_all_options(rgb, tmp_path, monkeypatch, fake_siri
     monkeypatch.setattr('lib.postprocess.SkyCoord.from_name', resolver)
     original = rgb.read_bytes()
     output = tmp_path / 'colors' / 'M20.fits'
-    args = arguments('--enable-photometry', '--disable-gradient', '--photometry-object', 'M20',
+    args = arguments('--enable-photometry', '--disable-gradient', '--disable-aberration',
+                     '--photometry-object', 'M20',
                      '--photometry-focal', '750', '--photometry-pixelsize', '3.76',
                      '--photometry-force', '--photometry-noflip', '--photometry-downscale',
                      '--photometry-method', 'pcc',
@@ -125,7 +126,8 @@ def test_existing_header_and_explicit_coordinates(rgb, tmp_path, fake_siril, mon
 def test_photometry_explicitly_disabled(rgb, tmp_path, monkeypatch):
     factory = Mock(side_effect=AssertionError('Siril must not start'))
     monkeypatch.setattr('lib.postprocess.Siril', factory)
-    results = _PostProcessorSequence().post_process(rgb, tmp_path / 'report.json', arguments('--disable-photometry'))
+    results = _PostProcessorSequence().post_process(rgb, tmp_path / 'report.json',
+                                                    arguments('--disable-photometry', '--disable-aberration'))
     assert set(results) == {'gradient'}
     gradient = results['gradient']
     assert len(gradient['correction']['channels']) == 3

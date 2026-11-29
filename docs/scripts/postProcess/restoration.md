@@ -2,7 +2,10 @@
 
 [postProcess](README.md) · [Cosmic Clarity](cosmic-clarity.md)
 
-La séquence connaît les étapes gradient, photométrie, déconvolution et débruitage.
+Étape du processus : [05 — restauration](../../process/05_restoration.md).
+
+La séquence connaît les étapes gradient, photométrie, Aberration Remover,
+déconvolution et débruitage.
 Elle conserve leurs instances et ne sélectionne pas leurs moteurs internes.
 Par défaut, elle remplace les deux dernières étapes par
 `RestorationChainProcessor`. Chaque orchestrateur organise ses propres enfants.
@@ -44,7 +47,7 @@ positif pour battre l’identité. Les scores sont décrits dans
 [Cosmic Clarity](cosmic-clarity.md#score-de-sélection-utilisé), et les masques,
 incertitudes et états UNKNOWN dans [Qualité astrophotographique](quality.md).
 
-Avec Clarity, GraXpert et Aberration Remover désactivés, l’orchestrateur utilise
+Avec Clarity et GraXpert désactivés, l’orchestrateur utilise
 uniquement le moteur Siril.
 Le rapport historique direct reste disponible en mode `legacy`. Aucun moteur neuronal n’est créé. Un refus de déconvolution
 Siril permet d’évaluer l’autre candidat. En mode fiable, un échec technique d’un
@@ -75,7 +78,7 @@ result = SirilNoiseReductionProcessor().post_process(image, report, args)
 
 ## Sous-étapes dans les journaux
 
-À l’intérieur de l’étape principale `03`, les sous-étapes de restauration sont
+À l’intérieur de l’étape principale de restauration, les sous-étapes de restauration sont
 annoncées en INFO par un titre entre deux lignes de `-`. Les lignes de `=`
 restent réservées aux grandes étapes du pipeline.
 
@@ -216,8 +219,7 @@ modifier les FITS. `--no-restoration-previews` désactive ces exports.
 La limite de deux traitements s'applique à toutes les variantes de restauration :
 identité, moteur seul, ou une netteté associée à un débruitage. Deux nettetés,
 deux débruitages et les chaînes à trois étapes sont interdits. Aberration Remover
-participe à la catégorie netteté, en concurrence avec Siril et Cosmic Clarity ;
-il reste avant le débruitage lorsqu'il est utilisé.
+n'appartient pas à ces variantes : son étape précède la restauration.
 
 ## Comparer plusieurs répertoires de résultats
 

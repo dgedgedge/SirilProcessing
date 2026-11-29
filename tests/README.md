@@ -24,12 +24,76 @@ Tous les tests du projet se trouvent dans `tests/`. Le fichier `pytest.ini`
 définit ce répertoire comme point de découverte par défaut et rend les imports
 du projet accessibles aux tests.
 
+Les fichiers temporaires des tests sont écrits dans `tmp/pytest/`, ignoré par
+Git, et non dans `/tmp`, que le Siril Flatpak ne voit pas. `tests/conftest.py`
+y dirige `tmp_path`, `tempfile` et les sous-processus ; pytest y conserve ses
+trois dernières exécutions. Ne pas utiliser `--basetemp=tmp` : pytest viderait
+`tmp/`, qui contient d'autres essais. `test_temporary_directory.py` contrôle
+cette configuration.
+
+`test_stacking_annotation.py` vérifie aussi la lecture du statut explicite
+`initial_astrometry` : échec initial conservé malgré une résolution finale
+réussie, absence d'avertissement sans échec enregistré, relais et attribution
+par panneau de mosaïque, refus d'une provenance étrangère. Le test de rendu
+`test_panel_displays_initial_astrometry_failure` dans `test_final_annotation.py`
+génère un PNG sur FITS synthétique et contrôle les textes dans l'audit JSON.
+`test_stack_astrometry.py` couvre le moteur transactionnel : succès SIP,
+échecs total/partiel/géométrique, restauration des copies et des inclusions,
+repli global sur les seules poses sélectionnées, référence mesurée et numéros
+non contigus, erreur fatale du repli, résolution finale sans retournement et
+conservation du stack en cas d'échec. Les tests de calibration vérifient aussi
+que la sélection précède l'astrométrie et que le stack précède le solveur final.
+Avec `SIRIL_API_INTEGRATION=1`, `test_siril_api_integration.py` vérifie le repli
+réel sur des étoiles synthétiques. Son test de succès SIP reçoit deux poses
+réelles via `SIRIL_ASTROMETRY_IMAGES` (liste JSON de chemins), travaille sur
+des copies, vérifie `seqapplyreg` et contrôle les empreintes des sources.
+
+`test_stack_coverage.py` couvre le recadrage du stack à la zone couverte par
+toutes les poses : union des bords vides de plusieurs poses, ligne vide
+partielle, trou intérieur ignoré, coin en biseau et colonne vide le long d'un
+coin, images monochromes et NaN, poses exclues ou dupliquées, marge
+d'interpolation, décalage de `CRPIX`, extensions FITS conservées, fichier
+temporaire supprimé après un échec, erreurs de géométrie ou de bande, et
+intégration dans `run_stack` (résolution finale sur l'image recadrée, stack
+conservé en cas d'échec). Les poses sont des FITS synthétiques écrits dans
+`tmp_path`.
+
+`test_single_exposure.py` couvre le passage direct lorsqu'une pose unique
+survit à la sélection initiale ou à un contrôle géométrique ultérieur : CFA,
+monochrome, Drizzle forcé ignoré, pixels sources inchangés, audit des rejets et
+échec de dématriçage. Les deux scénarios réels `single_survivor` de
+`test_siril_api_integration.py` rejettent deux poses floues avant de publier
+la pose restante, sans commandes de séquence ni empilement.
+
+Les tests d'encart contrôlent également le regroupement température/gain/offset
+avec le comptage, les valeurs constantes et plages, les mesures partielles,
+les champs invalides, la valeur zéro réelle, la séparation des panneaux et
+le repli explicitement limité au FITS de référence sans provenance complète.
+
 `test_darkprocess.py` vérifie la validation des darks activée par défaut,
 la priorité CLI > JSON > défauts, l'absence d'écriture implicite du JSON et
 la transmission du contrôle lors d'un appel direct au traitement des groupes.
 Il vérifie aussi le défaut commun de température à 0,5 °C dans les darks et
 les lights et les surcharges JSON/CLI. `test_fits_info.py` contrôle l'effet de
 ce pas sur le regroupement, la correspondance et l'en-tête du master.
+
+`test_agent_delegation.py` couvre la [délégation](../docs/agents/DELEGATION.md) avec
+un faux moteur local : moteur absent, invalide ou en échec, évaluation exigée par
+modèle et version de tâche, contrôles et correction unique, interruption par un
+traitement, report et reprise, contexte filtré, écriture des productions, issues,
+arrêt des tâches inefficaces et migration de la base. `test_gpu_lease.py` couvre la
+[réservation GPU](../docs/scripts/postProcess/gpu-lease.md) : ordre des verrous,
+préemption, attente de libération, processus tué, cas dégradés, et activation par
+`lightProcess` (sauf `--dry-run`), `postProcess` (échec compris) et
+`solarEclipseGif`. Aucun GPU ni LLM
+n'est utilisé ; `conftest.py` désactive la réservation pour les autres tests.
+
+`test_agent_board.py` couvre le [tableau inter-agents](../docs/agents/BOARD.md) :
+règles de clôture et de relecture, journal en ajout seul, écritures de plusieurs
+processus, base en lecture seule, session MCP par un processus réel, réutilisation
+des contrôles, conditions de commit, contrôles documentaires, lecture des
+compteurs de tokens et concordance des adaptateurs Claude/Copilot et Codex. Les
+dépôts et données sont temporaires ; aucun LLM n'est appelé.
 
 ## Exécution
 
@@ -104,6 +168,11 @@ quatre combinaisons dark/flat, la reprise sans nouvel appel Siril, la simulation
 et l’arrêt après échec du master flat. Les détails de préparation restent en
 DEBUG. Les scénarios utilisent de petits FITS et simulent les produits Siril.
 
+`test_logging_utils.py` vérifie, avec une horloge simulée, le bilan des durées
+de fin de traitement : préparation, étapes principales incluant leurs
+sous-étapes, somme égale au total, format `H:MM:SS`, bilan écrit après un échec
+avec l'exception propagée, et aucun enregistrement hors de `track_steps`.
+
 `test_drizzle.py` vérifie l’ordre des bandeaux INFO du stacking sur les branches
 CFA standard et Drizzle forcé, ainsi que l’absence de titres pour les étapes
 non exécutées après un échec. `test_session_pipeline.py` vérifie les bandeaux
@@ -158,10 +227,10 @@ Les tests appellent directement les méthodes des moteurs de type `processor`.
 Les doubles de calcul sont injectés dans ces moteurs ; `test_restoration.py` contrôle leur
 orchestration sur la même entrée.
 
-Pour mesurer la couverture des deux modules sans créer d’artefact dans le dépôt :
+Pour mesurer la couverture des deux modules sans créer d’artefact suivi par Git :
 
 ```bash
-PIP_NO_INDEX=1 COVERAGE_FILE=/tmp/siril-refactoring.coverage \
+PIP_NO_INDEX=1 COVERAGE_FILE=tmp/siril-refactoring.coverage \
   .venv/bin/python -m pytest -q \
   --cov=lib.deconvolution --cov=lib.denoising \
   tests/test_deconvolution.py tests/test_denoising.py \
@@ -301,6 +370,20 @@ Le bonus du niveau à 0,8 reste distinct du bonus de hauteur à 0,875 ; son poid
 ne contourne pas les gardes de forme ou de contraste. Les ratios après
 l'épaulement autorisent un aplatissement homogène mais signalent les inversions,
 les ruptures isolées et les déplacements de l'épaulement.
+
+`test_ghs_shape_ratios.py` isole le comparateur par une fixture qui fournit des
+géométries déjà mesurées (pentes, rapports et bornes des régions). Il vérifie les
+valeurs attendues et pas seulement l'issue :
+- les motifs de refus exacts (signe, ordre, distorsion, rupture, épaulement) ;
+- l'avance de l'épaulement acceptée à 0,15 exactement ;
+- le coût réduit (poids 0,2) d'un raidissement terminal, alors qu'un
+  aplatissement terminal reste soumis aux règles normales ;
+- une inversion ou un rapport exagéré qui coûtent davantage que la somme des
+  bonus lumineux du score.
+
+Des mutations volontaires du comparateur ont été essayées : poids terminal à 1,
+inversion d'ordre non refusée, aplatissement terminal exempté et inversion
+gratuite. Chacune fait échouer au moins un de ces tests.
 
 ### Calage stellaire à 25 %
 
@@ -467,7 +550,7 @@ Les tests des utilitaires de profils locaux concernent le rejeu des archives,
 pas leur utilisation dans les nouveaux rendus.
 
 `test_stellar_appearance.py` vérifie les indicateurs purement diagnostiques :
-objectif exact de 25 %, populations inconnues aux bords, absence de candidat,
+objectif exact de 30 %, populations inconnues aux bords, absence de candidat,
 rayons et gradient gaussiens analytiques, comparaison d'une transition élargie,
 jupe Moffat plus étendue et conservation des pixels. Les objectifs sont non
 bloquants ; aucun seuil de netteté perceptuelle n'est inventé.

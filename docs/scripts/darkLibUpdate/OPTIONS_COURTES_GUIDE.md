@@ -91,8 +91,8 @@ python bin/darkLibUpdate.py \
 
 ### 4.3. Workflow de débogage
 ```bash
-# Mode verbose avec test
-python bin/darkLibUpdate.py -i /path/darks -l DEBUG -D -v -R
+# Mode verbose avec test : regroupement seul, ni validation ni rapport
+python bin/darkLibUpdate.py -i /path/darks -l DEBUG -D
 
 # Force le recalcul avec validation
 python bin/darkLibUpdate.py -i /path/darks -f -v -l INFO
@@ -107,11 +107,11 @@ python bin/darkLibUpdate.py -i /path/darks -f -v -l INFO
 
 ### 5.1. Session de validation
 ```bash
-# Analyser et valider sans traiter
-python bin/darkLibUpdate.py -i /new/darks -v -R -D
+# Vérifier le regroupement sans valider ni traiter
+python bin/darkLibUpdate.py -i /new/darks -l INFO -D
 
-# Traiter après validation
-python bin/darkLibUpdate.py -i /new/darks -v
+# Valider, traiter et afficher le rapport
+python bin/darkLibUpdate.py -i /new/darks -v -R
 ```
 
 <a id="configuration-initiale"></a>
@@ -141,7 +141,7 @@ Toutes les options ont maintenant des variables `dest` explicites qui correspond
 
 - `args.input_dirs` ← `-i/--input-dirs`
 - `args.validate_darks` ← `-v/--validate-darks`
-- `args.validation_report` ← `-R/--validation-report`
+- `args.report` ← `-R/--report`
 - etc.
 
 Cette explicité améliore la lisibilité du code et évite les erreurs de nommage automatique d'argparse.

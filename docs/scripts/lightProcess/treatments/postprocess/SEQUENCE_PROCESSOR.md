@@ -11,7 +11,7 @@ Par défaut, cette liste contient `GradientExtractor()`, `PhotometricColorCalibr
 `AutoGHSFinalRenderer()`. Le choix des moteurs
 appartient aux orchestrateurs des traitements. Par défaut,
 la séquence remplace les deux étapes de restauration par
-`RestorationChainProcessor`, après le gradient et la photométrie.
+`RestorationChainProcessor`, après le gradient, la photométrie et Aberration Remover.
 `--no-restoration-compare-chains` rétablit les comparaisons par étape.
 Le [rendu final AutoGHS](../../../postProcess/auto-ghs.md) reste après la
 restauration dans les deux modes et est activé par défaut ; `--disable-autoghs` conserve la sortie linéaire.
@@ -125,7 +125,7 @@ En usage Python autonome, la séquence écrit les rapports individuels dans
 `{ "prefixe": { ... }, ... }` au chemin demandé.
 Le CLI configure plutôt le dossier `<image>_postprocess/`, avec rapport
 global et FITS final au même niveau ; voir [les sorties de postProcess](../../../postProcess/README.md#rapports-images-et-journaux).
-En comparaison des chaînes, la clé `restoration` et `03_restoration.json`
+En comparaison des chaînes, la clé `restoration` et `04_restoration.json`
 remplacent les clés et rapports `deconvolution`/`denoise`.
 Le processeur peut aussi écrire son propre rapport pour permettre l'usage autonome.
 

@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › [AutoGHS](auto-ghs.md)
 
+Étape du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md).
+
 Les scores de régression globale décrits ici concernent le mode `line`,
 sélectionnable explicitement. Avec le [mode par défaut `piecewise`](ghs-histogram-shape.md),
 la passe remplace les bonus de pente moins raide et de RMS global par un

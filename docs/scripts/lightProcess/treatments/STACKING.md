@@ -2,6 +2,8 @@
 
 [Documentation](../../../README.md) › [lightProcess](../README.md) › [Traitements](README.md)
 
+Étape du processus : [01 — calibration](../../../process/01_calibration.md).
+
 
 ## Entrées compatibles
 
@@ -26,6 +28,12 @@ ne réduit pas les entrées ; la lecture ultérieure peut alors échouer.
 Une seule entrée compatible est retournée directement, sans exécuter les
 étapes de mesure, de filtrage ou d’empilement qui suivent.
 
+Si une seule pose reste **après** sélection ou contrôle géométrique ultérieur,
+le traitement saute les étapes de séquence et l'empilement. Il publie cette
+pose au chemin attendu, avec dématriçage individuel si elle est CFA, puis
+tente la résolution finale sur cette copie. Voir le
+[parcours d'une pose unique](../filter/stacking/SINGLE_EXPOSURE.md).
+
 ## Répertoires et étapes
 
 Les étapes sont directement sous `01_calibration/` ou son panneau, au même
@@ -34,10 +42,10 @@ niveau que `01_session/`. L’API sans racine explicite conserve son dossier
 
 | Dossier de travail | Traitement |
 |---|---|
-| `02_registration/` | Liens FITS et séquence `.seq`, détection des étoiles, astrométrie et alignement initial |
+| `02_registration/` | Liens FITS et séquence `.seq`, détection des étoiles et alignement initial par étoiles |
 | `03_quality/` | Copie indépendante des séquences, sélection, contrôle des profils et pondérations |
 | `04_drizzle/` | Contrôle préalable de démarrage/version Siril si Drizzle est choisi, sinon `SKIPPED.txt` |
-| `05_stacking/` | Application des transformations et empilement |
+| `05_stacking/` | Astrométrie des poses sélectionnées, repli éventuel, application des transformations, empilement et résolution finale |
 
 Le dossier `04_drizzle/` contient `04_drizzle.commands.json` et son journal lorsque
 Drizzle est retenu. Ce contrôle préalable ne teste pas les commandes de
@@ -55,11 +63,11 @@ Aucune commande `convert` n’est exécutée. La préparation ne modifie ni les
 pixels ni les en-têtes sources. Le générateur commun `Siril.prepare_commands`,
 appelé par `run_commands`, ajoute `setext fits` à chaque en-tête ;
 les corps de commandes n’ont plus à répéter ce réglage. Les images
-astrométriques remplacent ainsi les liens locaux `.fits` sans créer de
-doublons `.fit` : leur coexistence rendrait la séquence ambiguë. Les sources
-calibrées restent intactes. La préparation est testée sur FITS synthétiques ;
-le passage astrométrie → contrôle qualité a aussi été vérifié avec Siril 1.4.4
-sur deux copies de poses M31, sans doublon ni modification des copies sources.
+astrométriques sont préparées plus tard sur les seules poses retenues, sans
+créer de doublons `.fit` : leur coexistence rendrait la séquence ambiguë.
+Les sources calibrées restent intactes. La préparation est testée sur FITS
+synthétiques ; les essais astrométriques réels sont décrits dans
+[la référence astrométrie](../filter/stacking/ASTROMETRY.md#5-vérifications-et-limites).
 Voir la [documentation Siril sur les FITS et séquences](https://siril.readthedocs.io/en/stable/preprocessing/conversion.html).
 
 L’alignement initial est calculé sur toutes les entrées compatibles, avant
@@ -69,13 +77,18 @@ rejet de qualité et avant répétitions de pondération :
 setext fits
 cd <02_registration>
 seqfindstar <session>_
-seqplatesolve <session>_ -force -nocache -disto=ps_distortion
 register <session>_ -2pass -transf=<transformation>
 ```
 
-L’astrométrie dépend du réglage `enable_stack_platesolve` et la transformation
-est `affine` par défaut. Les mesures et matrices du `.seq` sont lues par le
+La transformation stellaire est `affine` par défaut. Les mesures et matrices du `.seq` sont lues par le
 modèle objet de séquence ; elles ne sont pas recalculées par Python.
+
+Après sélection qualité et les éventuelles étapes CFA/robustes, le réglage
+`enable_stack_platesolve` commande une tentative astrométrique complète sur les
+seules poses restantes. En cas d'échec, toutes sont proposées à un nouvel
+alignement par étoiles, sans réintroduire les poses rejetées. La référence est
+choisie par qualité mesurée. La résolution du FITS empilé est ensuite tentée
+indépendamment. Voir [algorithme, repli, rapports et limites](../filter/stacking/ASTROMETRY.md).
 
 ## Bandeaux de progression
 
@@ -83,7 +96,8 @@ Le début du stacking d’une session et chacune de ses étapes sont annoncés e
 INFO par un titre entre deux lignes de `=`. Le format est commun au
 [post-traitement](../../postProcess/pipeline.md#bandeaux-du-journal). Les messages
 sont enregistrés dans la console et dans l’unique journal de stacking de la
-session fournie, `<travail>/<session>/stacking/<session>_stacking.log`. Les
+session fournie, `stacking.log` à côté des étapes (API sans racine explicite :
+`<travail>/<session>/stacking/<session>_stacking.log`). Les
 journaux de ses sous-sessions restent réservés à leur calibration ; les
 événements du stack global ne sont pas recopiés dans ces journaux.
 
@@ -108,9 +122,14 @@ Les titres suivent l’ordre du calcul :
 | Vérification de la compatibilité Drizzle | Si l’analyse sélectionne Drizzle |
 | Dématriçage et réalignement CFA | Branche standard avec sources CFA |
 | Réalignement robuste | Branche standard avec réalignement robuste actif |
+| Astrométrie des poses sélectionnées | Si `enable_stack_platesolve` est actif, après les sélections |
+| Image unique, empilement ignoré | Une seule pose retenue, avant toute nouvelle étape de séquence |
 | Application de l’alignement, avec la mention `avec Drizzle` si actif | Avant le rééchantillonnage final |
 | Préparation des pondérations finales | Après réussite de l’application de l’alignement |
 | Empilement final | Après préparation réussie de la séquence finale |
+| Recadrage à la zone couverte par toutes les poses | Après réussite de l'empilement |
+| Résolution astrométrique du stack final | Après réussite de l'empilement, même si l'essai initial est désactivé |
+| Résolution astrométrique de l’image unique | Après publication d'une pose unique issue de la sélection |
 
 Les étapes optionnelles ou non atteintes après un échec n’affichent pas de
 bandeau. Si le résultat est déjà à jour, le script annonce
@@ -140,7 +159,9 @@ porte sur les poses sélectionnées. Les modes `off`, `auto` et `force` sont
 décrits dans [la référence Drizzle](../filter/stacking/DRIZZLE_SPECIFICATION.md).
 
 Lorsque Drizzle est actif, les transformations initiales contrôlées sont
-appliquées avec ses paramètres. Dans la branche standard, une source CFA est
+remplacées par les transformations astrométriques si l'essai complet réussit,
+ou recalculées par étoiles en cas de repli, puis appliquées avec ses paramètres.
+Dans la branche standard, une source CFA est
 dématricée puis réalignée dans `04_debayer_registration.commands.json`. Le `.seq` produit
 est contrôlé avant d’appliquer cette transformation. La séquence de travail est
 réduite aux poses indépendantes retenues avant le dématriçage ; les fichiers
@@ -166,9 +187,11 @@ sélectionnées sur leur champ commun à partir des données d’alignement,
 avant l’empilement. Ce cadrage s’applique aussi au premier rééchantillonnage
 du réalignement robuste, pour éviter de conserver les bordures du champ étendu.
 
-Le recadrage est donc assuré par Siril via
-`seqapplyreg <séquence> -filter-included -framing=min`. Il n’y a pas d’étape
-de crop Python après le stack. Les images rejetées avant chaque application
+Le recadrage principal est assuré par Siril via
+`seqapplyreg <séquence> -filter-included -framing=min`. Ce cadrage ignore la
+correction des distorsions appliquée après une astrométrie réussie ; le stack
+est donc ensuite [recadré à la zone couverte par toutes les poses](../filter/stacking/COVERAGE_CROP.md),
+ce qui retire les bords vides résiduels de quelques pixels. Les images rejetées avant chaque application
 des transformations ne participent pas à son cadrage. Un rejet ultérieur ne
 peut pas restituer une zone déjà retirée lors d’un cadrage précédent.
 La mosaïque optionnelle conserve son cadrage `max`, adapté à l’assemblage

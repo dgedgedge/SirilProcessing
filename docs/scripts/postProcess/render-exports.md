@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › [AutoGHS](auto-ghs.md) › Exports
 
+Étapes du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md), [07 — couleur et publication](../../process/07_color.md).
+
 ## Responsabilités et interfaces
 
 [`lib/render_exports.py`](../../../lib/render_exports.py) présente des rendus

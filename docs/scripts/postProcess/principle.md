@@ -4,12 +4,10 @@
 
 ## 1. Vue d'ensemble
 
-postProcess reçoit le stack ou la mosaïque linéaire avec étoiles. Les étapes
-actives corrigent le gradient, étalonnent les couleurs et sélectionnent une
-restauration. AutoGHS sépare ensuite le fond et les étoiles pour adapter leur
-rendu séparément. La couleur finale renforce le fond étiré avant de produire
-une nouvelle image complète avec les étoiles, puis viennent les exports et
-l'annotation.
+postProcess exécute les étapes 03 à 07 du
+[processus de traitement](../../process/README.md), qui décrit leur rôle et leur
+enchaînement. Cette page détaille les échanges d'images entre les traitements,
+en particulier les deux couches étirées et leurs recompositions.
 
 Ce parcours est commun au lancement autonome et à l'enchaînement depuis
 lightProcess. Le [manuel d'utilisation](README.md#manuel-dutilisation) décrit

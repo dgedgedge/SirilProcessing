@@ -7,6 +7,12 @@
 composée d’une ou plusieurs sous-sessions. Cet ensemble décrit leur utilisation
 et le détail des traitements effectués.
 
+Le [processus de traitement](../../process/README.md) présente l’ensemble du
+parcours. lightProcess exécute les étapes
+[01 — calibration](../../process/01_calibration.md) et
+[02 — mosaïque](../../process/02_mosaic.md), puis enchaîne par défaut les étapes
+03 à 07 avec [postProcess](../postProcess/README.md).
+
 <a id="utilisation"></a>
 
 <a id="manuel-d-utilisation"></a>
@@ -66,8 +72,9 @@ le résultat avec la nouvelle extension. Voir [les sorties](treatments/OUTPUTS.m
 
 ## 3. Traitements détaillés
 
-Le [parcours de traitement](treatments/README.md) relie les étapes dans leur
-ordre d’exécution :
+Le [processus](../../process/README.md#etapes) décrit les étapes à haut niveau.
+Le [parcours de traitement](treatments/README.md) détaille leur exécution,
+dans cet ordre :
 
 1. [Découverte, regroupement et calibration](treatments/CALIBRATION.md), avec sélection du dark local unique (`dark/` ou `Dark/`) avant la bibliothèque.
 2. [Filtrage et stacking](filter/stacking/README.md), dont la

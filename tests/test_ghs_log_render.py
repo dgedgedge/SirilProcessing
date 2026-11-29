@@ -206,3 +206,19 @@ def test_assessment_does_not_certify_a_peak_above_the_allowed_quarter() -> None:
     assert result['profile']['regression_floor']['achieved']
     assert result['profile']['peak'] >= .25
     assert not result['targets_achieved']
+
+
+@pytest.mark.parametrize('preserve', [False, True])
+def test_length_engine_diffuse_override_accepts_common_search_signature(preserve: bool) -> None:
+    """La recherche commune transmet allow_weak_preservation à la surcharge.
+
+    Régression : l'appel par mot-clé de QuartileGHSProcessor levait TypeError
+    en mode ``line`` ; le moteur de longueur reporte toujours ce contrôle.
+    """
+    before = dict(diffuse_median=.5, sky_median=.1)
+    after = dict(diffuse_median=.1, sky_median=.1)
+    processor = LogSpanGHSProcessor()
+    assert processor.diffuse_rejections(before, after, allow_weak_preservation=preserve) == []
+    assert processor.diffuse_rejections(before, after) == []
+    # La garde commune, elle, refuse toujours cette baisse du diffus.
+    assert QuartileGHSProcessor.diffuse_rejections(before, after)

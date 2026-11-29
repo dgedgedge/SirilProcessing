@@ -49,7 +49,7 @@ hot_pixels_percent = 100 * np.sum(data > hot_threshold) / data.size
 - ✅ **Métriques robustes** : MAD/median + (p90-p10)/median + mean+3σ
 
 ### lib/darkprocess.py
-- ✅ **generate_validation_report()** : affichage des métriques simplifiées
+- ✅ **generate_processing_report()** : affichage des métriques simplifiées
 - ✅ **Messages mis à jour** : MAD/median, (p90-p10)/median, pixels chauds mean+3σ
 
 ## Comparaison des performances
@@ -82,7 +82,7 @@ python3 bin/darkLibUpdate.py --validate-darks --input-dirs /path/to/darks
 
 ### Rapport détaillé
 ```bash
-python3 bin/darkLibUpdate.py --validation-report --input-dirs /path/to/darks
+python3 bin/darkLibUpdate.py --report --input-dirs /path/to/darks
 ```
 
 ### Seuils personnalisés (dans le code)

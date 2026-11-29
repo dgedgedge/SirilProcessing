@@ -1,0 +1,49 @@
+# Contrôles déterministes de `board`. Commandes exécutées depuis la racine.
+# Un succès est réutilisé tant que les fichiers `inputs` (hors `exclude`),
+# la commande, l'environnement Python et les variables `env` sont inchangés.
+
+[checks.tests-impacted]
+# Les fichiers de tests concernés remplacent {impacted} ; rien à faire si vide.
+command = [".venv/bin/python", "-m", "pytest", "-q", "{impacted}"]
+inputs = ["*"]
+# Seuls les tests de tests-docs lisent ces fichiers.
+exclude = ["docs/*", "README.md", "AGENTS.md", "CLAUDE.md", "tests/README.md", "mkdocs.yml",
+           ".github/*", ".agents/rules/*", ".agents/roles/*", ".agents/skills/*"]
+env = ["SIRIL_API_INTEGRATION", "SIRIL_ASTROMETRY_IMAGES"]
+modes = ["standard"]
+satisfied_by = "tests-full"
+
+[checks.tests-full]
+# test_regression_summary relance toute la suite : exclu pour ne pas la doubler.
+command = [".venv/bin/python", "-m", "pytest", "-q", "--ignore=tests/test_regression_summary.py"]
+inputs = ["*"]
+env = ["SIRIL_API_INTEGRATION", "SIRIL_ASTROMETRY_IMAGES"]
+modes = ["release"]
+
+[checks.tests-docs]
+# Rapide : vérifie documentation, adaptateurs et tableau inter-agents.
+command = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_docs_html.py",
+           "tests/test_documentation_site.py", "tests/test_agent_board.py",
+           "tests/test_agent_delegation.py", "tests/test_gpu_lease.py"]
+inputs = ["*"]
+modes = ["standard"]
+satisfied_by = "tests-full"
+
+[checks.docs-build]
+command = [".venv/bin/python", "bin/build_documentation.py"]
+inputs = ["*.md", "mkdocs.yml", "bin/*doc*", "requirements-docs.txt"]
+modes = ["release"]
+
+# Fichiers soumis à relecture indépendante avant un commit standard.
+[review]
+code = ["lib/*", "bin/*", "tests/*.py", ".agents/agentboard/*", ".agents/bin/*",
+        ".agents/*.toml"]
+doc = ["*.md"]
+# Les adaptateurs sont contrôlés par tests/test_agent_board.py.
+exclude = ["tests/data/*", "data/*", "CLAUDE.md", ".claude/*", ".github/*"]
+
+# Garde-fous immédiats, jamais différés, appliqués aux fichiers ajoutés.
+[safety]
+max_added_bytes = 2000000
+forbidden = ["*.fit", "*.fits", "*.fts", "*.xisf", "*.log", "*.analyze", "*.env", "*.pem"]
+allowed = ["tests/*", "data/*"]

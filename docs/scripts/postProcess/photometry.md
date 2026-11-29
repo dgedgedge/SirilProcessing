@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › Astrométrie et couleurs
 
+Étape du processus : [03 — photométrie](../../process/03_photometrie.md).
+
 `PhotometricColorCalibrator` dans `lib/postprocess.py` reçoit un FITS RGB
 linéaire et produit un FITS étalonné ainsi qu’un rapport JSON. Siril 1.4 ou
 plus récent et ses données SPCC sont nécessaires. Le traitement ne vérifie

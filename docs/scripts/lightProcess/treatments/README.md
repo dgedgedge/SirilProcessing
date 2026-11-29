@@ -2,6 +2,8 @@
 
 [Documentation](../../../README.md) › [lightProcess](../README.md)
 
+Étapes du processus : [01 — calibration](../../../process/01_calibration.md), [02 — mosaïque](../../../process/02_mosaic.md).
+
 Le CLI parcourt les sessions fournies et délègue chacune à `LightProcessor`.
 Cette classe découvre et calibre ses sous-sessions, rassemble leurs sorties et
 produit un stack unique. Le CLI gère ensuite la mosaïque optionnelle.
@@ -58,7 +60,7 @@ flowchart TD
         INPUTS -->|Non| EMPTY["Journaliser l'absence de sortie combinée"]
         INPUTS -->|Oui| CACHE{"Stack à jour, paramètres compatibles<br/>et reconstruction non forcée ?"}
         CACHE -->|Oui| REUSE["Réutiliser le stack de la session"]
-        CACHE -->|Non| STACK[["Sélectionner, aligner et empiler<br/>Détail : schéma 3"]]
+        CACHE -->|Non| STACK[["Sélectionner, aligner et empiler<br/>Détail : schémas 3 à 5"]]
         STACK --> STACK_OK{"Résultat de stacking disponible ?"}
         STACK_OK -->|Oui| TARGET_RESULT["Retourner l'image unique de la session"]
         STACK_OK -->|Non| STACK_FAIL["Journaliser l’échec du stacking"]
@@ -167,61 +169,86 @@ Les règles de choix des masters figurent dans [Calibration](CALIBRATION.md).
 
 <a id="diagramme-stacking-lightprocess"></a>
 
-## 3. Sous-traitement de stacking d’une session
+## 3. Sous-traitement de stacking d’une session : sélection des poses
 
 Ce sous-traitement est appelé pour chaque session dans la boucle de
-stacking. Les contrôles de qualité précèdent les pondérations. Les contrôles
-supplémentaires après dématriçage ou réalignement vérifient les transformations,
-sans recalculer les seuils FWHM, rondeur, comptage ou profils stellaires.
+stacking. Il est présenté en trois schémas successifs : sélection, préparation
+de l’alignement, puis empilement. Les contrôles de qualité précèdent les
+pondérations. Les contrôles supplémentaires après dématriçage ou réalignement
+vérifient les transformations, sans recalculer les seuils FWHM, rondeur,
+comptage ou profils stellaires.
 
 ```mermaid
 flowchart TD
-    INPUT["FITS calibrés d'une seule session"] --> PRESENT["Écarter les fichiers disparus"]
-    PRESENT --> INITIAL_COUNT{"Nombre de fichiers existants ?"}
-    INITIAL_COUNT -->|Aucun| FAIL["Échec du stack et rapport<br/>associé si disponible"]
-    INITIAL_COUNT -->|Un| ONE_EXISTING["Retourner cette image directement<br/>Sans sélection ni empilement"]
-    INITIAL_COUNT -->|Plusieurs| LAYOUT["Conserver la structure FITS majoritaire"]
-    LAYOUT --> COUNT{"Nombre d'entrées compatibles ?"}
-    COUNT -->|Aucune| FAIL
+    INPUT["FITS calibrés d'une seule session"] --> PRESENT["Écarter les fichiers disparus<br/>Conserver la structure FITS majoritaire"]
+    PRESENT --> COUNT{"Nombre d'images compatibles ?"}
+    COUNT -->|Aucune| EMPTY["Échec du stack"]
     COUNT -->|Une| ONE["Retourner cette image directement<br/>Sans sélection ni empilement"]
-    COUNT -->|Plusieurs| REGISTER["02_registration : liens ou copies et séquence .seq,<br/>détecter les étoiles<br/>Astrométrie si activée puis alignement"]
+    COUNT -->|Plusieurs| REGISTER["02_registration : liens ou copies et séquence .seq,<br/>détecter les étoiles et aligner par étoiles"]
     REGISTER --> GEOMETRY["03_quality : contrôler les transformations<br/>et lire les mesures des<br/>poses indépendantes"]
     GEOMETRY --> QUALITY["Appliquer les critères de sélection<br/>FWHM, rondeur, nombre d'étoiles"]
     QUALITY --> PROFILES["Mesurer et filtrer les profils stellaires<br/>R80 et allongement cohérent"]
     PROFILES --> WEIGHTS["Calculer les poids des poses retenues<br/>FWHM et rondeur, sans créer de répétitions"]
     WEIGHTS --> DRIZZLE["Analyser le dithering, l'échantillonnage<br/>la couverture et les ressources"]
     DRIZZLE --> DRIZZLE_CHOICE{"Drizzle sélectionné ?"}
-    DRIZZLE_CHOICE -->|Oui| CAPABILITY["04_drizzle : vérifier<br/>la compatibilité Siril"]
-    CAPABILITY --> SUPPORTED{"Compatibilité vérifiée ?"}
-    SUPPORTED -->|Oui| DIAGNOSTICS
-    SUPPORTED -->|Non| DISABLE["Désactiver Drizzle<br/>Consigner la compatibilité échouée"]
-    DISABLE --> DIAGNOSTICS
     DRIZZLE_CHOICE -->|Non| SKIP["04_drizzle : écrire SKIPPED.txt"]
+    DRIZZLE_CHOICE -->|Oui| CAPABILITY["04_drizzle : vérifier la compatibilité Siril<br/>Désactiver Drizzle si elle échoue"]
     SKIP --> DIAGNOSTICS["Écrire le diagnostic Drizzle"]
+    CAPABILITY --> DIAGNOSTICS
     DIAGNOSTICS --> RETAINED{"Analyse valide et poses retenues ?"}
-    RETAINED -->|Non| FAIL
-    RETAINED -->|Oui| FORCE_FAILURE{"Compatibilité échouée<br/>en mode force ?"}
-    FORCE_FAILURE -->|Oui| FAIL
-    FORCE_FAILURE -->|Non| ENABLED{"Drizzle toujours activé ?"}
-    ENABLED -->|Oui| DRIZZLE_OPTIONS["Préparer les paramètres Drizzle<br/>Conserver les transformations<br/>initiales contrôlées"]
-    ENABLED -->|Non| STANDARD{"Branche standard : images CFA ?"}
-    STANDARD -->|Oui| DEBAYER["04_debayer_registration :<br/>dématricer et réaligner<br/>Contrôler la nouvelle<br/>séquence avant application"]
-    STANDARD -->|Non| ROBUST
-    DEBAYER --> ROBUST{"Réalignement robuste activé ?"}
-    ROBUST -->|Oui| REALIGN["04_realign : appliquer<br/>l'alignement puis réaligner<br/>Contrôler les nouvelles transformations"]
-    ROBUST -->|Non| APPLY
-    REALIGN --> APPLY["04_applyreg : appliquer l'alignement<br/>aux poses indépendantes<br/>Cadrage commun natif Siril : framing=min"]
-    DRIZZLE_OPTIONS --> APPLY
-    APPLY --> REPEAT["Créer les répétitions par<br/>liens vers les FITS alignés"]
-    REPEAT --> STACK["05_stacking : empiler avec la<br/>méthode et les seuils demandés"]
-    STACK --> RESULT["FITS final et rapport de stacking"]
-    RESULT --> RETURN["Retour à la boucle des sessions"]
-    ONE --> RETURN
-    ONE_EXISTING --> RETURN
+    RETAINED -->|Non| FAIL["Échec du stack<br/>et rapport associé"]
+    RETAINED -->|Oui| NEXT["Préparer l’alignement<br/>Suite : schéma 4"]
 ```
 
-Les échecs Siril, les séquences illisibles et l’absence de transformation
-admissible interrompent le sous-traitement. Le cas d’une seule image renvoie
+<a id="diagramme-preparation-stacking-lightprocess"></a>
+
+## 4. Sous-traitement de stacking : préparation de l’alignement
+
+```mermaid
+flowchart TD
+    SELECTED["Poses retenues et décision Drizzle"] --> SINGLE{"Une seule pose retenue ?"}
+    SINGLE -->|Oui| SINGLE_OUTPUT["Parcours de pose unique<br/>Suite : schéma 5"]
+    SINGLE -->|Non| FORCE{"Compatibilité échouée<br/>en mode force ?"}
+    FORCE -->|Oui| FAIL["Échec du stack<br/>et rapport associé"]
+    FORCE -->|Non| ENABLED{"Drizzle toujours activé ?"}
+    ENABLED -->|Oui| OPTIONS["Préparer les paramètres Drizzle<br/>Conserver les transformations<br/>initiales contrôlées"]
+    ENABLED -->|Non| DEBAYER["04_debayer_registration, si images CFA :<br/>dématricer, réaligner et contrôler<br/>la nouvelle séquence"]
+    DEBAYER --> REALIGN["04_realign, si réalignement robuste activé :<br/>appliquer l'alignement, réaligner<br/>et contrôler les transformations"]
+    OPTIONS --> READY["Séquence prête pour l’alignement final<br/>Suite : schéma 5"]
+    REALIGN --> READY
+```
+
+Le contrôle qui suit le dématriçage ou le réalignement peut ne laisser qu’une
+pose. Le traitement quitte alors immédiatement cette branche pour le parcours
+de pose unique.
+
+<a id="diagramme-empilement-lightprocess"></a>
+
+## 5. Sous-traitement de stacking : alignement final et empilement
+
+```mermaid
+flowchart TD
+    READY["Séquence prête pour l’alignement final"] --> ASTRO_ENABLED{"Astrométrie initiale activée ?"}
+    ASTRO_ENABLED -->|Oui| ASTRO["Résoudre toutes les poses retenues<br/>avec correction des distorsions SIP<br/>Si échec : repli global par étoiles"]
+    ASTRO_ENABLED -->|Non| APPLY["04_applyreg : appliquer l'alignement<br/>aux poses indépendantes<br/>Cadrage commun natif Siril : framing=min"]
+    ASTRO --> APPLY
+    APPLY --> REPEAT["Créer les répétitions par<br/>liens vers les FITS alignés"]
+    REPEAT --> STACK["05_stacking : empiler avec la<br/>méthode et les seuils demandés"]
+    STACK --> CROP["Recadrer à la zone couverte<br/>par toutes les poses"]
+    CROP --> FINAL_ASTRO["Résoudre l'image finale sans retournement<br/>Conserver l'image en cas d'échec"]
+    SINGLE_OUTPUT["Pose unique : publier la pose seule<br/>Dématricer individuellement si CFA<br/>Sans empilement ni pondération"] --> FINAL_ASTRO
+    FINAL_ASTRO --> RESULT["FITS final et rapport de stacking<br/>Statuts astrométriques initial et final distincts"]
+    RESULT --> RETURN["Retour à la boucle des sessions"]
+```
+
+Le repli global restaure toutes les poses sélectionnées et recalcule leur
+alignement par étoiles, avec une référence choisie par qualité mesurée. Si cet
+alignement ou sa géométrie n’est pas valide, le stack échoue. Si le contrôle du
+repli ne laisse qu’une pose, elle suit le parcours de pose unique.
+
+Les échecs d'alignement, les séquences illisibles et l’absence de transformation
+admissible interrompent le sous-traitement. Les échecs astrométriques sont
+traités par le repli initial ou la conservation du stack final. Le cas d’une seule image renvoie
 son chemin sans produire les rapports des étapes non exécutées. Le détail des
 commandes et du cadrage est donné dans [Alignement et empilement](STACKING.md).
 
@@ -233,6 +260,7 @@ commandes et du cadrage est donné dans [Alignement et empilement](STACKING.md).
 | Choix des poses | [Sélection des images](../filter/stacking/IMAGE_SELECTION.md) |
 | Contrôle des pixels | [Profils stellaires R80 et allongement](../filter/stacking/STELLAR_PROFILE_FILTER.md) |
 | Alignement et stacking | [Scripts exécutés et branche standard/Drizzle](STACKING.md) |
+| Astrométrie et repli | [Distorsions, référence de qualité et résolution finale](../filter/stacking/ASTROMETRY.md) |
 | Décision Drizzle | [Conditions, ressources et paramètres](../filter/stacking/DRIZZLE_SPECIFICATION.md) |
 | Sorties et relance | [Fichiers, cache, journaux et options de reprise](OUTPUTS.md) |
 | Assemblage de champs | [Mosaïque optionnelle](../MOSAIC.md) |

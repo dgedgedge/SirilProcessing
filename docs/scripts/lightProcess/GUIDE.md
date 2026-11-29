@@ -2,6 +2,8 @@
 
 [Documentation](../../README.md) › [lightProcess](README.md)
 
+Place dans le traitement : [processus en sept étapes](../../process/README.md).
+
 
 Le wrapper `bin/lightProcess.sh` active le venv puis appelle `bin/lightProcess.py`.
 Le script calibre les groupes de lights de chaque sous-session et construit
@@ -31,6 +33,10 @@ d’acquisition (`light/`, éventuellement `flat/`), ou directement ces dossiers
 Hors mosaïque, une seule entrée est autorisée ; utiliser `--mosaic` pour au
 moins deux panneaux. Voir [les structures d’entrée](SESSIONS.md) et
 [l’arborescence de sortie numérotée](output-layout.md).
+
+Le journal se termine par un bilan des durées de calcul, avec une ligne par
+étape, y compris après un échec. Voir
+[le bilan des durées](../postProcess/timings.md#bilan-des-durées-en-fin-de-traitement).
 
 
 Pour ignorer les flats présents tout en conservant la calibration par dark :
@@ -68,6 +74,9 @@ la mosaïque optionnelle des résultats de stacking.
 - [Calibration](treatments/CALIBRATION.md) : correspondance des masters, sélection des flats et conservation du CFA.
 - [Filtrage et stacking](filter/stacking/README.md) : critères, profils stellaires et Drizzle.
 - [Empilement final](treatments/STACKING.md) : scripts exécutés, alignements et comportement des modes.
+- [Astrométrie du stacking](filter/stacking/ASTROMETRY.md) : correction des distorsions après sélection, repli global par étoiles et résolution finale.
+- [Pose unique retenue](filter/stacking/SINGLE_EXPOSURE.md) : passage direct aux traitements suivants, sans empilement.
+- [Recadrage à la zone couverte](filter/stacking/COVERAGE_CROP.md) : retrait des bords vides laissés par la correction des distorsions.
 - [Sorties et reprise](treatments/OUTPUTS.md) : rapports, cache, nettoyage et limites de la simulation.
 - [Mosaïque](MOSAIC.md) : assemblage optionnel des champs.
 - [Pipeline de post-traitement](../postProcess/pipeline.md) : configuration,

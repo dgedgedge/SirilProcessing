@@ -633,8 +633,14 @@ img, svg {{ max-width: 100%; }}
 
 
 def discover_markdown_files(source_root: Path, output_dir: Path) -> list[Path]:
-    """Liste les documents sources en excluant les sorties générées et dossiers techniques."""
+    """Liste les documents sources en excluant les sorties générées et dossiers techniques.
+
+    Les consignes destinées aux agents (``AGENTS.md``, ``CLAUDE.md``,
+    ``.agents/`` et ``.claude/``) ne sont pas publiées.
+    """
     ignored_parts = {
+        ".agents",
+        ".claude",
         ".git",
         ".pytest_cache",
         ".venv",
@@ -653,8 +659,11 @@ def discover_markdown_files(source_root: Path, output_dir: Path) -> list[Path]:
         children[:] = [child for child in children if child not in ignored_parts]
         for name in names:
             path = Path(directory) / name
+            rel = path.relative_to(source_root)
+            if str(rel) in {"AGENTS.md", "CLAUDE.md"}:
+                continue
             if path.is_file() and path.suffix.lower() in MARKDOWN_EXTENSIONS:
-                files.append(path.relative_to(source_root))
+                files.append(rel)
     return sorted(files)
 
 
