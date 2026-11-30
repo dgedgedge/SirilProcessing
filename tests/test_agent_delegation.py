@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".agents"))
 
 from agentboard import bench, cli, engine, mcp  # noqa: E402
-from agentboard.delegate import (Context, Delegation, Request, check, edit, extract,  # noqa: E402
+from agentboard.delegate import (Context, Delegation, Request, Result, check, edit, extract,  # noqa: E402
                                  facts, report)
 from agentboard.doccheck import section_span  # noqa: E402
 from agentboard.repo import Repo  # noqa: E402
@@ -56,6 +57,10 @@ def fake() -> Iterator[Fake]:
         def do_POST(self) -> None:
             state.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             reply = state.replies.pop(0) if state.replies else ANSWER
+            if reply == "arrêt":  # ferme sans répondre, comme un serveur qui s'arrête
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+                return
             if reply == "interrompu":
                 self.send_response(200)
                 self.end_headers()
@@ -567,3 +572,182 @@ def test_bench_scoring(delegation: Delegation, configured: Fake, tmp_path: Path)
     assert config is not None
     assert "non validée" in delegation.eligible("code-prereview", config)
     assert [p for p in (delegation.repo.root / "tmp/board-bench").iterdir()] == []
+
+
+def test_server_restart_is_retried_once(delegation: Delegation, configured: Fake) -> None:
+    """Un arrêt avant tout token est repris une fois, chargement compris, et tracé."""
+    approve(delegation, "analysis")
+    configured.replies = ["arrêt", 503, ANSWER]
+    result = ask(delegation)
+    assert result.status == "ok" and len(configured.requests) == 3
+    assert "relancé" in delegation.board.run(result.run)["reason"]
+    configured.replies = ["arrêt", "arrêt", ANSWER]
+    assert ask(delegation).status == "remote"
+    configured.replies = ["interrompu", ANSWER]  # un token reçu : jamais rejoué
+    assert ask(delegation).status == "remote" and len(configured.replies) == 1
+
+
+def test_restart_wait_yields_to_processing(delegation: Delegation, configured: Fake,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """L'attente du serveur cède à un traitement et reste bornée."""
+    config = engine.load()
+    assert config is not None
+    configured.replies = ["arrêt"]
+    with pytest.raises(engine.Preempted):
+        engine.request(config, {"messages": []}, lambda tick: "traitement")
+    configured.replies = ["arrêt", *[503] * 9]  # l'attente atteint la lecture périodique de nvidia-smi
+    with pytest.raises(engine.Preempted):
+        engine.request(config, {"messages": []},
+                       lambda tick: "calcul" if tick == engine.FOREIGN_EVERY else "")
+    monkeypatch.setattr(engine, "RESTART_S", 0.6)
+    configured.replies = ["arrêt", 503, 503, 503]
+    with pytest.raises(engine.EngineError, match="non relancé"):
+        engine.request(config, {"messages": []})
+
+
+def test_claims_and_growth_are_refused(delegation: Delegation, configured: Fake) -> None:
+    """Une vérification inventée ou une section gonflée est refusée après correction."""
+    approve(delegation, "doc-draft")
+    page = ("docs/scripts/a/README.md", "lib/core.py")
+    for text in ("## B\n\nVérifié par exécution.\n", "## B\n\n" + "Mot. " * 200):
+        configured.replies = [{"section": text}] * 2
+        assert delegation.run(Request("doc-draft", page, target="B")).status == "invalid"
+    approve(delegation, "commit-message")
+    (delegation.repo.root / "lib/core.py").write_text("LIMIT = 11\n")
+    configured.replies = [{"subject": "Raise the limit", "body": "- Tests verify the limit."}] * 2
+    assert delegation.run(Request("commit-message")).status == "invalid"
+
+
+@pytest.mark.parametrize(("body", "tested", "accepted"), [
+    ("- All tests pass.", True, False),
+    ("- Verified manually.", True, False),
+    ("- Verified.", True, False),
+    ("- Tested on real data.", True, False),
+    ("- Ran the test suite.", True, False),
+    ("- The full suite passes.", True, False),
+    ("- Pytest is green.", True, False),
+    ("- Checked against Siril.", True, False),
+    ("- Confirmed by running pytest.", True, False),
+    ("- Raise it.\n- The tests were green.", True, False),
+    ("- Cover the limit with unit tests.", False, False),
+    ("- Add tests for the limit.", False, False),
+    ("- Tests cover the new limit.", True, True),
+    ("- Add tests for the limit.", True, True),
+    ("- Verify the base before use.", False, True),
+    ("- Keep the latest validated limit.", False, True),
+])
+def test_commit_claims(repo: Repo, body: str, tested: bool, accepted: bool) -> None:
+    """Une exécution est toujours refusée ; des tests ne sont cités que s'ils sont dans le diff."""
+    diff = "+++ " + ("b/tests/test_core.py" if tested else "b/lib/latest.py") + "\n context of tests\n+x"
+    context = Context(prompt=diff + "\n=== DEMANDE ===\ncite the tests", sources={"a.py": diff})
+    raw = json.dumps({"subject": "Raise the limit", "body": body})
+    faults = check("commit", raw, context, repo, Request("commit-message"))[1]
+    assert (faults == []) is accepted, faults
+
+
+@pytest.mark.parametrize(("text", "accepted"), [
+    ("La valeur est vérifiée par `check`.", True),
+    ("Elle doit être validée par `check`.", True),
+    ("Vérifié par exécution.", False),
+    ("Ce comportement a été vérifié.", False),
+    ("Les cas ont été testés.", False),
+    ("Testé sous Linux.", False),
+    ("Les tests ont réussi.", False),
+])
+def test_section_claims(repo: Repo, text: str, accepted: bool) -> None:
+    """Un constat de vérification est refusé ; un comportement décrit est admis."""
+    page = "docs/scripts/a/README.md"
+    raw = json.dumps({"section": f"## B\n\n{text}\n"})
+    faults = check("section", raw, Context(sources={page: "## B\n\nTexte.\n"}), repo,
+                   Request("doc-draft", (page,), target="B"))[1]
+    assert (faults == []) is accepted, faults
+
+
+def test_fingerprint_follows_checks_and_cases(
+        delegation: Delegation, configured: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Un contrôle ou un cas modifié exige une évaluation ; les cas des autres tâches non."""
+    config = engine.load()
+    assert config is not None
+    path = delegation.repo.root / ".agents/eval/cases.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    keys = []
+    for text in ('[[commit]]\nsha = "a"\n', '[[commit]]\nsha = "b"\n',
+                 '[[commit]]\nsha = "b"\n[[edit]]\nname = "x"\n'):
+        path.write_text(text)
+        keys.append(delegation.fingerprint("commit-message", config))
+    assert keys[0] != keys[1] == keys[2]
+    path.write_text("invalide")
+    with pytest.raises(BoardError, match="illisible"):
+        delegation.fingerprint("commit-message", config)
+    path.unlink()
+    approve(delegation, "analysis")
+    assert delegation.eligible("analysis", config) == ""
+    monkeypatch.setattr("agentboard.delegate.CHECKS_DIGEST", "autre")
+    assert "non validée" in delegation.eligible("analysis", config)
+
+
+def test_new_oversized_text_is_reported(delegation: Delegation) -> None:
+    """Un nouveau texte trop gros est nommé sans contenu et signalé comme tronqué."""
+    (delegation.repo.root / "gros.txt").write_text("ligne\n" * 80_000)
+    context = delegation.context(Request("commit-message"), delegation.spec("commit-message"))
+    assert "gros.txt (nouveau, contenu non transmis)" in context.prompt
+    assert context.truncated == ["gros.txt"]
+
+
+def test_new_binary_file_is_named_without_content(delegation: Delegation) -> None:
+    """Un nouveau binaire est nommé dans un diff ; demandé seul, il est refusé."""
+    (delegation.repo.root / "image.png").write_bytes(b"\x89PNG\0donnees")
+    context = delegation.context(Request("commit-message"), delegation.spec("commit-message"))
+    assert "image.png (nouveau, contenu non transmis)" in context.prompt
+    assert "donnees" not in context.prompt
+    with pytest.raises(BoardError, match="binaire"):
+        delegation.context(Request("analysis", ("image.png",), text="?"), delegation.spec("analysis"))
+
+
+def test_bench_seeds_real_pages(repo: Repo, tmp_path: Path, delegation: Delegation) -> None:
+    """Un cas réel reçoit l'erreur semée ; un texte non unique ou absent est refusé."""
+    directory = tmp_path / "banc"
+    directory.mkdir()
+    evaluation = bench.Bench(delegation, directory)
+    evaluation.cases["revision"] = "HEAD"
+    case = {"name": "x", "page_file": "docs/scripts/a/README.md", "source_file": "lib/core.py",
+            "swap": ["Texte.", "Faux."]}
+    page, source = evaluation._documented(case)
+    assert "Faux." in (evaluation.root / page).read_text()
+    assert "LIMIT" in (evaluation.root / source).read_text()
+    for swap in (["absent", "y"], ["\n", "y"]):
+        with pytest.raises(BoardError, match="non unique"):
+            evaluation._documented({**case, "swap": swap})
+    with pytest.raises(BoardError, match="absent de ce clone"):
+        evaluation._reference("inexistant.md")
+
+
+def test_bench_unchanged_section_penalises_rewriting(
+        repo: Repo, tmp_path: Path, delegation: Delegation, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Une section à conserver doit revenir identique ; toute réécriture vaut zéro."""
+    directory = tmp_path / "banc"
+    directory.mkdir()
+    evaluation = bench.Bench(delegation, directory)
+    evaluation.cases["section"] = [{"name": "x", "target": "B", "unchanged": True, "page":
+                                    "# A\n\n## B\n\nTexte.\n", "source": "X = 1\n", "must": [], "never": []}]
+    for text, score in (("## B\n\nTexte.\n", 1.0), ("## B\n\nTexte long.\n", 0.0)):
+        monkeypatch.setattr(evaluation, "_ask", lambda task, text=text, **options: Result(
+            1, "ok", "local", "", {"section": text}))
+        assert evaluation.doc_draft()[0][0] == score
+
+
+def test_bench_seeded_section_must_stay_close(
+        repo: Repo, tmp_path: Path, delegation: Delegation, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Une section à erreur semée est notée d'après sa proximité avec le texte juste."""
+    directory = tmp_path / "banc"
+    directory.mkdir()
+    evaluation = bench.Bench(delegation, directory)
+    right = "## B\n\nLa limite vaut 10. " + "mot " * 60 + "\n"
+    evaluation.cases["section"] = [{"name": "x", "target": "B", "swap": ["vaut 10", "vaut 99"],
+                                    "page": "# A\n\n" + right, "source": "X = 10\n",
+                                    "must": ["vaut 10"], "never": ["99"]}]
+    for text, score in ((right, 1.0), (right + "ajout " * 20, 0.0),
+                        (right.replace("10", "99"), 0.0)):
+        monkeypatch.setattr(evaluation, "_ask", lambda task, text=text, **options: Result(
+            1, "ok", "local", "", {"section": text}))
+        assert evaluation.doc_draft()[0][0] == score

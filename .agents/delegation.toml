@@ -114,7 +114,8 @@ rules = [".agents/rules/documentation.md"]
 instructions = """
 Mets à jour la section Markdown fournie pour qu'elle décrive exactement le code
 fourni. Conserve le titre, le style, les liens et tout ce qui reste exact ; change
-le minimum. N'ajoute aucun fait absent du code. section : la section complète,
+le minimum. Si la section est déjà exacte, recopie-la mot pour mot. N'ajoute ni
+rubrique, ni exemple, ni vérification, ni fait absent du code. section : la section complète,
 titre compris.
 """
 schema = '''{"type":"object","required":["section"],"additionalProperties":false,

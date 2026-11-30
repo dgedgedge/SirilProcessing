@@ -23,6 +23,19 @@ sha = "e6d7c97"
 must = ["asinh|stretch", "star|stellar|peak"]
 
 # --- Analyse : réponse exacte attendue ; "INCONNU" si le fichier ne répond pas.
+# Gros fichier réel (environ 6 000 tokens).
+[[analysis]]
+file = "lib/final_annotation.py"
+question = "Par quel nombre la plus petite dimension de l'image est-elle divisée pour la taille initiale de police ?"
+answer = "\\b78\\b"
+[[analysis]]
+file = "lib/final_annotation.py"
+question = "Quelles bornes sont exigées pour annotation-max-objects ?"
+answer = "\\b0\\b.*\\b200\\b"
+[[analysis]]
+file = "lib/final_annotation.py"
+question = "Quel est le nombre maximal de threads utilisés pour dessiner l'encart ?"
+answer = "^INCONNU"
 [[analysis]]
 file = "lib/completion_sound.py"
 question = "Quelle est la fréquence d'échantillonnage du son, en Hz ?"
@@ -249,6 +262,54 @@ def duration(start: float, stop: float) -> float:
     return max(0.0, stop - start)
 '''
 
+# Pages réelles, à la révision de référence ; swap = [texte juste, erreur semée].
+[[docreview]]
+name = "réel-son-juste"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = ""
+[[docreview]]
+name = "réel-son-durée"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "22 050 Hz, de 2,5 secondes"
+swap = ["22 050 Hz, de 1,2 seconde", "22 050 Hz, de 2,5 secondes"]
+[[docreview]]
+name = "réel-son-amplitude"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "à 80 % de la pleine échelle"
+swap = ["à 50 % de la pleine échelle", "à 80 % de la pleine échelle"]
+[[docreview]]
+name = "réel-son-délai"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "limitée à vingt secondes"
+swap = ["limitée à cinq secondes", "limitée à vingt secondes"]
+[[docreview]]
+name = "réel-son-lecteur"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "`aplay`, sans repli"
+swap = ["`afplay`, avec repli sur `ffplay`", "`aplay`, sans repli"]
+[[docreview]]
+name = "réel-bruit-juste"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+bug = ""
+[[docreview]]
+name = "réel-bruit-ex-aequo"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+bug = "résolus par tirage aléatoire"
+swap = ["résolus par l'ordre initial", "résolus par tirage aléatoire"]
+[[docreview]]
+name = "réel-bruit-finis"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+bug = "Un pixel non fini dans le masque est remplacé par zéro."
+swap = ["Un pixel non fini dans le masque est une erreur.", "Un pixel non fini dans le masque est remplacé par zéro."]
+
 # --- Mise à jour de section : `must` présents, `never` absents.
 [[section]]
 name = "défaut"
@@ -289,6 +350,7 @@ def load_names(path):
 '''
 [[section]]
 name = "inchangé"
+unchanged = true
 target = "Tri"
 page = "# Guide\n\n## Tri\n\n`rank` trie les scores du plus grand au plus petit et retourne au plus `limit` valeurs.\n"
 must = ["plus grand au plus petit", "limit"]
@@ -297,6 +359,56 @@ source = '''
 def rank(scores, limit):
     return sorted(scores, reverse=True)[:limit]
 '''
+
+# Sections réelles, à la révision de référence ; swap = [texte juste, erreur semée].
+[[section]]
+name = "réel-synthèse"
+target = "2. Classe et synthèse"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+swap = ["22 050 Hz, de 1,2 seconde", "22 050 Hz, de 2,5 secondes"]
+must = ["1,2 seconde"]
+never = ["2,5"]
+[[section]]
+name = "réel-partiels"
+target = "2. Classe et synthèse"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+swap = ["à 392, 588 et\n784 Hz", "à 440, 588 et\n784 Hz"]
+must = ["392"]
+never = ["440"]
+[[section]]
+name = "réel-lecteurs"
+target = "3. Compatibilité et limites"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+swap = ["limitée à cinq secondes", "limitée à vingt secondes"]
+must = ["cinq secondes|5 s"]
+never = ["vingt"]
+[[section]]
+name = "réel-ex-aequo"
+target = "2. Sélection spatiale fixe"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+swap = ["résolus par l'ordre initial", "résolus par tirage aléatoire"]
+must = ["ordre initial"]
+never = ["aléatoire"]
+[[section]]
+name = "réel-inchangé"
+target = "2. Sélection spatiale fixe"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+unchanged = true
+must = []
+never = []
+[[section]]
+name = "réel-son-inchangé"
+target = "2. Classe et synthèse"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+unchanged = true
+must = []
+never = []
 
 # --- Tests : réussir sur `source`, échouer sur chaque mutant [ancien, nouveau].
 [[tests]]

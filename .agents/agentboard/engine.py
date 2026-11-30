@@ -6,7 +6,7 @@ La configuration de la machine est hors du dépôt, dans
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import http.client
 import importlib.util
 import json
@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 WATCH_S = 0.5  # période de surveillance de la priorité
 FOREIGN_EVERY = 4  # périodes entre deux lectures de nvidia-smi
+RESTART_S = 30.0  # attente maximale d'un serveur relancé par son service
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -32,6 +33,14 @@ class EngineError(Exception):
 
 class Preempted(EngineError):
     """Requête interrompue au profit d'un traitement d'images."""
+
+
+class Dropped(EngineError):
+    """Connexion perdue avant tout token : le serveur s'est arrêté."""
+
+
+class Unavailable(EngineError):
+    """Serveur arrêté ou modèle en cours de chargement."""
 
 
 @dataclass(frozen=True)
@@ -79,6 +88,7 @@ class Reply:
     output_tps: float | None = None
     seconds: float = 0.0
     first_token_s: float | None = None
+    restarts: int = 0  # arrêts du serveur repris pendant la requête
 
 
 def config_path() -> Path:
@@ -173,6 +183,38 @@ def gpu_memory_mib() -> int | None:
 
 def request(config: EngineConfig, body: dict[str, Any],
             busy: Callable[[int], str] = lambda tick: "") -> Reply:
+    """Envoie une requête, reprise une fois si le serveur s'arrête avant de répondre.
+
+    llama.cpp peut s'arrêter en rechargeant un modèle endormi ; son service le
+    relance. La reprise reste soumise à ``busy`` et au délai total de la requête.
+    Mêmes paramètres et erreurs que ``_once``.
+    """
+    start = time.monotonic()
+    try:
+        return _once(config, body, busy)
+    except Dropped as error:
+        dropped = error
+    limit, tick = start + config.max_seconds, 0
+    deadline = min(limit, time.monotonic() + RESTART_S)
+    while time.monotonic() < deadline:
+        time.sleep(WATCH_S)
+        tick += 1
+        reason = busy(tick)
+        if reason:
+            raise Preempted(reason)
+        left = limit - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            reply = _once(replace(config, max_seconds=left), body, busy)
+        except Unavailable:
+            continue
+        reply.seconds, reply.restarts = time.monotonic() - start, 1
+        return reply
+    raise EngineError(f"{dropped} ; serveur non relancé")
+
+
+def _once(config: EngineConfig, body: dict[str, Any], busy: Callable[[int], str]) -> Reply:
     """Envoie une requête en flux et peut l'interrompre à tout moment.
 
     Parameters
@@ -186,6 +228,8 @@ def request(config: EngineConfig, body: dict[str, Any],
 
     Raises
     ------
+    Unavailable, Dropped
+        Serveur arrêté ou en chargement ; connexion perdue avant tout token.
     Preempted
         ``busy`` a demandé l'arrêt ; la connexion est fermée, ce qui annule la
         génération côté serveur.
@@ -225,12 +269,19 @@ def request(config: EngineConfig, body: dict[str, Any],
                      {"Content-Type": "application/json"})
         answer = link.getresponse()
         if answer.status != 200:
-            raise EngineError(f"HTTP {answer.status} : {answer.read(400).decode('utf-8', 'replace')}")
+            kind = Unavailable if answer.status == 503 else EngineError
+            raise kind(f"HTTP {answer.status} : {answer.read(400).decode('utf-8', 'replace')}")
         done = _read(answer, reply, start)
     except (OSError, http.client.HTTPException, ValueError) as error:
         if reason[0] and reason[0] != "délai":
             raise Preempted(reason[0]) from error
-        raise EngineError(reason[0] or f"{type(error).__name__}: {error}") from error
+        kind = EngineError
+        if not reason[0] and isinstance(error, ConnectionRefusedError):
+            kind = Unavailable
+        elif not reason[0] and reply.first_token_s is None and isinstance(
+                error, (ConnectionError, http.client.HTTPException)):
+            kind = Dropped
+        raise kind(reason[0] or f"{type(error).__name__}: {error}") from error
     finally:
         stop.set()
         link.close()
@@ -238,6 +289,8 @@ def request(config: EngineConfig, body: dict[str, Any],
     if not done:
         if reason[0] and reason[0] != "délai":
             raise Preempted(reason[0])
+        if not reason[0] and reply.first_token_s is None:
+            raise Dropped("serveur arrêté avant de répondre")
         raise EngineError(reason[0] or "réponse interrompue")
     return reply
 
@@ -261,9 +314,9 @@ def _read(answer: http.client.HTTPResponse, reply: Reply, start: float) -> bool:
         reply.model = chunk.get("model") or reply.model
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
+            if reply.first_token_s is None and (delta.get("content") or delta.get("tool_calls")):
+                reply.first_token_s = time.monotonic() - start
             if delta.get("content"):
-                if reply.first_token_s is None:
-                    reply.first_token_s = time.monotonic() - start
                 parts.append(delta["content"])
             for call in delta.get("tool_calls") or []:
                 slot = calls.setdefault(call.get("index", 0), {"name": "", "arguments": ""})

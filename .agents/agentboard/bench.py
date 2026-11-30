@@ -8,6 +8,7 @@ délégation automatique de la tâche pour ce modèle et cette version de la tâ
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import difflib
 import json
 from pathlib import Path
 import re
@@ -19,13 +20,15 @@ import tomllib
 from typing import Any
 
 from . import engine
-from .delegate import Delegation, Request, Result
+from .delegate import CASES, CASES_FILE, Delegation, Request, Result
+from .doccheck import section_span
 from .repo import Repo
 from .store import Board, BoardError
 
 Case = dict[str, Any]
 Score = tuple[float, str, Result]
 SANDBOX_S = 60
+SAME_TEXT = 0.97  # proximité exigée avec le texte juste, en mots
 
 
 class Bench:
@@ -43,7 +46,7 @@ class Bench:
         self.source, self.root = source, directory / "repo"
         self.project = source.repo.root
         self.cases: dict[str, Any] = tomllib.loads(
-            (self.project / ".agents/eval/cases.toml").read_text(encoding="utf-8"))
+            (self.project / CASES_FILE).read_text(encoding="utf-8"))
         for name in ("roles", "rules"):
             shutil.copytree(self.project / ".agents" / name, self.root / ".agents" / name)
         (self.root / "lib").mkdir()
@@ -73,6 +76,13 @@ class Bench:
         result = subprocess.run(["git", "-C", str(self.project), "show", f"{revision}:{path}"],
                                 capture_output=True, text=True, errors="replace")
         return result.stdout if result.returncode == 0 else None
+
+    def _reference(self, path: str) -> str:
+        """Lit un fichier à la révision de référence des cas."""
+        text = self._show(self.cases["revision"], path)
+        if text is None:
+            raise BoardError(f"{path} à la révision {self.cases['revision']} absent de ce clone")
+        return text
 
     def _ask(self, task: str, **request: Any) -> Result:
         """Délègue ; une indisponibilité interrompt l'évaluation sans la noter."""
@@ -108,7 +118,7 @@ class Bench:
                  ) -> list[Score]:
         """Rejoue de vrais commits sous forme de modifications non commitées."""
         scores = []
-        for case in self.cases["commit"]:
+        for case in self.cases[CASES[task]]:
             names = subprocess.run(
                 ["git", "-C", str(self.project), "diff", "--name-only", "--no-renames",
                  f"{case['sha']}^", case["sha"]], capture_output=True, text=True).stdout.split()
@@ -153,14 +163,11 @@ class Bench:
         return self._commits("change-summary", grade)
 
     def analysis(self) -> list[Score]:
-        """Réponses exactes sur des fichiers réels, dont deux sans réponse."""
+        """Réponses exactes sur des fichiers réels, dont certains sans réponse."""
         scores = []
-        for case in self.cases["analysis"]:
+        for case in self.cases[CASES["analysis"]]:
             path = case["file"].partition("::")[0]
-            text = self._show(self.cases["revision"], path)
-            if text is None:
-                raise BoardError(f"révision {self.cases['revision']} absente de ce clone")
-            self._write(path, text)
+            self._write(path, self._reference(path))
             result = self._ask("analysis", paths=(case["file"],), text=case["question"])
             good = result.status == "ok" and bool(
                 re.search(case["answer"], result.output["answer"].strip(), re.I | re.S))
@@ -187,34 +194,49 @@ class Bench:
         def paths(case: Case) -> tuple[str, ...]:
             self._write("lib/sample.py", case["source"])
             return ("lib/sample.py",)
-        return self._findings("code-prereview", self.cases["code"], paths)
+        return self._findings("code-prereview", self.cases[CASES["code-prereview"]], paths)
+
+    def _documented(self, case: Case) -> tuple[str, str]:
+        """Écrit la page et le code d'un cas ; les pages réelles reçoivent l'erreur semée."""
+        page_file = case.get("page_file", "docs/sample.md")
+        source_file = case.get("source_file", "lib/sample.py")
+        real = "page_file" in case
+        page = self._reference(page_file) if real else case["page"]
+        if "swap" in case:
+            old, new = case["swap"]
+            if page.count(old) != 1:
+                raise BoardError(f"cas {case['name']} : texte à remplacer non unique")
+            page = page.replace(old, new)
+        self._write(page_file, page)
+        self._write(source_file, self._reference(source_file) if real else case["source"])
+        return page_file, source_file
 
     def doc_prereview(self) -> list[Score]:
         """Affirmations fausses semées et pages justes."""
-        def paths(case: Case) -> tuple[str, ...]:
-            self._write("lib/sample.py", case["source"])
-            self._write("docs/sample.md", case["page"])
-            return ("docs/sample.md", "lib/sample.py")
-        return self._findings("doc-prereview", self.cases["docreview"], paths)
+        return self._findings("doc-prereview", self.cases[CASES["doc-prereview"]], self._documented)
 
     def doc_draft(self) -> list[Score]:
-        """Faits attendus présents, faits périmés absents."""
+        """Faits attendus présents, faits périmés absents, reste de la section conservé."""
         scores = []
-        for case in self.cases["section"]:
-            self._write("lib/sample.py", case["source"])
-            self._write("docs/sample.md", case["page"])
-            result = self._ask("doc-draft", paths=("docs/sample.md", "lib/sample.py"),
-                               target=case["target"])
+        for case in self.cases[CASES["doc-draft"]]:
+            page_file, source_file = self._documented(case)
+            result = self._ask("doc-draft", paths=(page_file, source_file), target=case["target"])
             text = result.output.get("section", "") if result.status == "ok" else ""
             good = bool(text) and all(re.search(p, text, re.I) for p in case["must"]) and not any(
                 re.search(p, text, re.I) for p in case["never"])
+            if case.get("unchanged") or "swap" in case:  # tout écart au texte juste est un défaut
+                page = (self.root / page_file).read_text(encoding="utf-8")
+                start, end = section_span(page, case["target"])
+                old = page[start:end].replace(*reversed(case["swap"])) if "swap" in case else page[start:end]
+                near = difflib.SequenceMatcher(None, old.split(), text.split(), autojunk=False).ratio()
+                good = good and near >= (1.0 if case.get("unchanged") else SAME_TEXT)
             scores.append((float(good), f"{case['name']} → {text or result.text}", result))
         return scores
 
     def test_draft(self) -> list[Score]:
         """Tests verts sur le code, rouges sur ses mutants ; moyenne des mutants détectés."""
         scores = []
-        for case in self.cases["tests"]:
+        for case in self.cases[CASES["test-draft"]]:
             source = case["source"].lstrip("\n")
             self._write("lib/sample.py", source)
             result = self._ask("test-draft", paths=("lib/sample.py",),
@@ -234,7 +256,7 @@ class Bench:
     def code_draft(self) -> list[Score]:
         """Modification simple vérifiée par un test caché."""
         scores = []
-        for case in self.cases["edit"]:
+        for case in self.cases[CASES["code-draft"]]:
             self._write("lib/sample.py", case["source"])
             result = self._ask("code-draft", paths=("lib/sample.py",), text=case["request"])
             good = False
@@ -289,9 +311,10 @@ def performance(delegation: Delegation, cases: Sequence[Case]) -> list[str]:
         lines.append(f"premier token {first.first_token_s or first.seconds:.1f} s "
                      f"({'modèle endormi' if sleeping else 'modèle chargé'})")
         lines.append(f"mémoire GPU {before} → {engine.gpu_memory_mib()} Mio")
-        for words in (1000, 4000, 10000):
+        for words in (250, 1000, 1500):
+            # Environ 10 tokens par mot : jusqu'à 16 000, l'ordre de max_input_chars.
             # Texte distinct à chaque taille : pas de réutilisation du cache de préfixe.
-            text = " ".join(f"mot{words}x{i}" for i in range(words // 4))
+            text = " ".join(f"mot{words}x{i}" for i in range(words))
             reply = ask(text + "\nRésume en un mot.", 8)
             lines.append(f"ingestion {reply.prompt_tokens} tokens : "
                          f"{reply.prompt_tps or 0:.0f} tokens/s")

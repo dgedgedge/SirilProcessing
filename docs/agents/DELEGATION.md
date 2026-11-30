@@ -50,25 +50,35 @@ renvoyée une fois au modèle avec ses anomalies (`attempts = 2`).
 
 GPU occupé : `on_busy` vaut `remote` par défaut, et `defer` pour les prélectures.
 Une demande différée est rejouée par `board pending` pendant 7 jours, dans l'ordre
-d'arrivée, jusqu'à la première encore différée. Une erreur du moteur (HTTP, délai,
-flux interrompu) ou des verrous inaccessibles rendent `remote`.
+d'arrivée, jusqu'à la première encore différée ; celle-ci donne une nouvelle demande,
+qui repart pour 7 jours. Une erreur du moteur (HTTP, délai, flux interrompu) ou des
+verrous inaccessibles rendent `remote`.
+
+Une connexion perdue avant le premier token est reprise une seule fois : llama.cpp peut
+s'arrêter en rechargeant un modèle endormi, puis son service le relance. L'attente dure
+30 s au plus, dans le délai total de la requête, et cède à un traitement. Une
+reprise aboutie est notée dans `board runs N`.
 
 ## 3. Tâches
 
 | Tâche | Rôle | Contexte | Contrôle de la réponse |
 |---|---|---|---|
 | `handoff` | `main` | État Git et tableau | Aucun : `deterministic` seulement |
-| `commit-message` | `main` | Diff | Sujet de 10 à 72 caractères, puces, anglais, fichiers cités présents |
+| `commit-message` | `main` | Diff | Sujet de 10 à 72 caractères, puces, anglais, fichiers cités présents, tests cités seulement si un chemin ou une ligne modifiée en parle, exécution affirmée refusée selon sa tournure |
 | `change-summary` | `main` | Diff | Fichiers tous présents dans le diff |
 | `analysis` | `main` | Fichiers, question | Au moins une citation exacte, ou `INCONNU` |
 | `code-prereview` | `code-reviewer` | Fichiers | Constats sans citation exacte écartés |
 | `doc-prereview` | `doc-reviewer` | Page puis code | Constats sans citation exacte écartés |
-| `doc-draft` | `doc-writer` | Section puis code | Titre conservé, une section, références connues |
+| `doc-draft` | `doc-writer` | Section puis code | Titre conservé, une section, références connues, allongement borné, vérifications inventées refusées selon leur tournure |
 | `test-draft` | `main` | Fichiers, demande | Python analysable, au moins deux tests distincts, une vérification |
 | `code-draft` | `main` | Un fichier, demande | Remplacements uniques, Python compilable |
 
+L'allongement admis pour `doc-draft` est de 1,6 fois la section plus 400 caractères.
 Une citation est comparée aux espaces près au fichier annoncé ; elle compte au moins
-4 caractères. Les contrôles portent sur la forme : le fond reste à vérifier.
+4 caractères. Les contrôles portent sur la forme : le fond reste à vérifier. Le refus
+d'une exécution ou d'une vérification inventée ne reconnaît que des tournures usuelles
+(« All tests pass », « Verified manually », « vérifié par … », « a été vérifié ») : ce
+n'est pas une garantie. « est vérifié par … » décrit un comportement et reste admis.
 
 Toute tâche non `handoff` se termine par `remote` et déclare le schéma JSON imposé au
 moteur. `board_delegate` et `board delegate` prennent les mêmes arguments :
@@ -97,7 +107,8 @@ Le modèle reçoit la mission du rôle (le début de son fichier, avant la premi
   d'un FITS).
 - **Diff** : `*.fit`, `*.fits`, `*.fts`, `*.xisf`, `*.log`, `*.env` et `*.pem` sont
   nommés sans leur contenu. Un diff trop long est tronqué par fichier et le résultat
-  le signale.
+  le signale. Un fichier non suivi, binaire ou trop gros, est nommé sans
+  son contenu ; un texte trop gros est aussi signalé comme tronqué.
 - **Secret probable** (clé privée, jeton reconnu) : refus. La détection est la même
   que celle de `gate` et a les mêmes [limites](BOARD.md#7-limites).
 - **Taille** : `max_input_chars` (48 000 caractères), avec 400 caractères de marge par
@@ -124,9 +135,10 @@ les commits ne sont touchés : contrôler `git diff`.
 | `resumed` | Demande différée rejouée | Voir la nouvelle délégation |
 | `error` | Demande différée devenue irréalisable | Motif dans `board runs N` |
 
-Une demande impossible (tâche ou fichier refusé, contexte trop grand) échoue sans
-être enregistrée : code 2 en ligne de commande, erreur pour le MCP. Les autres
-résultats de `delegate` rendent 0, quel que soit le statut.
+Une demande impossible (tâche inconnue, ou, quand le moteur local est retenu, fichier
+refusé ou contexte trop grand) échoue sans être enregistrée : code 2 en ligne de
+commande, erreur pour le MCP. Les autres résultats de `delegate` rendent 0, quel que
+soit le statut.
 
 Le texte rendu est limité à `return_chars` (1 500 caractères) ; le reste se lit par
 `board_query` avec `run`, et `offset` pour la suite. Une issue n'est admise qu'une
@@ -146,7 +158,8 @@ productions utiles moins tokens rendus, ceux-ci comptés à quatre caractères p
 token.
 
 Une tâche jugée inefficace n'est plus déléguée, même réévaluée : seul un changement
-de tâche, de rôle, de règle ou de modèle, qui modifie son empreinte, la remet à zéro.
+de son [empreinte](#62-évaluation-préalable) (tâche, rôle, règles, cas, contrôles ou
+modèle) la remet à zéro.
 
 ## 6. Administration
 
@@ -194,9 +207,15 @@ exécuté que sous `bwrap`, sans réseau ni accès au dépôt. Plusieurs cas lis
 commits et une révision de référence : un clone partiel qui ne les contient pas est
 refusé.
 
+Pour `doc-prereview` et `doc-draft`, certains cas reprennent des pages réelles où une
+erreur est semée. Une section déjà exacte doit revenir mot pour mot ; une section
+corrigée doit être proche à 0,97 au moins, en mots, du texte juste.
+
 La tâche est validée à partir de `min_score` (0,8). La validation est liée à
-l'empreinte de la tâche, de sa mission, de ses règles, du modèle et d'`extra` : un
-changement de l'un d'eux exige une nouvelle évaluation. Une indisponibilité du GPU ou
+l'empreinte de la tâche, de sa mission, de ses règles, de ses cas d'évaluation, du
+code qui contrôle les réponses, du modèle et d'`extra` : un changement de l'un d'eux
+exige une nouvelle évaluation. Ce code est commun : le modifier concerne toutes les
+tâches. Une indisponibilité du GPU ou
 du moteur interrompt l'évaluation, sans note pour la tâche en cours. Un score
 insuffisant est enregistré et retire la validation précédente ; le code de sortie
 reste 0.
@@ -212,13 +231,53 @@ l'adresse `/props` de `base_url`, sans `/v1`).
 Le déchargement dépend du serveur. Le programme llama-server installé sur la machine de
 rédaction annonce dans son aide l'option `sleep-idle-seconds` : durée d'inactivité,
 en secondes, avant l'endormissement ; −1, le défaut, la désactive. Désactivée, elle
-laisse le modèle chargé et le traitement attend jusqu'à 90 s avant de continuer.
-L'effet de ce réglage et le comportement des autres serveurs ne sont pas vérifiés
-ici. Pour les constater : lancer une requête, attendre le délai, puis `board gpu`
-(« GPU libéré par le serveur : oui »). La valeur se règle dans le service qui lance
-le serveur, selon sa documentation ; ce dépôt ne le modifie pas.
+laisse le modèle chargé et le traitement attend jusqu'à 90 s avant de continuer. Le
+comportement des autres serveurs n'est pas vérifié ici. Pour le constater : lancer une
+requête, attendre le délai, puis `board gpu` (« GPU libéré par le serveur : oui »).
+Les constats faits avec llama-server sont en
+[6.4](#64-mesures-de-la-machine-de-rédaction). La valeur se règle dans le service qui
+lance le serveur, selon sa documentation ; ce dépôt ne le modifie pas.
 
-### 6.4. Désactivation
+### 6.4. Mesures de la machine de rédaction
+
+Mesures du 30 novembre 2026, `qwen-3-5-4b-q4-k-xl` (llama.cpp b9611, réflexion
+désactivée), Quadro RTX 4000 Max-Q 8 Gio. Elles ne valent que pour cette configuration.
+
+| Mesure | Résultat |
+|---|---|
+| Ingestion (1 900 à 13 900 tokens) | 1 650 à 1 680 tokens/s |
+| Génération | 67 tokens/s |
+| Mémoire GPU | 109 à 127 Mio endormi, 4 660 à 5 960 Mio chargé |
+| Chargement, premier token | 5 s environ |
+| Appels d'outils exacts | 4 sur 4 |
+| Interruption par un traitement | 0,5 s, tâche annulée par le serveur |
+| Libération du GPU après la requête | 60 s environ (`sleep-idle-seconds` à 60) |
+
+| Tâche | Note (seuil 0,8) | Cas | Verdict |
+|---|---|---|---|
+| `analysis` | 1,00 | 13 | Validée |
+| `commit-message` | 0,83 | 6 | Validée |
+| `change-summary` | 0,83 | 6 | Validée |
+| `doc-draft` | 0,60 | 10 | Refusée |
+| `code-prereview` | 0,58 | 12 | Refusée |
+| `doc-prereview` | 0,50 | 14 | Refusée |
+| `code-draft` | 0,40 | 5 | Refusée |
+| `test-draft` | 0,33 | 5 | Refusée |
+
+Les notes 0,83 sont à un cas du seuil, identiques sur trois exécutions ; les huit notes
+ont été remesurées avec les contrôles actuels. Le modèle signale des défauts sur du code
+sain et manque la plupart des erreurs semées dans les pages réelles : les petits cas
+seuls le validaient à tort. `commit-message` a produit des puces sur des tests absents
+du diff ; elles sont maintenant refusées quand aucune ligne modifiée n'en parle.
+
+Réveils : 5 sur 8, le 30 novembre de 0 h à 8 h 20, ont fait planter le serveur
+(`CUDA error: invalid argument`, abandon puis redémarrage par systemd en 7 s environ), au
+chargement et jamais ensuite, et le contexte annoncé diminue à chaque réveil (86 016,
+66 048, puis 46 080 tokens par emplacement ; 6 144 observés avant un arrêt). Un redémarrage
+le rétablit. La cause est dans le serveur ou son pilote et n'a pas été établie. La
+requête est reprise une fois ; une requête trop longue pour le contexte rend `remote`.
+
+### 6.5. Désactivation
 
 - Moteur local : `enabled = false`, ou retirer `engine.toml`. Les demandes rendent
   `remote` ; `handoff` fonctionne toujours.

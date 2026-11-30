@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import re
@@ -27,7 +28,33 @@ from .store import LOCAL, Board, BoardError
 MAX_FILE_BYTES = 400_000
 PENDING_DAYS = 7  # âge maximal d'une délégation différée reprise
 _FENCE = re.compile(r"^```\w*\n(.*)\n```\s*$", re.S)
+CASES_FILE = ".agents/eval/cases.toml"
+# Cas qui évaluent chaque tâche, dans CASES_FILE.
+CASES = {"commit-message": "commit", "change-summary": "commit", "analysis": "analysis",
+         "code-prereview": "code", "doc-prereview": "docreview", "doc-draft": "section",
+         "test-draft": "tests", "code-draft": "edit"}
+NEW = " (nouveau)"  # fin de l'en-tête d'un fichier non suivi, donné en entier
+SECTION_GROWTH, SECTION_MARGIN = 1.6, 400  # allongement admis d'une section, en caractères
+# Exécution affirmée, jamais visible dans un diff ; « Verify … » décrit un comportement.
+_CLAIMED = re.compile(
+    r"\b(?:tests?|suite|pytest)\b[^.\n]*\b(?:pass(?:es|ed|ing)?|succeed(?:s|ed)?|green)\b"
+    r"|\b(?:ran|executed|running)\b[^.\n]*\b(?:tests?|suite|pytest)\b"
+    r"|^-\s*(?:(?:was|were)\s+)?(?:verified|tested|validated|checked|confirmed)"
+    r"(?:\s*\.?\s*$|\s+(?:manually|locally|on|with|by|against|via|using|that|in|the)\b)", re.I | re.M)
+_TESTS = re.compile(r"(?<![a-z])tests?(?![a-z])", re.I)  # « tests/ », « test_x », « Tests »
+# « est vérifié par » décrit un comportement ; « vérifié par », « a été vérifié » un constat.
+_VERIFIED = re.compile(
+    r"(?<!\best )(?<!\bsont )(?<!\bêtre )\b(?:vérifié|testé|validé)e?s?\s+(?:par|sur|sous|avec|contre)\b"
+    r"|\b(?:a|ont) été (?:vérifié|testé|validé)e?s?\b|\btests? (?:ont )?(?:réussi|passé|passent)", re.I)
 _FRENCH = re.compile(r"[àâçéèêëîïôùûœ]", re.I)
+
+
+class Opaque(BoardError):
+    """Fichier binaire ou trop volumineux : nommé dans un diff, refusé en contexte."""
+
+
+class Oversized(Opaque):
+    """Texte trop volumineux : son absence d'un diff est signalée comme une troncature."""
 
 
 @dataclass(frozen=True)
@@ -109,9 +136,22 @@ class Delegation:
         return "\n\n".join(parts)
 
     def fingerprint(self, task: str, config: engine.EngineConfig) -> str:
-        """Empreinte de la tâche et du moteur ; un changement exige une évaluation."""
+        """Empreinte de la tâche, de ses contrôles et cas, et du moteur.
+
+        Un changement exige une évaluation. Les contrôles sont communs : modifier
+        l'un d'eux concerne toutes les tâches.
+        """
         spec = self.spec(task)
-        data = json.dumps([spec, self.system(spec), config.model, config.extra], sort_keys=True)
+        cases: list[Any] = []
+        path = self.repo.root / CASES_FILE
+        if path.is_file():
+            try:
+                known = tomllib.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise BoardError(f"{CASES_FILE} illisible : {error}") from error
+            cases = [known.get("revision"), known.get(CASES.get(task, ""))]
+        data = json.dumps([spec, self.system(spec), config.model, config.extra, CHECKS_DIGEST,
+                           cases], sort_keys=True)
         return hashlib.sha256(data.encode()).hexdigest()
 
     def _file(self, path: str, known: Sequence[str]) -> str:
@@ -119,8 +159,10 @@ class Delegation:
         if path not in known:
             raise BoardError(f"fichier absent, ignoré ou hors dépôt : {path}")
         raw = (self.repo.root / path).read_bytes()
-        if len(raw) > MAX_FILE_BYTES or b"\0" in raw[:8192]:
-            raise BoardError(f"fichier trop volumineux ou binaire : {path}")
+        if b"\0" in raw[:8192]:
+            raise Opaque(f"fichier binaire : {path}")
+        if len(raw) > MAX_FILE_BYTES:
+            raise Oversized(f"fichier trop volumineux : {path}")
         text = raw.decode("utf-8", "replace")
         if SECRET.search(text):
             raise BoardError(f"secret probable dans {path}")
@@ -147,7 +189,12 @@ class Delegation:
             share = max(400, budget // len(selected))
             blocks = []
             for path in selected:
-                text = self._diff(path, base, request.staged, known)
+                try:
+                    text = self._diff(path, base, request.staged, known)
+                except Opaque as error:
+                    text = f"--- {path} (nouveau, contenu non transmis)"
+                    if isinstance(error, Oversized):
+                        out.truncated.append(path)
                 if len(text) > share:
                     out.truncated.append(path)
                     text = text[:share] + "\n[diff tronqué]"
@@ -193,7 +240,7 @@ class Delegation:
         args = ["diff", "--no-color", "-U2", *(["--cached"] if staged else []), base, "--", path]
         text = self.repo.git(*args, check=False)
         if not text and path in known:
-            text = f"+++ {path} (nouveau)\n" + self._file(path, known)
+            text = f"+++ {path}{NEW}\n" + self._file(path, known)
         if SECRET.search(text):
             raise BoardError(f"secret probable dans {path}")
         return text or f"--- {path}"
@@ -309,12 +356,13 @@ class Delegation:
                     "schema": json.loads(spec["schema"])}}}
         totals: dict[str, Any] = {"prompt_tokens": 0, "output_tokens": 0, "seconds": 0.0}
         faults: list[str] = []
-        raw, output, attempt = "", {}, 0
+        raw, output, attempt, restarts = "", {}, 0, 0
         reply = engine.Reply()
         for attempt in range(1, spec["attempts"] + 1):
             reply = engine.request(config, {**body, "messages": messages}, busy)
             raw = reply.text
             totals["seconds"] += reply.seconds
+            restarts += reply.restarts
             for name, value in (("prompt_tokens", reply.prompt_tokens),
                                 ("output_tokens", reply.output_tokens)):
                 totals[name] = None if value is None or totals[name] is None else totals[name] + value
@@ -328,8 +376,10 @@ class Delegation:
                 {"role": "user", "content": "Corrige : " + " ; ".join(faults[:5])}]
         measures = {"model": reply.model or config.model, "attempts": attempt, "wait_s": waited,
                     "prompt_tps": reply.prompt_tps, "output_tps": reply.output_tps, **totals}
+        restarted = "serveur relancé pendant la requête" if restarts else ""
         if faults:
-            return self._record(request, spec, "invalid", LOCAL, reason="; ".join(faults)[:400],
+            return self._record(request, spec, "invalid", LOCAL,
+                                reason="; ".join(filter(None, [*faults, restarted]))[:400],
                                 text=f"production locale refusée ({faults[0]}) ; "
                                      f"moteur distant, rôle {spec['role']}",
                                 output=output, raw=raw, context=context, config=config, **measures)
@@ -340,7 +390,7 @@ class Delegation:
             notes.append("constats sans citation exacte écartés")
         text = "\n".join([render(output), *notes])
         return self._record(request, spec, "ok", LOCAL, text=text, output=output, raw=raw,
-                            context=context, config=config, **measures)
+                            reason=restarted, context=context, config=config, **measures)
 
     def _record(self, request: Request, spec: Mapping[str, Any], status: str, name: str, *,
                 text: str, output: Mapping[str, Any] | None = None, raw: str = "",
@@ -475,6 +525,14 @@ def edit(text: str, edits: Sequence[Mapping[str, str]], name: str) -> tuple[str,
     return text, []
 
 
+def _tests_changed(diff: str) -> bool:
+    """Vrai si un chemin ou une ligne modifiée du diff parle de tests."""
+    lines = diff.splitlines()
+    if lines and not lines[0].endswith(NEW):
+        lines = [line for line in lines if line.startswith(("+", "-"))]
+    return any(map(_TESTS.search, lines))
+
+
 def check(kind: str, raw: str, context: Context, repo: Repo,
           request: Request) -> tuple[dict[str, Any], list[str]]:
     """Contrôle une réponse sans LLM ; retourne la production et ses anomalies."""
@@ -496,6 +554,10 @@ def check(kind: str, raw: str, context: Context, repo: Repo,
                 faults.append('body: bullet points starting with "- "')
             if len(_FRENCH.findall(subject + body)) > 2:
                 faults.append("write in English")
+            if _CLAIMED.search(body):
+                faults.append("do not claim that tests or verifications were run")
+            if _TESTS.search(body) and not any(map(_tests_changed, context.sources.values())):
+                faults.append("no mention of tests: none in the changed lines")
             cited = set(re.findall(r"\b[\w/-]+\.(?:py|md|toml|sh|json)\b", subject + " " + body))
             unknown = [c for c in cited if c not in context.prompt]
             if unknown:
@@ -520,6 +582,11 @@ def check(kind: str, raw: str, context: Context, repo: Repo,
                 faults.append("conserver exactement le titre de la section")
             if section_span(out["section"].strip(), request.target)[1] < len(out["section"].strip()):
                 faults.append("une seule section attendue")
+            if len(out["section"]) > SECTION_GROWTH * len(old) + SECTION_MARGIN:
+                faults.append("section trop allongée : ne changer que ce qui est faux")
+            claims = [m.group() for m in _VERIFIED.finditer(out["section"]) if m.group() not in old]
+            if claims:
+                faults.append(f"vérification affirmée sans preuve : {claims[0]}")
             faults += [f"référence inconnue : {u}" for u in unknown_references(
                 repo, page, out["section"]) if u not in everything]
         elif kind == "tests":
@@ -549,6 +616,18 @@ def _quoted(entry: Mapping[str, str], context: Context) -> bool:
     quote = " ".join(entry["quote"].split())
     source = " ".join(context.sources.get(entry["file"], "").split())
     return len(quote) >= 4 and quote in source
+
+
+def _checks_digest() -> str:
+    """Empreinte du code qui contrôle les réponses, calculée au chargement du module."""
+    parts = [inspect.getsource(f) for f in (
+        check, _quoted, _tests_changed, edit, unknown_references, section_span)]
+    parts += [f"{p.pattern}/{p.flags}" for p in (_FENCE, _CLAIMED, _TESTS, _VERIFIED, _FRENCH)]
+    parts.append(f"{SECTION_GROWTH}/{SECTION_MARGIN}/{NEW}")
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+CHECKS_DIGEST = _checks_digest()
 
 
 def render(output: Mapping[str, Any]) -> str:
