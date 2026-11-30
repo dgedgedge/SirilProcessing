@@ -2,6 +2,8 @@
 
 [postProcess](README.md) · [Restauration](restoration.md)
 
+Étape du processus : [04 — correction optique](../../process/04_aberration_remover.md).
+
 ## 1. Utilisation
 
 [L'étape optique indépendante](aberration-stage.md) intervient après la

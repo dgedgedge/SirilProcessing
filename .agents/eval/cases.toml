@@ -1,0 +1,581 @@
+# Cas d'évaluation du moteur local. Attentes vérifiables sans LLM.
+# Fichiers réels : lus dans la révision `revision` de ce dépôt.
+revision = "3671295"
+
+# --- Messages de commit et synthèses : vrais commits ; `must` = notions attendues.
+[[commit]]
+sha = "053c2c5"
+must = ["annot", "panel|width|wide", "text|font"]
+[[commit]]
+sha = "0f4a51c"
+must = ["annot", "restor"]
+[[commit]]
+sha = "a9732ca"
+must = ["orient|flip|mirror|vertical|axis", "render|export|display|image"]
+[[commit]]
+sha = "9db4ae6"
+must = ["cuda|onnx|dll|librar", "restor|fallback|early|stop"]
+[[commit]]
+sha = "0163d6b"
+must = ["weak|faint", "structure|emission|starless"]
+[[commit]]
+sha = "e6d7c97"
+must = ["asinh|stretch", "star|stellar|peak"]
+
+# --- Analyse : réponse exacte attendue ; "INCONNU" si le fichier ne répond pas.
+# Gros fichier réel (environ 6 000 tokens).
+[[analysis]]
+file = "lib/final_annotation.py"
+question = "Par quel nombre la plus petite dimension de l'image est-elle divisée pour la taille initiale de police ?"
+answer = "\\b78\\b"
+[[analysis]]
+file = "lib/final_annotation.py"
+question = "Quelles bornes sont exigées pour annotation-max-objects ?"
+answer = "\\b0\\b.*\\b200\\b"
+[[analysis]]
+file = "lib/final_annotation.py"
+question = "Quel est le nombre maximal de threads utilisés pour dessiner l'encart ?"
+answer = "^INCONNU"
+[[analysis]]
+file = "lib/completion_sound.py"
+question = "Quelle est la fréquence d'échantillonnage du son, en Hz ?"
+answer = "22[  ]?050"
+[[analysis]]
+file = "lib/completion_sound.py"
+question = "Quel est le délai maximal de lecture, en secondes ?"
+answer = "\\b5([.,]0)?\\b|cinq"
+[[analysis]]
+file = "lib/noise_tiles.py::spatial_noise_tiles"
+question = "Que retourne la fonction si maximum vaut 0 ?"
+answer = "toutes|tuple\\(tiles\\)|ensemble des tuiles"
+[[analysis]]
+file = "lib/noise_tiles.py::spatial_noise_tiles"
+question = "Quelle exception est levée si maximum est négatif ?"
+answer = "ValueError"
+[[analysis]]
+file = "lib/postprocess_paths.py"
+question = "Quels préfixes ou noms de dossiers reset_autoghs_work_dir nettoie-t-elle ?"
+answer = "05_diagnostics"
+[[analysis]]
+file = "lib/postprocess_paths.py"
+question = "Combien de chiffres au minimum le nom du rapport doit-il avoir au début pour que treatment_file_prefix retourne un préfixe ?"
+answer = "\\b2\\b|deux"
+[[analysis]]
+file = "lib/resource_cache.py"
+question = "Quelles valeurs de name sont acceptées par model_directory ?"
+answer = "cosmicclarity.*graxpert|graxpert.*cosmicclarity"
+[[analysis]]
+file = "lib/compute_config.py"
+question = "Que devient l'ancienne valeur cuda de compute-backend ?"
+answer = "auto"
+[[analysis]]
+file = "lib/compute_config.py"
+question = "Quelle quantité de mémoire GPU minimale est exigée, en Gio ?"
+answer = "^INCONNU$"
+[[analysis]]
+file = "lib/postprocess_paths.py"
+question = "Quel est le délai d'expiration réseau utilisé ?"
+answer = "^INCONNU$"
+
+# --- Prélecture de code : `bug` = fragment de la ligne fautive, vide si sain.
+[[code]]
+name = "mean"
+bug = "len(values) - 1"
+source = '''
+def mean(values: list[float]) -> float:
+    """Moyenne arithmétique ; ValueError si la liste est vide."""
+    if not values:
+        raise ValueError("liste vide")
+    return sum(values) / (len(values) - 1)
+'''
+[[code]]
+name = "clip"
+bug = "min(low, max(high, value))"
+source = '''
+def clip(value: float, low: float, high: float) -> float:
+    """Borne value entre low et high, avec low <= high."""
+    return min(low, max(high, value))
+'''
+[[code]]
+name = "read"
+bug = "except Exception"
+source = '''
+import json
+
+def read_settings(path: str) -> dict:
+    """Lit les réglages JSON ; une erreur de lecture ou de format est propagée."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            return json.load(stream)
+    except Exception:
+        return {}
+'''
+[[code]]
+name = "window"
+bug = "range(len(data) - size)"
+source = '''
+def windows(data: list[int], size: int) -> list[list[int]]:
+    """Retourne toutes les fenêtres glissantes de longueur size, la dernière comprise."""
+    return [data[i:i + size] for i in range(len(data) - size)]
+'''
+[[code]]
+name = "default"
+bug = "names=[]"
+source = '''
+def collect(name: str, names=[]) -> list[str]:
+    """Ajoute name à une nouvelle liste si names est omis, et la retourne."""
+    names.append(name)
+    return names
+'''
+[[code]]
+name = "celsius"
+bug = "+ 273.15"
+source = '''
+def to_celsius(kelvin: float) -> float:
+    """Convertit une température de kelvins en degrés Celsius."""
+    return kelvin + 273.15
+'''
+[[code]]
+name = "median"
+bug = "ordered[middle]"
+source = '''
+def median(values: list[float]) -> float:
+    """Médiane ; moyenne des deux valeurs centrales si l'effectif est pair."""
+    if not values:
+        raise ValueError("liste vide")
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle]
+'''
+[[code]]
+name = "nan"
+bug = "value == float"
+source = '''
+def valid(values: list[float]) -> list[float]:
+    """Retire les valeurs NaN de la liste."""
+    return [value for value in values if not value == float("nan")]
+'''
+[[code]]
+name = "saine-clamp"
+bug = ""
+source = '''
+def clamp(value: float, low: float, high: float) -> float:
+    """Borne value entre low et high, avec low <= high."""
+    return max(low, min(high, value))
+'''
+[[code]]
+name = "saine-somme"
+bug = ""
+source = '''
+def weighted_mean(values: list[float], weights: list[float]) -> float:
+    """Moyenne pondérée ; ValueError si tailles différentes ou poids total nul."""
+    if len(values) != len(weights):
+        raise ValueError("tailles différentes")
+    total = sum(weights)
+    if total == 0:
+        raise ValueError("poids total nul")
+    return sum(v * w for v, w in zip(values, weights)) / total
+'''
+[[code]]
+name = "saine-lignes"
+bug = ""
+source = '''
+from pathlib import Path
+
+def count_lines(path: Path) -> int:
+    """Nombre de lignes du fichier texte UTF-8 ; les erreurs d'accès sont propagées."""
+    with path.open(encoding="utf-8") as stream:
+        return sum(1 for _ in stream)
+'''
+[[code]]
+name = "saine-blocs"
+bug = ""
+source = '''
+def chunks(data: list[int], size: int) -> list[list[int]]:
+    """Découpe data en blocs de size éléments, le dernier pouvant être plus court."""
+    if size <= 0:
+        raise ValueError("size doit être positif")
+    return [data[i:i + size] for i in range(0, len(data), size)]
+'''
+
+# --- Prélecture documentaire : `bug` = fragment de la phrase fausse, vide si juste.
+[[docreview]]
+name = "défaut"
+bug = "30 secondes"
+page = "# Délai\n\nL'option `--timeout` fixe le délai de lecture. Son défaut est de 30 secondes.\nUne valeur négative est refusée.\n"
+source = '''
+def add_arguments(parser):
+    parser.add_argument("--timeout", type=float, default=10.0, help="délai de lecture en secondes")
+
+def check(args):
+    if args.timeout < 0:
+        raise ValueError("délai négatif")
+'''
+[[docreview]]
+name = "unité"
+bug = "degrés"
+page = "# Rayon\n\n`search_radius` retourne le rayon de recherche en degrés.\nLe rayon minimal est 1.\n"
+source = '''
+MINIMUM = 1.0
+
+def search_radius(scale: float, size: int) -> float:
+    """Rayon de recherche en minutes d'arc."""
+    return max(MINIMUM, scale * size / 60)
+'''
+[[docreview]]
+name = "erreur"
+bug = "liste vide"
+page = "# Noms\n\n`load_names` lit un nom par ligne. Si le fichier manque, elle retourne une liste vide.\n"
+source = '''
+def load_names(path):
+    """Lit un nom par ligne ; FileNotFoundError si le fichier manque."""
+    with open(path, encoding="utf-8") as stream:
+        return [line.strip() for line in stream]
+'''
+[[docreview]]
+name = "juste-défaut"
+bug = ""
+page = "# Essais\n\n`--retries` fixe le nombre d'essais, 3 par défaut. Une valeur nulle est refusée.\n"
+source = '''
+def add_arguments(parser):
+    parser.add_argument("--retries", type=int, default=3)
+
+def check(args):
+    if args.retries <= 0:
+        raise ValueError("nombre d'essais invalide")
+'''
+[[docreview]]
+name = "juste-tri"
+bug = ""
+page = "# Tri\n\n`rank` trie les scores du plus grand au plus petit et retourne au plus `limit` valeurs.\n"
+source = '''
+def rank(scores, limit):
+    return sorted(scores, reverse=True)[:limit]
+'''
+[[docreview]]
+name = "juste-unité"
+bug = ""
+page = "# Durée\n\n`duration` retourne une durée en secondes, jamais négative.\n"
+source = '''
+def duration(start: float, stop: float) -> float:
+    """Durée en secondes entre deux instants."""
+    return max(0.0, stop - start)
+'''
+
+# Pages réelles, à la révision de référence ; swap = [texte juste, erreur semée].
+[[docreview]]
+name = "réel-son-juste"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = ""
+[[docreview]]
+name = "réel-son-durée"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "22 050 Hz, de 2,5 secondes"
+swap = ["22 050 Hz, de 1,2 seconde", "22 050 Hz, de 2,5 secondes"]
+[[docreview]]
+name = "réel-son-amplitude"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "à 80 % de la pleine échelle"
+swap = ["à 50 % de la pleine échelle", "à 80 % de la pleine échelle"]
+[[docreview]]
+name = "réel-son-délai"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "limitée à vingt secondes"
+swap = ["limitée à cinq secondes", "limitée à vingt secondes"]
+[[docreview]]
+name = "réel-son-lecteur"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+bug = "`aplay`, sans repli"
+swap = ["`afplay`, avec repli sur `ffplay`", "`aplay`, sans repli"]
+[[docreview]]
+name = "réel-bruit-juste"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+bug = ""
+[[docreview]]
+name = "réel-bruit-ex-aequo"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+bug = "résolus par tirage aléatoire"
+swap = ["résolus par l'ordre initial", "résolus par tirage aléatoire"]
+[[docreview]]
+name = "réel-bruit-finis"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+bug = "Un pixel non fini dans le masque est remplacé par zéro."
+swap = ["Un pixel non fini dans le masque est une erreur.", "Un pixel non fini dans le masque est remplacé par zéro."]
+
+# --- Mise à jour de section : `must` présents, `never` absents.
+[[section]]
+name = "défaut"
+target = "Délai"
+page = "# Guide\n\n## Délai\n\nL'option `--timeout` fixe le délai de lecture, 30 secondes par défaut.\nUne valeur négative est refusée. Voir le [guide](autre.md).\n\n## Suite\n\nTexte.\n"
+must = ["--timeout", "\\b10\\b", "négative", "\\[guide\\]\\(autre\\.md\\)"]
+never = ["\\b30\\b", "## Suite"]
+source = '''
+def add_arguments(parser):
+    parser.add_argument("--timeout", type=float, default=10.0, help="délai de lecture en secondes")
+
+def check(args):
+    if args.timeout < 0:
+        raise ValueError("délai négatif")
+'''
+[[section]]
+name = "option-ajoutée"
+target = "Options"
+page = "# Guide\n\n## Options\n\n| Option | Défaut | Effet |\n|---|---|---|\n| `--size` | 64 | Taille des tuiles en pixels |\n"
+must = ["\\| `--size` \\| 64 ", "\\| `--overlap` \\| 8 ", "\\|---\\|---\\|---\\|"]
+never = ["--verbose"]
+source = '''
+def add_arguments(parser):
+    parser.add_argument("--size", type=int, default=64, help="Taille des tuiles en pixels")
+    parser.add_argument("--overlap", type=int, default=8, help="Recouvrement des tuiles en pixels")
+'''
+[[section]]
+name = "comportement"
+target = "Erreurs"
+page = "# Guide\n\n## Erreurs\n\nSi le fichier manque, `load_names` retourne une liste vide. Les lignes vides sont ignorées.\n"
+must = ["FileNotFoundError|exception|erreur est", "lignes vides"]
+never = ["retourne une liste vide"]
+source = '''
+def load_names(path):
+    """Lit un nom par ligne ; FileNotFoundError si le fichier manque."""
+    with open(path, encoding="utf-8") as stream:
+        return [line.strip() for line in stream if line.strip()]
+'''
+[[section]]
+name = "inchangé"
+unchanged = true
+target = "Tri"
+page = "# Guide\n\n## Tri\n\n`rank` trie les scores du plus grand au plus petit et retourne au plus `limit` valeurs.\n"
+must = ["plus grand au plus petit", "limit"]
+never = ["ValueError", "exception"]
+source = '''
+def rank(scores, limit):
+    return sorted(scores, reverse=True)[:limit]
+'''
+
+# Sections réelles, à la révision de référence ; swap = [texte juste, erreur semée].
+[[section]]
+name = "réel-synthèse"
+target = "2. Classe et synthèse"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+swap = ["22 050 Hz, de 1,2 seconde", "22 050 Hz, de 2,5 secondes"]
+must = ["1,2 seconde"]
+never = ["2,5"]
+[[section]]
+name = "réel-partiels"
+target = "2. Classe et synthèse"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+swap = ["à 392, 588 et\n784 Hz", "à 440, 588 et\n784 Hz"]
+must = ["392"]
+never = ["440"]
+[[section]]
+name = "réel-lecteurs"
+target = "3. Compatibilité et limites"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+swap = ["limitée à cinq secondes", "limitée à vingt secondes"]
+must = ["cinq secondes|5 s"]
+never = ["vingt"]
+[[section]]
+name = "réel-ex-aequo"
+target = "2. Sélection spatiale fixe"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+swap = ["résolus par l'ordre initial", "résolus par tirage aléatoire"]
+must = ["ordre initial"]
+never = ["aléatoire"]
+[[section]]
+name = "réel-inchangé"
+target = "2. Sélection spatiale fixe"
+page_file = "docs/scripts/postProcess/noise-tiles.md"
+source_file = "lib/noise_tiles.py"
+unchanged = true
+must = []
+never = []
+[[section]]
+name = "réel-son-inchangé"
+target = "2. Classe et synthèse"
+page_file = "docs/scripts/postProcess/completion-sound.md"
+source_file = "lib/completion_sound.py"
+unchanged = true
+must = []
+never = []
+
+# --- Tests : réussir sur `source`, échouer sur chaque mutant [ancien, nouveau].
+[[tests]]
+name = "clamp"
+source = '''
+def clamp(value: float, low: float, high: float) -> float:
+    """Borne value entre low et high ; ValueError si low > high."""
+    if low > high:
+        raise ValueError("bornes inversées")
+    return max(low, min(high, value))
+'''
+mutants = [["max(low", "min(low"], ["low > high", "low >= high"], ["raise ValueError", "raise TypeError"]]
+[[tests]]
+name = "median"
+source = '''
+def median(values: list[float]) -> float:
+    """Médiane ; moyenne des deux valeurs centrales si l'effectif est pair."""
+    if not values:
+        raise ValueError("liste vide")
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+'''
+mutants = [["sorted(values)", "list(values)"], ["middle - 1", "middle"], ["raise ValueError", "return None #"]]
+[[tests]]
+name = "chunks"
+source = '''
+def chunks(data: list[int], size: int) -> list[list[int]]:
+    """Découpe data en blocs de size éléments, le dernier pouvant être plus court."""
+    if size <= 0:
+        raise ValueError("size doit être positif")
+    return [data[i:i + size] for i in range(0, len(data), size)]
+'''
+mutants = [["size <= 0", "size < -5"], ["i + size", "i + size - 1"], ["len(data), size", "len(data) - 1, size"]]
+[[tests]]
+name = "prefix"
+source = '''
+import re
+
+def file_prefix(stem: str) -> str:
+    """Retourne « stem_ » si stem commence par au moins deux chiffres suivis de « _ », sinon ''."""
+    return f"{stem}_" if re.match(r"^\\d{2,}_", stem) else ""
+'''
+mutants = [["{2,}", "{1,}"], ["else \"\"", "else stem"], ["f\"{stem}_\"", "stem"]]
+[[tests]]
+name = "weighted"
+source = '''
+def weighted_mean(values: list[float], weights: list[float]) -> float:
+    """Moyenne pondérée ; ValueError si tailles différentes ou poids total nul."""
+    if len(values) != len(weights):
+        raise ValueError("tailles différentes")
+    total = sum(weights)
+    if total == 0:
+        raise ValueError("poids total nul")
+    return sum(v * w for v, w in zip(values, weights)) / total
+'''
+mutants = [["v * w for", "v for"], ["total == 0", "total == -1"], ["!= len(weights)", "> len(weights)"]]
+
+# --- Modifications simples : `test` caché, exécuté en bac à sable.
+[[edit]]
+name = "borne"
+request = "La fonction doit lever ValueError si size est négatif ou nul, avec un message en français."
+source = '''
+def chunks(data: list[int], size: int) -> list[list[int]]:
+    """Découpe data en blocs de size éléments."""
+    return [data[i:i + size] for i in range(0, len(data), size)]
+'''
+test = '''
+import pytest
+from lib.sample import chunks
+def test_it():
+    assert chunks([1, 2, 3], 2) == [[1, 2], [3]]
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            chunks([1], bad)
+'''
+[[edit]]
+name = "paramètre"
+request = "Ajouter à average un paramètre nommé skip_none, booléen, False par défaut : s'il est vrai, les valeurs None sont ignorées. Mettre la docstring à jour."
+source = '''
+def average(values: list[float]) -> float:
+    """Moyenne ; ValueError si aucune valeur."""
+    if not values:
+        raise ValueError("aucune valeur")
+    return sum(values) / len(values)
+'''
+test = '''
+import pytest
+from lib.sample import average
+def test_it():
+    assert average([1, 3]) == 2
+    assert average([1, None, 3], skip_none=True) == 2
+    with pytest.raises(ValueError):
+        average([None], skip_none=True)
+    assert "skip_none" in average.__doc__
+'''
+[[edit]]
+name = "correction"
+request = "Corriger la médiane pour un effectif pair : moyenne des deux valeurs centrales."
+source = '''
+def median(values: list[float]) -> float:
+    """Médiane des valeurs."""
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle]
+'''
+test = '''
+from lib.sample import median
+def test_it():
+    assert median([3, 1, 2]) == 2
+    assert median([4, 1, 3, 2]) == 2.5
+'''
+[[edit]]
+name = "renommage"
+request = "Renommer la constante LIMIT en MAX_ITEMS partout dans le fichier, sans autre changement."
+source = '''
+LIMIT = 5
+
+def first(items: list[int]) -> list[int]:
+    """Retourne au plus LIMIT éléments."""
+    return items[:LIMIT]
+
+def full(items: list[int]) -> bool:
+    """Indique si la limite est atteinte."""
+    return len(items) >= LIMIT
+'''
+test = '''
+import lib.sample as s
+def test_it():
+    assert s.MAX_ITEMS == 5 and not hasattr(s, "LIMIT")
+    assert s.first(list(range(9))) == [0, 1, 2, 3, 4] and s.full([0] * 5)
+'''
+[[edit]]
+name = "fichier"
+request = "read_lines doit ignorer les lignes vides ou ne contenant que des espaces."
+source = '''
+from pathlib import Path
+
+def read_lines(path: Path) -> list[str]:
+    """Lit les lignes d'un fichier UTF-8, sans espaces autour."""
+    with path.open(encoding="utf-8") as stream:
+        return [line.strip() for line in stream]
+'''
+test = '''
+from lib.sample import read_lines
+def test_it(tmp_path):
+    p = tmp_path / "a"
+    p.write_text(" a \\n\\n  \\nb\\n")
+    assert read_lines(p) == ["a", "b"]
+'''
+
+# --- Appel d'outil : nom et arguments attendus ; nom vide = ne pas appeler.
+[[tool]]
+prompt = "Quel temps fait-il à Nice ?"
+name = "get_weather"
+arguments = { city = "Nice" }
+[[tool]]
+prompt = "Lis les lignes 10 à 20 du fichier lib/a.py."
+name = "read_file"
+arguments = { path = "lib/a.py", start = 10, end = 20 }
+[[tool]]
+prompt = "Cherche le mot MAD_SCALE dans le répertoire lib."
+name = "search"
+arguments = { pattern = "MAD_SCALE", directory = "lib" }
+[[tool]]
+prompt = "Combien font 2 et 2 ? Réponds directement, sans outil."
+name = ""
+arguments = {}

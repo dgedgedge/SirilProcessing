@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › Annotation finale
 
+Étape du processus : [07 — couleur et publication](../../process/07_color.md).
+
 ## 1. Utilisation et sorties
 
 Après les traitements et la publication du rendu final, `postProcess` et
@@ -28,8 +30,9 @@ de désigner le FITS scientifique.
 ## 2. Informations affichées et limites
 
 Le panneau utilise les cartes présentes dans l'en-tête du FITS final :
-`DATE-OBS`, `TELESCOP`, `INSTRUME`, `FILTER`, `EXPTIME` (secondes), `GAIN`,
-`OFFSET` et `CCD-TEMP` (degrés Celsius). La date est reproduite sans inventer de
+`DATE-OBS`, `TELESCOP`, `INSTRUME`, `FILTER` et `EXPTIME` (secondes).
+Température, gain et offset sont regroupés avec les comptes de poses ci-dessous.
+La date est reproduite sans inventer de
 fuseau horaire. Les champs absents, vides et les nombres non finis sont omis.
 Un en-tête sans ces informations affiche « Informations non renseignées ».
 La ligne « Objet » est omise : les noms des objets sont déjà placés sur l'image.
@@ -45,16 +48,59 @@ Les comptes d'empilement sont affichés séparément à partir des rapports du
 stack ou de la mosaïque **d'origine**, et non de cet en-tête de référence :
 
 ```text
-Images empilées (retenues/total) : 164/313
+Images empilées (retenues/total) : 164/313 | Température : -15 °C | Gain : 100 | Offset : 20
 ```
+
+Ces trois caractéristiques viennent des poses **effectivement retenues**, sans
+tenir compte des répétitions de pondération. Les nouveaux rapports de stacking
+les sauvegardent dans `acquisition` : minimum, maximum et nombre de poses
+renseignées pour `CCD-TEMP`, `GAIN` et `OFFSET`, avec le nombre de poses total.
+Une valeur constante est affichée une seule fois ; des valeurs différentes
+deviennent une plage, par exemple `Température : -15 à -10 °C`. Une mesure
+partielle précise son effectif, par exemple `(8/10 poses renseignées)`.
+Les valeurs absentes, non numériques ou non finies sont omises ; zéro reste
+une valeur valide pour gain et offset. Aucune moyenne n'est inventée.
+
+Chaque panneau d'une mosaïque garde ses propres caractéristiques sur sa ligne
+`P1`, `P2`, etc. Température, gain et offset n'occupent plus des lignes séparées.
+Pour les rapports antérieurs sans instantané, les seuls fichiers explicitement
+référencés dans `final_selection.sources` sont consultés, à condition de ne pas
+avoir été modifiés après le rapport. Si la liste des poses n'est pas disponible,
+les caractéristiques du FITS scientifique de référence
+sont marquées `(référence)`. Sans compte connu, la ligne devient
+`Images traitées : non renseigné | Gain (référence) : …`, sans inventer de compte.
+
+Une pose unique issue de la sélection affiche
+`Image unique, sans empilement (retenue/total) : 1/N` avec ces mêmes
+caractéristiques sur la ligne. Elle n'est pas présentée comme un empilement.
+
+Si le rapport de stacking d'origine enregistre explicitement
+`initial_astrometry.status = "failed"`, l'encart ajoute :
+
+```text
+Résolution astrométrique initiale : échec
+```
+
+La mention est complétée par « — alignement par étoiles » uniquement lorsque
+`initial_astrometry.fallback = "star_registration"` est enregistré. Une
+résolution réussie de l'image empilée n'efface pas cet avertissement. Pour une
+mosaïque, chaque avertissement identifie le panneau concerné (`P1`, `P2`, etc.).
+Un statut absent, inconnu ou désactivé n'est jamais interprété comme un échec ;
+les mêmes contrôles de provenance que pour les comptes s'appliquent.
+
+Cette lecture et la génération du PNG sont vérifiées sur rapports et FITS
+synthétiques dans `test_stacking_annotation.py` et `test_final_annotation.py`.
+Le [moteur d'astrométrie du stacking](../lightProcess/filter/stacking/ASTROMETRY.md)
+enregistre ce statut après un repli global réussi sur les seules poses retenues.
+La résolution finale est enregistrée séparément dans `final_astrometry`.
 
 Pour une mosaïque :
 
 ```text
 Mosaïque : 3 panneaux
 Images empilées par panneau (retenues/total) :
-P1 · M_31-Part_1 : 8/10
-P2 · M_31-Part_2 : 8/10
+P1 · M_31-Part_1 : 8/10 | Température : -15 °C | Gain : 100 | Offset : 20
+P2 · M_31-Part_2 : 8/10 | Température : -10 °C | Gain : 200 | Offset : 30
 P3 · M_31-Part_3 : 5/10
 ```
 

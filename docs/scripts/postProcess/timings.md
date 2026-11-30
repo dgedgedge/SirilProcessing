@@ -10,8 +10,40 @@ post-traitement de `lightProcess`. Le niveau INFO affiche une ligne `Durée — 
 `interrompu ou en échec` ; leur exception conserve son comportement habituel.
 Les étapes désactivées ne sont pas chronométrées.
 
+### Bilan des durées en fin de traitement
+
+`lightProcess` et `postProcess` terminent leur journal par un bloc
+`BILAN DES DURÉES DE CALCUL`. Il est écrit même si le traitement échoue ou est
+interrompu par Ctrl+C ; la ligne du total porte alors la mention
+`traitement interrompu ou en échec`. Il n'est pas produit avec `--dry-run`.
+
+Chaque **étape** est un bandeau du journal (`log_section`) : calibration de
+chaque sous-session, phases du stacking, mosaïque, chaque étape du
+post-traitement, annotation finale. Le bilan les liste dans l'ordre
+chronologique avec leur durée `H:MM:SS` et leur part du total. Extrait
+illustratif, valeurs fictives :
+
+```text
+BILAN DES DURÉES DE CALCUL
+0:00:03   0.1 %  Préparation (avant la première étape)
+0:00:04   0.1 %  Stacking — Préparation des images calibrées
+0:31:24  52.0 %  Post-traitement — étape 05 : Comparaison des chaînes de restauration
+  0:02:10   3.6 %  Restauration — Préparation de la référence et des masques
+0:15:57  26.4 %  Post-traitement — étape 06 : Rendu final AutoGHS et étoiles
+Durée totale : 1:00:23
+```
+
+Une étape principale (bandeau `=`) dure jusqu'au début de l'étape principale
+suivante et inclut ses sous-étapes. Les sous-étapes, en retrait (bandeau `-`),
+durent jusqu'à l'étape suivante. Additionner seulement les lignes sans retrait,
+préparation comprise, redonne le total. Le temps écrit entre deux bandeaux,
+comme une publication ou un rapport, est compté dans l'étape qui précède. Un
+traitement sans bandeau n'a pas de ligne propre et s'ajoute à l'étape en cours.
+Avec `lightProcess`, le bilan est écrit dans le journal principal, après la
+fermeture des journaux propres à chaque étape, comme `07_color/postprocess.log`.
+
 Le rapport global contient `processing_duration_seconds` dans le résultat de
-chaque étape active : gradient, photométrie, restauration ou comparaisons
+chaque étape active : gradient, photométrie, Aberration Remover, restauration ou comparaisons
 séparées, AutoGHS. La même valeur est écrite dans son rapport enfant sous
 `<rapport>_steps/`. Elle mesure l'appel au processeur, y compris son propre
 travail de publication, avant la validation de sortie et la réécriture du rapport
@@ -19,7 +51,7 @@ par la séquence. Les anciennes durées internes du moteur sont conservées.
 
 ## 2. Décomposer la restauration
 
-Le rapport `03_restoration.json` et la clé `restoration` du rapport global
+Le rapport `04_restoration.json` et la clé `restoration` du rapport global
 contiennent les mesures suivantes en comparaison de chaînes :
 
 | Champ | Périmètre |

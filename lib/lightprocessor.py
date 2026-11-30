@@ -162,12 +162,8 @@ class LightProcessor(ParameterizedComponent):
         sessions_name = '01_session' if calibration_output else 'sessions'
         successful_processors: list[LightProcessor] = []
         for index, subsession in enumerate(subsessions, 1):
-            logging.info("%s", "=" * 60)
-            logging.info(
-                "Traitement de la sous-session %d/%d : %s",
-                index,
-                len(subsessions),
-                subsession,
+            log_section(
+                f"Traitement de la sous-session {index}/{len(subsessions)} : {subsession}"
             )
             child_output_dir = target_output / sessions_name / subsession.name
             child_work_dir = target_work / sessions_name / subsession.name

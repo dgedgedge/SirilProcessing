@@ -46,7 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib.config import Config
 from lib.completion_sound import CompletionSound
-from lib.logging_utils import setup_logging
+from lib.gpu_lease import GpuLease
+from lib.logging_utils import setup_logging, track_steps
 from lib.postprocess import PostProcessingProcessor
 from lib.power_guard import PowerGuard
 from lib.siril import Siril
@@ -106,7 +107,8 @@ def main() -> int:
         config.bind_parameters(args)
         treatment = PostProcessingProcessor()
         report = treatment.report_path_for(input_file, args.output_file)
-        with PowerGuard():
+        # Le bilan des durées est écrit même si le post-traitement échoue.
+        with PowerGuard(), GpuLease(), track_steps():
             treatment.post_process(input_file, report)
         CompletionSound().play(args)
         return 0

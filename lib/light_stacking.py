@@ -15,7 +15,7 @@ from lib.logging_utils import log_section
 from lib.processor import processor
 from lib.siril import Siril, SirilSequence
 from lib.type_defs import ConfigValue, JSONReport
-from lib.siril_api import SirilCommand, command
+from lib.siril_api import command
 
 
 class SessionStackingProcessor(processor):
@@ -245,11 +245,12 @@ class SessionStackingProcessor(processor):
         parser.add_argument(
             "--stack-platesolve",
             dest="enable_stack_platesolve",
-            action="store_true",
+            action=argparse.BooleanOptionalAction,
             default=config["enable_stack_platesolve"],
             help=(
-                "Active seqplatesolve avant register dans le stack final de "
-                "chaque session (utile en cas d'alignement difficile). Défaut: activé."
+                "Tente l'alignement astrométrique et la correction des distorsions "
+                "après sélection qualité ; repli global par étoiles en cas d'échec. "
+                "Défaut: activé."
             ),
         )
         parser.add_argument(
@@ -297,8 +298,12 @@ class SessionStackingProcessor(processor):
 
     @classmethod
     def parameter_children(cls) -> tuple[type[processor], ...]:
-        """Déclare qu'un stack de session n'a pas de traitement enfant."""
-        return ()
+        """Déclare l'astrométrie, la pose unique et le recadrage de couverture."""
+        from lib.stack_astrometry import StackAstrometryProcessor
+        from lib.single_exposure import SingleExposureProcessor
+        from lib.stack_coverage import StackCoverageCropper
+
+        return (StackAstrometryProcessor, SingleExposureProcessor, StackCoverageCropper)
 
     def post_process(
         self,
@@ -388,6 +393,8 @@ class SessionStackingProcessor(processor):
         des sources ; le nombre de couches vient du premier FITS compatible.
         Le générateur commun Siril fixe l’extension à fits pour que la résolution astrométrique
         remplace les liens locaux sans créer un doublon .fit ambigu.
+        L'astrométrie est tentée après sélection qualité, avec repli global
+        stellaire, puis de nouveau sur le FITS empilé pour les étapes suivantes.
         ``stack_work_dir`` fournit
         une racine explicite pour les étapes 02 à 05 ; sinon le répertoire
         historique <work_dir>/<target_name>/stacking est utilisé.
@@ -446,6 +453,7 @@ class SessionStackingProcessor(processor):
         stack_cfg = dict(stack_params or {})
         stack_cfg.setdefault("fwhm_filter", "1.8k")
         stack_cfg.setdefault("roundness_filter", "1.8k")
+        stack_cfg.setdefault("enable_stack_platesolve", True)
         from lib.drizzle import STACK_STAGES, reset_stage, run_stack
 
         run_dir = session_stack_dir
@@ -530,9 +538,6 @@ class SessionStackingProcessor(processor):
         rejection_low = stack_cfg.get("rejection_low", 3.0)
         rejection_high = stack_cfg.get("rejection_high", 3.0)
         align_transform = str(stack_cfg.get("align_transform", "affine")).lower()
-        enable_stack_platesolve = bool(
-            stack_cfg.get("enable_stack_platesolve", True)
-        )
         framing = "min"
         stack_sequence_prefix = f"r_{sequence_prefix}"
 
@@ -544,16 +549,7 @@ class SessionStackingProcessor(processor):
             stack_line = command('stack', stack_sequence_prefix, 'rej', rejection_low, rejection_high,
                                  '-output_norm', f'-out={output_path}.fits')
 
-        platesolve_lines = ""
-        if enable_stack_platesolve:
-            platesolve_lines = (
-                f"seqplatesolve {sequence_prefix} -force -nocache "
-                "-disto=ps_distortion\n"
-            )
-
         prepare = [command('cd', output_stack_dir), command('seqfindstar', sequence_prefix)]
-        if platesolve_lines:
-            prepare.append(SirilCommand.from_text(platesolve_lines.strip()))
         prepare.append(command('register', sequence_prefix, '-2pass', f'-transf={align_transform}'))
 
 

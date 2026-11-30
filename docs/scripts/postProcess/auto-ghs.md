@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › AutoGHS
 
+Étape du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md).
+
 Une sortie StarNet brute légèrement supérieure à 1 est conservée avec son
 résidu signé jusqu'à la [compensation des couches](star-rendering.md).
 L'entrée et les couches corrigées doivent rester dans `[0,1]` ; aucun écrêtage
@@ -152,7 +154,7 @@ de réexécuter la calibration, la photométrie ou la restauration.
 
 Dans le plan numéroté de lightProcess, les produits sont directement dans
 `06_autoghs/`, à côté du rapport `autoghs.json`. En appel autonome postProcess,
-les cinq sous-étapes sont directement à côté de `06_autoghs.json`. Le niveau
+les quatre sous-étapes sont directement à côté de `06_autoghs.json`. Le niveau
 `autoghs_work/` n'est pas créé. Les transformations sont ordonnées ainsi :
 
 ```text
@@ -338,7 +340,7 @@ Les deux modes laissent la couche d'étoiles inchangée.
 Les dépassements négatifs StarNet corrigeables sont compensés avant étirement,
 avec avertissement et mesures dans `residual_compensation`. Ils n’interrompent
 pas le rendu. Les couches corrigées doivent rester finies et bornées ; voir
-la [politique de compensation](star-rendering.md#politique-des-residus-negatifs).
+la [politique de compensation](star-rendering.md#politique-des-résidus-négatifs).
 
 En mode `auto`, une saturation mémoire CUDA dans le moteur GHS déclenche
 une reprise CPU unique ; le budget initial peut aussi choisir le CPU avant

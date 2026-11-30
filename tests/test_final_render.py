@@ -432,6 +432,7 @@ def test_disabled_stage_preserves_existing_pipeline(
         [
             "--disable-gradient",
             "--disable-photometry",
+            "--disable-aberration",
             "--disable-deconvolution",
             "--disable-denoise",
             "--disable-autoghs",
@@ -478,6 +479,7 @@ def test_default_activation_and_explicit_disable(
     options = [
         "--disable-gradient",
         "--disable-photometry",
+        "--disable-aberration",
         "--disable-denoise",
         "--disable-deconvolution",
     ]

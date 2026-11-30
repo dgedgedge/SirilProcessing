@@ -192,6 +192,7 @@ def test_cli_saves_general_auto_policy(tmp_path: Path) -> None:
             str(config),
             "--disable-gradient",
             "--disable-photometry",
+            "--disable-aberration",
             "--disable-deconvolution",
             "--disable-denoise",
             "--disable-autoghs",

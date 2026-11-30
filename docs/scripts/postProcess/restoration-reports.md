@@ -2,6 +2,8 @@
 
 [Restauration](restoration.md) · [Manuel postProcess](README.md)
 
+Étape du processus : [05 — restauration](../../process/05_restoration.md).
+
 ## 1.1. Organisation des sorties
 
 La comparaison des chaînes produit un `05_restoration/restoration.json`

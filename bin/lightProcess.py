@@ -46,12 +46,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib.output_layout import OutputLayout
 from lib.config import Config
 from lib.completion_sound import CompletionSound
+from lib.gpu_lease import GpuLease
 from lib.power_guard import PowerGuard
 from lib.logging_utils import (
     add_session_file_logging,
     log_section,
     remove_session_file_logging,
     setup_logging,
+    track_steps,
 )
 
 if TYPE_CHECKING:
@@ -224,18 +226,21 @@ Exemple de pipeline Siril par sous-session:
     3) calibrate <sequence_name> -dark=<master_dark> -flat=<master_flat> -cc=dark -cfa -equalize_cfa
        Ajouter -debayer en mode drizzle=off ; conserver le CFA en auto/force.
     4) copie Python de process/pp_<sequence_name>_*.fit(s) vers
-       <output_dir>/<objet>/01_calibration/[part_XX/]sessions/<sous-session>/..._calibrated
+       <output_dir>/<objet>/01_calibration/[part_XX/]01_session/<sous-session>/..._calibrated
 
 Stack final sur l'ensemble des sorties calibrees d'une session:
-    1) convert <target>_ -out=<work_dir>/<target>/stacking/01_registration
-    2) seqfindstar <target>_
-    3) seqplatesolve <target>_ -force -nocache -disto=ps_distortion si active
-    4) register <target>_ -2pass -transf=<align_transform>
-    5) Analyse Drizzle et selection ; seqapplyreg avec -drizzle si pertinent
-       (sinon dematricage CFA et alignement standard).
-    6) stack r_r_<target>_ <method/rejection> ... -output_norm -out=<target>_combined
-       Repertoires fixes dans stacking : 00_inputs, 01_registration, 02_quality,
-       03_capability (ou SKIPPED.txt), 04_stacking. Un repertoire par script.
+    1) 02_registration : sequence stack_ par liens vers les FITS calibres, sans convert
+    2) seqfindstar stack_
+       register stack_ -2pass -transf=<align_transform>
+    3) 03_quality : selection des poses et ponderations
+    4) 04_drizzle : analyse Drizzle (SKIPPED.txt s'il n'est pas retenu)
+    5) 05_stacking : hors Drizzle, dematricage CFA et realignements
+       seqplatesolve <sequence> -force -nocache -order=3 -disto=<fichier> si active,
+       sinon ou en cas d'echec alignement par etoiles
+       seqapplyreg <sequence> -filter-included -framing=min (-drizzle si pertinent)
+       stack <alignee> <method/rejection> ... -output_norm -out=<sortie>
+       Recadrage a la zone couverte, puis resolution astrometrique du stack.
+       Ces etapes sont sous 01_calibration/[part_XX/], a cote de 01_session.
        Toutes les methodes utilisent seqapplyreg -filter-included -framing=min
        pour recadrer les poses selectionnees sur leur champ commun avant le stack.
 
@@ -243,7 +248,8 @@ Sorties:
     - Des FITS calibres par sous-session
     - 01_calibration : sous-sessions et stacks ; part_XX par panneau en mosaique
     - 02_mosaic/image.fits : assemblage ou copie du stack si champ simple
-    - 03_photometrie, 05_restoration, 06_autoghs, 07_color : traitements et rapports
+    - 03_photometrie, 04_aberration_remover, 05_restoration, 06_autoghs, 07_color :
+      traitements et rapports
     - Syntheses JSON/TXT dans leurs etapes ; resultat final <objet>.fits a la racine
     - Hors --mosaic : exactement un repertoire d'entree
 
@@ -349,7 +355,10 @@ Traitement Siril de mosaique (si --mosaic):
         # La découverte de StarNet peut compléter les arguments sauvegardés.
         config.bind_parameters(args)
 
-    with (nullcontext() if args.dry_run else PowerGuard()):
+    # Le bilan des durées est écrit même si le traitement échoue.
+    with (nullcontext() if args.dry_run else PowerGuard()), \
+            (nullcontext() if args.dry_run else GpuLease()), \
+            (nullcontext() if args.dry_run else track_steps()):
         status = _process_sessions(args, config, mosaic_processor)
     if status == 0 and not args.dry_run:
         CompletionSound().play(args)
@@ -564,9 +573,7 @@ def _process_sessions(
         ))
 
     # Résumé final
-    logging.info(f"{'=' * 60}")
-    logging.info("RÉSUMÉ DU TRAITEMENT")
-    logging.info(f"{'=' * 60}")
+    log_section("RÉSUMÉ DU TRAITEMENT")
     logging.info(
         f"Sous-sessions calibrées avec succès: {successful_sessions}/{total_sessions}"
     )
@@ -619,9 +626,7 @@ def _process_sessions(
         )
         mosaic_success = True
     elif args.create_mosaic and len(session_stack_outputs) >= 2:
-        logging.info(f"{'=' * 60}")
-        logging.info("CRÉATION DE LA MOSAÏQUE")
-        logging.info(f"{'=' * 60}")
+        log_section("CRÉATION DE LA MOSAÏQUE")
 
         try:
             successful_session_dirs = list(session_stack_outputs)

@@ -157,6 +157,7 @@ def test_color_only_skips_all_upstream_and_does_not_accumulate(
 @pytest.mark.parametrize('enabled', [True, False, None])
 def test_full_run_places_optional_color_after_ghs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool | None,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """L'activation remplace l'ancienne chroma avant GHS ; désactivée, aucun appel couleur."""
     from lib.quality_preview import QualityMaskPreview
@@ -188,7 +189,9 @@ def test_full_run_places_optional_color_after_ghs(
                               final_annotation=False, ghs_chroma='enhanced')
     if enabled is None:
         del args.enable_final_color
-    result = PostProcessingProcessor().post_process(source, report, args)
+    with caplog.at_level('INFO'):
+        result = PostProcessingProcessor().post_process(source, report, args)
+    assert ('étape 06 : Couleur finale adaptative' in caplog.text) == effective
     assert calls == (['ghs', 'color'] if effective else ['ghs'])
     assert ('final_color' in result['treatments']) == effective
     assert Path(result['output_image']).name == ('run_saturated.fits' if effective else 'run.fits')

@@ -24,7 +24,15 @@ Les mêmes pages restent consultables en Markdown dans le dépôt.
 - [Plan de la documentation](https://dgedgedge.github.io/SirilProcessing/docs/index.html)
   ou [source Markdown](docs/README.md).
 
-### 1.2. Manuels des scripts
+### 1.2. Processus de traitement
+
+Le [processus de traitement](https://dgedgedge.github.io/SirilProcessing/docs/process/index.html)
+([Markdown](docs/process/README.md)) décrit les sept étapes, des poses brutes à
+l’image publiée.
+
+<a id="12-manuels-des-scripts"></a>
+
+### 1.3. Manuels des scripts
 
 Le [sommaire des scripts](https://dgedgedge.github.io/SirilProcessing/docs/scripts/index.html)
 ([Markdown](docs/scripts/README.md)) regroupe, pour chaque script, son manuel,
@@ -39,7 +47,9 @@ ses options et ses traitements détaillés.
 | [Visualiseur des analyses KStars / Ekos](https://dgedgedge.github.io/SirilProcessing/docs/scripts/kstarsAnalyze/index.html) | [Markdown](docs/scripts/kstarsAnalyze/README.md) |
 | [Visualiseur des guide logs KStars / Ekos](https://dgedgedge.github.io/SirilProcessing/docs/scripts/guideLogAnalyze/index.html) | [Markdown](docs/scripts/guideLogAnalyze/README.md) |
 
-### 1.3. Architecture et maintenance
+<a id="13-architecture-et-maintenance"></a>
+
+### 1.4. Architecture et maintenance
 
 - [Architecture sur le site](https://dgedgedge.github.io/SirilProcessing/docs/architecture/index.html)
   ou [source Markdown](docs/architecture/README.md).

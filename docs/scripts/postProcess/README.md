@@ -3,6 +3,14 @@
 [Documentation](../../README.md) › [Scripts](../README.md) › postProcess
 
 Présentation : [Principe du post-traitement et diagramme de séquence](principle.md).
+Le [processus de traitement](../../process/README.md) décrit l’ensemble du
+parcours. postProcess exécute les étapes
+[03 — photométrie](../../process/03_photometrie.md),
+[04 — correction optique](../../process/04_aberration_remover.md),
+[05 — restauration](../../process/05_restoration.md),
+[06 — rendu AutoGHS](../../process/06_autoghs.md) et
+[07 — couleur et publication](../../process/07_color.md).
+Les numéros des rapports d’un lancement autonome diffèrent de ces répertoires.
 Un [signal sonore de fin](completion-sound.md), désactivable, annonce le succès de la commande.
 
 `bin/postProcess.py` traite une image FITS dans cet ordre :
@@ -70,6 +78,7 @@ l’acquisition des poids manquants ; voir [GraXpert et ses modèles](graxpert.m
 Le script demande automatiquement le profil performance et inhibe la veille
 pendant le calcul. Cette [protection énergétique](power-guard.md) est facultative :
 si D-Bus ou ses services sont indisponibles, le traitement continue normalement.
+Il a aussi la [priorité du GPU](gpu-lease.md) sur le modèle de langage local.
 
 Depuis la racine du projet :
 
@@ -123,23 +132,24 @@ Voir [l’installation](../../INSTALLATION.md) pour l’environnement du projet.
 flowchart TD
     A["FITS source"] --> G["01 · Correction du gradient"]
     G --> P["02 · Astrométrie Gaia et couleurs SPCC"]
-    P --> C{"Comparer les chaînes ?"}
-    C -->|Non| D["03 · Évaluation séquentielle<br/>des moteurs de netteté actifs"]
+    P --> AR["03 · Aberration Remover<br/>si un défaut est mesuré"]
+    AR --> C{"Comparer les chaînes ?"}
+    C -->|Non| D["04 · Évaluation séquentielle<br/>des moteurs de netteté actifs"]
     D --> V{"Candidat accepté<br/>avec score positif ?"}
     V -->|Oui| S["Retenir le meilleur candidat"]
     V -->|Non| E["Conserver l’entrée de la déconvolution"]
-    S --> N["04 · Évaluation séquentielle<br/>des débruiteurs actifs"]
+    S --> N["05 · Évaluation séquentielle<br/>des débruiteurs actifs"]
     E --> N
     N --> Q{"Candidat accepté<br/>avec score positif ?"}
     Q -->|Oui| B["Retenir le meilleur candidat"]
     Q -->|Non| O["Conserver l’entrée du débruitage"]
-    C -->|Oui, par défaut| H["03 · Chaînes : identité,<br/>moteurs seuls et associations"]
+    C -->|Oui, par défaut| H["04 · Chaînes : identité,<br/>moteurs seuls et associations"]
     H --> I["Contrôles locaux, puis comparaison<br/>finale à la référence commune"]
     I --> T["Retenir la meilleure chaîne sûre<br/>de score positif, sinon l’identité"]
     B --> U{"AutoGHS activé ?"}
     O --> U
     T --> U
-    U -->|Oui, par défaut| F["06 · Rendu AutoGHS et étoiles<br/>puis 07 · Couleur finale si activée"]
+    U -->|Oui, par défaut| F["06 · Rendu AutoGHS et étoiles<br/>puis couleur finale si activée"]
     U -->|Non| R["Exports FITS, JPEG si produit<br/>Diagnostics et rapport global"]
     F --> R
 ```
@@ -150,7 +160,7 @@ Siril et Cosmic Clarity produisent les candidats de netteté ; GraXpert peut
 s’ajouter au débruitage. Les activations des moteurs sont respectées.
 Une étape désactivée transmet l’image courante à la suivante. En mode fiable,
 une erreur technique d’un moteur est auditée, puis les autres sont essayés.
-Les erreurs de gradient, photométrie ou de publication restent bloquantes.
+Les erreurs de gradient, de photométrie, d’Aberration Remover ou de publication restent bloquantes.
 Un échec du rendu AutoGHS est également bloquant. En comparaison de chaînes,
 les associations suivent par défaut l’ordre débruitage puis netteté ; l’ordre
 inverse s’ajoute avec `--restoration-reverse-order`. Dans la branche par étapes
@@ -159,20 +169,25 @@ Un refus de qualité conserve l’entrée et permet de poursuivre. Le mode
 `legacy` conserve les exceptions bloquantes historiques des moteurs et peut
 retenir un candidat accepté même si son score n’est pas positif.
 
+Les numéros suivants sont ceux des rapports d’un **lancement autonome**. Dans
+l’arborescence de lightProcess, ils suivent les [répertoires du processus](../../process/README.md#etapes).
+
 | Position | Traitement | Classe | Effet sur l’image |
 |---|---|---|---|
 | 01 | `gradient` | `GradientExtractor` | Soustrait les variations du fond |
 | 02 | `photometry` | `PhotometricColorCalibrator` | Résout l’astrométrie et étalonne les couleurs |
-| 03 | `deconvolution` | `DeconvolutionProcessor` (orchestrateur) | Améliore la finesse avec contrôle des étoiles et des artefacts |
-| 04 | `denoise` | `NoiseReductionProcessor` (orchestrateur) | Réduit le bruit si les contrôles de qualité sont satisfaits |
+| 03 | `aberration` | `AberrationCorrectionStage` | Corrige un défaut optique mesuré si le gain est utile |
+| 04 | `deconvolution` | `DeconvolutionProcessor` (orchestrateur) | Améliore la finesse avec contrôle des étoiles et des artefacts |
+| 05 | `denoise` | `NoiseReductionProcessor` (orchestrateur) | Réduit le bruit si les contrôles de qualité sont satisfaits |
+| 06 | `autoghs` | `AutoGHSFinalRenderer` | Sépare, étire et recompose le fond et les étoiles |
 
 Les indices restent fixes lorsqu’une étape est désactivée. Les options
-`--enable-gradient`, `--enable-photometry`, `--enable-denoise` et
+`--enable-gradient`, `--enable-photometry`, `--enable-aberration`, `--enable-denoise` et
 `--enable-deconvolution` activent explicitement les étapes correspondantes ; les
 options `--disable-…` les désactivent. Les variantes `--enable_<préfixe>` et
 `--disable_<préfixe>` sont également acceptées. Hors comparaison des chaînes,
-leur ordre reste fixe. La comparaison des chaînes, active par défaut, remplace les étapes 03/04
-par `03_restoration`, en respectant leurs activations ; voir les
+leur ordre reste fixe. La comparaison des chaînes, active par défaut, remplace les étapes 04/05
+par `04_restoration`, en respectant leurs activations ; voir les
 [chaînes complètes](quality.md#chaînes-complètes).
 
 <a id="utiliser-seulement-certaines-tapes"></a>
@@ -314,7 +329,8 @@ Deux méthodes sont disponibles :
 - **RBF**, par défaut : mesure des médianes locales sur une grille, rejet des
   cellules trop brillantes, puis interpolation avec SciPy. Le lissage règle
   la régularisation du modèle de fond.
-- **Polynomiale** : analyse plusieurs degrés pour en recommander un, puis ajuste
+- **Polynomiale** : analyse plusieurs degrés et recommande celui du meilleur
+  rapport R² / nombre de coefficients, puis ajuste
   ce degré séparément sur chaque canal avec rejet des valeurs aberrantes.
 
 Le PNG facultatif des points de mesure permet d’inspecter l’échantillonnage du
@@ -400,7 +416,9 @@ il ne tourne pas l’image vers le nord. SPCC ne réoriente pas l’image.
 <a id="03-d-convolution-contr-l-e"></a>
 <a id="03-déconvolution-contrôlée"></a>
 
-### 3.4. Déconvolution contrôlée (étape 03 en mode séparé)
+<a id="34-déconvolution-contrôlée-étape-03-en-mode-séparé"></a>
+
+### 3.4. Déconvolution contrôlée (étape 04 en mode séparé)
 
 La déconvolution cherche à réduire l’étalement des détails. Elle utilise
 Richardson–Lucy par descente de gradient avec régularisation TV, sur une copie
@@ -448,7 +466,7 @@ Le candidat Siril et le candidat Cosmic Clarity sont ensuite comparés :
 - seuls les candidats au statut `accepted` sont éligibles ;
 - un [score de netteté](cosmic-clarity.md#score-de-sélection-utilisé) est calculé
   pour chaque candidat accepté ;
-- le candidat au score maximal devient `03_deconvolution.fits` ;
+- le candidat au score maximal devient `04_deconvolution.fits` ;
 - si aucun candidat accepté ne bat l’identité en mode fiable, l’étape renvoie `no_safe_improvement` et
   conserve l’image d’entrée.
 
@@ -474,12 +492,12 @@ poursuivre ; un rejet pour artefacts arrête toujours la montée du pas.
 En mode comparatif, le candidat Cosmic Clarity reste évalué et sélectionnable.
 Pour les étapes de déconvolution et de débruitage, le journal `INFO` présente
 les évaluations actives, leurs mesures et verdicts, les scores des candidats
-acceptés puis le choix final. Voir le [détail du journal comparatif](cosmic-clarity.md#déroulé-comparatif-des-étapes-03-et-04).
+acceptés puis le choix final. Voir le [détail du journal comparatif](cosmic-clarity.md#déroulé-comparatif-des-étapes-04-et-05).
 
 Chaque moteur recrée son dossier de travail :
-`03_deconvolution_siril_work/` ou
-`03_deconvolution_cosmic_clarity_work/`. Le nom sans suffixe de moteur
-(`03_deconvolution_work/`) concerne l’appel direct Siril historique en
+`04_deconvolution_siril_work/` ou
+`04_deconvolution_cosmic_clarity_work/`. Le nom sans suffixe de moteur
+(`04_deconvolution_work/`) concerne l’appel direct Siril historique en
 mode `legacy`, sans Clarity. Cela évite les reliquats d’un lancement précédent.
 
 | Option | Défaut local | Rôle |
@@ -500,7 +518,7 @@ mode `legacy`, sans Clarity. Cela évite les reliquats d’un lancement précéd
 | `--deconvolution-min-gain` | `0.02` | Gain relatif minimal de finesse |
 | `--deconvolution-max-noise` | `1.15` | Rapport maximal de bruit après/avant |
 | `--deconvolution-max-rings` | `0.1` | Fraction maximale de nouveaux anneaux |
-| `--deconvolution-output` | `03_deconvolution.fits` | FITS accepté, dans le dossier des étapes par défaut |
+| `--deconvolution-output` | `04_deconvolution.fits` | FITS accepté, dans le dossier des étapes par défaut |
 
 Si aucun essai n’est accepté, l’audit de déconvolution prend le statut
 `no_safe_improvement` et la séquence continue avec l’image reçue par cette étape.
@@ -512,7 +530,9 @@ et des nébulosités.
 <a id="04-r-duction-du-bruit"></a>
 <a id="04-réduction-du-bruit"></a>
 
-### 3.5. Réduction du bruit (étape 04 en mode séparé)
+<a id="35-réduction-du-bruit-étape-04-en-mode-séparé"></a>
+
+### 3.5. Réduction du bruit (étape 05 en mode séparé)
 
 Le traitement utilise la commande Siril `denoise -vst`, avec transformation
 stabilisatrice de variance Anscombe, en flottant 32 bits. Il compare les
@@ -548,8 +568,8 @@ stellaires Siril et contrôles d’artefacts que pour Siril.
 [GraXpert natif](graxpert.md) produit un troisième candidat lorsque ses poids
 locaux sont valides ou que son activation est forcée, sauf désactivation explicite.
 Chaque moteur recrée son
-propre dossier `04_denoise_<moteur>_work/`. Le dossier sans suffixe
-`04_denoise_work/` concerne le mode direct Siril historique, sans Clarity
+propre dossier `05_denoise_<moteur>_work/`. Le dossier sans suffixe
+`05_denoise_work/` concerne le mode direct Siril historique, sans Clarity
 ni GraXpert, avec `--quality-mode legacy`.
 
 La sélection suit la même logique que pour la déconvolution :
@@ -557,7 +577,7 @@ La sélection suit la même logique que pour la déconvolution :
 - seuls les candidats `accepted` participent ;
 - le [score de débruitage](cosmic-clarity.md#score-de-sélection-utilisé) utilise
   la borne conservative du gain de bruit en mode fiable ;
-- le score maximal strictement positif est retenu et copié en `04_denoise.fits` ;
+- le score maximal strictement positif est retenu et copié en `05_denoise.fits` ;
 - sans candidat accepté de score positif, le rapport final de l’étape garde `status: "rejected"`
   et transmet l’image reçue à l’étape.
 
@@ -569,7 +589,7 @@ n’impose pas un score positif aux candidats acceptés.
 | `--denoise-modulation` | `0.5` | Intensité du débruitage, entre 0 et 1 |
 | `--denoise-max-blur` | `0.03` | Augmentation relative maximale de FWHM, entre 0 et 1 |
 
-Si le candidat est accepté, `04_denoise.fits` devient le FITS final.
+Si le candidat est accepté, `05_denoise.fits` devient le FITS final.
 Sinon, le rapport indique `status: "rejected"`, détaille `rejection_reasons` et
 renvoie l’image précédente dans `output_image`. Les candidats et diagnostics
 restent disponibles dans les dossiers des moteurs. En mode fiable, un échec
@@ -659,7 +679,7 @@ Utiliser `--no-final-annotation` pour la désactiver.
 L’encart final indique le type de restauration appliqué et les moteurs retenus,
 dans leur ordre d'application. Il affiche aussi les poses indépendantes retenues/total et, pour
 une mosaïque, le nombre de panneaux et le détail par panneau. Voir la
-[provenance des compteurs](annotations.md#2-informations-affichees-et-limites).
+[provenance des compteurs](annotations.md#2-informations-affichées-et-limites).
 
 ## 4. Résultats et journaux
 
@@ -677,8 +697,12 @@ Pour `bin/postProcess.sh image_RGB.fit rapports/`, avec toutes les
 
 ```text
 rapports/
-├── image_RGB_postprocess.fits
-├── image_RGB_postprocess.jpg
+├── image_RGB_postprocess_ghs.fits
+├── image_RGB_postprocess_ghs.jpg
+├── image_RGB_postprocess_saturated.fits
+├── image_RGB_postprocess_saturated.jpg
+├── image_RGB_postprocess_saturated_annotated.png
+├── image_RGB_postprocess_annotation.json
 ├── image_RGB_postprocess.json
 └── image_RGB_postprocess/
     ├── 00_image_RGB_postProcess.log
@@ -688,25 +712,29 @@ rapports/
     ├── 02_photometry.json
     ├── 02_photometry.fits
     ├── 02_photometry_work/
-    ├── 03_restoration.json
-    ├── 03_restoration.fits
-    ├── 03_restoration_summary.txt
-    ├── 03_restoration_work/
+    ├── 03_aberration.json
+    ├── 03_aberration_work/
+    ├── 04_restoration.json
+    ├── 04_restoration.fits
+    ├── 04_restoration_summary.txt
+    ├── 04_restoration_work/
     ├── 06_autoghs.json
+    ├── 06_final_color.json
+    ├── 06_final_color_work/
     ├── 01_separation/separation_work/
     ├── 03_ghs_stars/
     ├── 03_ghs_starless/
-    │   └── 03_restoration_starless_ghs_range.fits
+    │   └── 04_restoration_starless_ghs_range.fits
     └── 04_recomposition/
-        ├── 03_restoration_render_range.fits
-        └── 03_restoration_render_range.jpg
+        ├── 04_restoration_render_range.fits
+        └── 04_restoration_render_range.jpg
 ```
 
 Cet arbre omet les copies FITS et audits propres à chaque moteur de restauration.
 Un moteur absent ou désactivé ne produit pas tous les fichiers. Les rendus
-AutoGHS portent le nom de leur image amont ; ici `03_restoration` puisque la
+AutoGHS portent le nom de leur image amont ; ici `04_restoration` puisque la
 restauration a retenu un candidat. Le mode `--no-restoration-compare-chains`
-produit à la place les étapes séparées `03_deconvolution` et `04_denoise`.
+produit à la place les étapes séparées `04_deconvolution` et `05_denoise`.
 
 Les dossiers des moteurs conservent plans d’appels `.commands.json`, journaux `.log`, catalogues
 stellaires et images candidates. Ils sont déterministes et recréés à chaque
@@ -714,12 +742,12 @@ exécution ; pour la déconvolution Siril, ils contiennent aussi l’original de
 les PSF et leurs aperçus, ainsi que `matched_stars.csv` préfixé par le nom de
 l’étape en cas de succès.
 
-Par défaut, `03_restoration.json`, `03_restoration_summary.txt` et le dossier
-`03_restoration_work/` remplacent les rapports des étapes 03/04. Ce dossier
+Par défaut, `04_restoration.json`, `04_restoration_summary.txt` et le dossier
+`04_restoration_work/` remplacent les rapports des étapes 04/05. Ce dossier
 contient directement `common_masks.fits`, les rapports numérotés des opérations et les
 aperçus PNG des zones de qualité (`common_masks.png`, étoiles rouges, signal
 diffus orange, zones incertaines bleues et tuiles de ciel retenues vertes), puis les
-contrôles finaux. `03_restoration.fits` est publié si une chaîne bat l’identité ;
+contrôles finaux. `04_restoration.fits` est publié si une chaîne bat l’identité ;
 sinon, l’image amont est conservée. Les détails sont dans
 [Chaînes complètes](quality.md#chaînes-complètes).
 
@@ -728,7 +756,7 @@ points du gradient sont enregistrés : cet aperçu montre les points sur le FITS
 original, pour comparaison avec le diagnostic des exclusions de qualité.
 
 Le rapport global est un objet JSON dont les clés sont les préfixes des étapes
-exécutées : `gradient`, `photometry`, `deconvolution`, `denoise`, ou
+exécutées : `gradient`, `photometry`, `aberration`, `deconvolution`, `denoise`, ou
 `restoration` à la place des deux dernières en comparaison des chaînes. Chaque résultat
 indique son `output_image` lorsqu’une image doit être transmise. Le FITS final est
 celui référencé par la dernière étape active, recopié au niveau du rapport global
@@ -752,8 +780,8 @@ argparse retourne `2` pour une ligne de commande invalide.
 
 ### 4.2. Ordre des produits AutoGHS
 
-AutoGHS conserve le numéro `05`, y compris lorsque `03_restoration` regroupe les
-étapes 03/04. Les sous-dossiers de séparation, étoiles, GHS, recomposition et
+AutoGHS conserve le numéro `06`, y compris lorsque `04_restoration` regroupe les
+étapes 04/05. Les sous-dossiers de séparation, étoiles, GHS, recomposition et
 diagnostics sont placés directement à côté du rapport, sans `autoghs_work/`.
 Dans le plan lightProcess, ils se trouvent directement dans `06_autoghs/`.
 La photométrie utilise `02_photometry_work/`. Seuls les produits propres à chaque
@@ -792,10 +820,11 @@ Les traitements Siril utilisent la [factory de sessions sirilpy](../lightProcess
 avec démarrage automatique sans IHM, plans d’appels JSON et journaux de session.
 
 
-Le moteur ONNX [Aberration Remover](aberration.md) complète par défaut les
-comparaisons de netteté avec le modèle livré dans `data/`. `--aberration-model`
-permet de changer le chemin (une chaîne vide désactive le moteur). Cette page décrit ses
-options, son algorithme et ses limites de validation.
+Le moteur ONNX [Aberration Remover](aberration.md) utilise par défaut le modèle
+livré dans `data/`, dans sa [propre étape](aberration-stage.md) avant la
+restauration. `--aberration-model` permet de changer le chemin (une chaîne vide
+désactive l'étape). Ces pages décrivent ses options, son algorithme, ses
+décisions et ses limites de validation.
 
 Les [aperçus JPEG AutoStretch de restauration](restoration-previews.md) sont
 activés par défaut pour l'entrée, les résultats des moteurs et la sortie finale.
@@ -805,12 +834,11 @@ modifier les FITS. `--no-restoration-previews` désactive ces exports.
 [Rapports synthétiques et audits détaillés de restauration](restoration-reports.md) :
 organisation du JSON global, accès aux mesures complètes et compatibilité.
 
-La restauration essaie par défaut Aberration Remover → GraXpert en priorité,
-avec un [arrêt anticipé conditionnel](restoration.md#restoration-early-stop)
-si tous les critères passent et si les gains médians de FWHM et de bruit utile
-dépassent respectivement 30 % et 35 %. Sinon tous les autres essais continuent.
+La restauration essaie toutes les chaînes prévues. L'ancien
+[arrêt anticipé](restoration.md#restoration-early-stop) reste accepté dans les
+configurations, mais ne se déclenche plus dans la séquence standard.
 
-[Apparence des étoiles](stellar-appearance.md) : objectif non bloquant de 25 %
+[Apparence des étoiles](stellar-appearance.md) : objectif non bloquant de 30 %
 de candidats visibles, taille apparente, gradient et jupe mesurés sans traitement local.
 
 [Structures faibles et sobriété du ciel starless](ghs-weak-structures.md) :

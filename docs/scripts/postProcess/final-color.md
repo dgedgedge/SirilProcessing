@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › [AutoGHS](auto-ghs.md) › Couleur finale
 
+Étape du processus : [07 — couleur et publication](../../process/07_color.md).
+
 ## 1. Rôle et activation
 
 `FinalColorProcessor` (`lib/final_color.py`) est un traitement `processor`

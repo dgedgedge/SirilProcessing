@@ -424,7 +424,7 @@ def test_stack_selection_only_after_registration(tmp_path, monkeypatch, method, 
                     destination.write_bytes(pixels)
                 assert 'seqfindstar target_name_' in script_content
                 assert 'register target_name_ -2pass -transf=affine' in script_content
-                assert ('seqplatesolve target_name_' in script_content) == (platesolve is not False)
+                assert 'seqplatesolve' not in script_content
                 assert 'seqapplyreg' not in script_content and '\nstack ' not in script_content
                 (directory/'target_name_.seq').write_text(
                     "S 'target_name_' 1 4 4 3 0 6 0 0 0\n"
@@ -440,6 +440,20 @@ def test_stack_selection_only_after_registration(tmp_path, monkeypatch, method, 
             elif name == '04_applyreg':
                 assert 'seqapplyreg r_target_name_ -filter-included -framing=min' in script_content
                 simulated_registered_sequence(directory, 'r_target_name_', 'r_r_target_name_')
+            elif name == '04_astrometry':
+                assert selections == [4]
+                selected = SirilSequence.read(directory / 'r_target_name_.seq')
+                assert len(selected.images) == retained
+                assert all(image.included for image in selected.images)
+                return False  # Exercer le repli global sur les seules survivantes.
+            elif name == '04_astrometry_fallback':
+                selected = SirilSequence.read(directory / 'r_target_name_.seq')
+                assert len(selected.images) == retained
+                assert all(image.included for image in selected.images)
+                assert '-selected' in script_content and '-disto=' not in script_content
+            elif name == '06_final_astrometry':
+                assert calls.index('04_stacking') < calls.index(name)
+                return False  # Un échec final conserve le stack.
             elif name == '04_stacking':
                 assert selections == [4]
                 assert 'seqapplyreg' not in script_content
@@ -492,7 +506,11 @@ def test_stack_selection_only_after_registration(tmp_path, monkeypatch, method, 
         assert (calibration / "05_stacking").is_dir()
         assert not (calibration / "stack").exists()
     assert result == tmp_path/'out/target_name_combined.fits'
-    assert calls == ['01_registration', '04_realign', '04_applyreg', '04_stacking']
+    expected = ['01_registration', '04_realign']
+    if platesolve is not False:
+        expected.extend(['04_astrometry', '04_astrometry_fallback'])
+    expected.extend(['04_applyreg', '04_stacking', '06_final_astrometry'])
+    assert calls == expected
     assert selections == [4]
     assert report['total_input'] == 4
     assert report['kept_unique_for_stack'] == retained

@@ -91,8 +91,15 @@ def test_invalid_profile_recipe(entry: list[float]) -> None:
         profile_gain_map(dict(shape=[10, 10], profiles=[entry]), (10, 10))
 
 
-def test_fractional_histogram_recipe_has_exact_nontrivial_replay() -> None:
-    """La courbe quantile renforce les pics faibles et se rejoue pixel à pixel."""
+@pytest.mark.parametrize('options,mode', [(dict(visible_fraction=0), 'histogram_quantile'), ({}, 'all')])
+def test_fractional_histogram_recipe_has_exact_nontrivial_replay(
+    options: dict[str, float], mode: str,
+) -> None:
+    """Courbe quantile isolée ou élargie par la visibilité : rejeu pixel à pixel.
+
+    ``visible_fraction=0`` isole la courbe quantile. Par défaut, ce champ
+    n'atteint l'objectif de visibilité qu'avec la courbe complète ``all``.
+    """
     yy, xx = np.indices((201, 201))
     light = np.zeros(yy.shape, dtype='f4')
     for (y, x), peak in zip(
@@ -101,9 +108,12 @@ def test_fractional_histogram_recipe_has_exact_nontrivial_replay() -> None:
     ):
         light += peak * np.exp(-((yy-y)**2+(xx-x)**2)/2)
     data = np.array([light, .6*light, .3*light])
-    expected, report = ConservativeStarRenderer.render(data, contrast_mode='pointwise')
-    assert report['boost_selection']['mode'] == 'histogram_quantile'
-    assert report['boost_selection']['actually_boosted_count'] > 0
+    expected, report = ConservativeStarRenderer.render(data, contrast_mode='pointwise', **options)
+    base, _ = ConservativeStarRenderer.render(data, boost_fraction=0, contrast_mode='pointwise')
+    assert report['boost_selection']['mode'] == mode
+    if mode == 'histogram_quantile':
+        assert report['boost_selection']['actually_boosted_count'] > 0
+    assert (expected > base).any()
     operation = stellar_operation(report, report['histogram_balance'])
     transform = CumulativeStretchTransform((0., float(data.max())), [operation])
     np.testing.assert_array_equal(transform.apply_rgb(data), expected)
@@ -115,7 +125,11 @@ def test_fractional_histogram_recipe_has_exact_nontrivial_replay() -> None:
 
 
 def test_bright_halo_with_neighbouring_peaks_stays_identical() -> None:
-    """Des pics voisins ne découpent plus le halo d'une grosse étoile en pétales."""
+    """Des pics voisins ne découpent plus le halo d'une grosse étoile en pétales.
+
+    La protection des noyaux brillants est propre à la courbe quantile, isolée
+    ici de la recherche de visibilité par ``visible_fraction=0``.
+    """
     yy, xx = np.indices((401, 401))
     light = (.6*np.exp(-((yy-200)**2+(xx-200)**2)/(2*18**2))).astype('f4')
     for (y, x), peak in zip(
@@ -125,7 +139,7 @@ def test_bright_halo_with_neighbouring_peaks_stays_identical() -> None:
         light += peak*np.exp(-((yy-y)**2+(xx-x)**2)/2)
     source = np.array([light*.6, light*.8, light])
     base, _ = ConservativeStarRenderer.render(source, boost_fraction=0, contrast_mode='pointwise')
-    rendered, report = ConservativeStarRenderer.render(source, contrast_mode='pointwise')
+    rendered, report = ConservativeStarRenderer.render(source, contrast_mode='pointwise', visible_fraction=0)
     assert report['boost_selection']['mode'] == 'histogram_quantile'
     protected = base.max(axis=0) >= .15
     np.testing.assert_array_equal(rendered[:, protected], base[:, protected])

@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › [AutoGHS](auto-ghs.md) › Algorithme
 
+Étape du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md).
+
 ## Responsabilités et interfaces
 
 [`lib/auto_ghs.py`](../../../lib/auto_ghs.py) sépare le moteur mathématique de

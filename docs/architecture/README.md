@@ -28,6 +28,7 @@ signatures de méthodes, ni les seuils de sélection.
 
 ## 2. Documentation des traitements
 
+- [Processus de traitement](../process/README.md).
 - [lightProcess : traitements détaillés](../scripts/lightProcess/treatments/README.md).
 - [postProcess : séquence de post-traitements FITS](../scripts/postProcess/README.md).
 - [darkLibUpdate : bibliothèque de darks](../scripts/darkLibUpdate/README.md).

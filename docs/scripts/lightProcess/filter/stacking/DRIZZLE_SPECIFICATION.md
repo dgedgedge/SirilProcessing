@@ -2,6 +2,8 @@
 
 [Documentation](../../../../README.md) › [lightProcess](../../README.md) › [Filtrage](../README.md) › [Stacking](README.md)
 
+Étape du processus : [01 — calibration](../../../../process/01_calibration.md).
+
 
 ## Détection automatique du dithering et activation du Drizzle
 

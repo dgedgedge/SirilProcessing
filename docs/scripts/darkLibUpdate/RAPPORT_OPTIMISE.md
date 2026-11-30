@@ -2,57 +2,30 @@
 
 [Documentation](../../README.md) › [darkLibUpdate](README.md)
 
-## Problème résolu
+## Fonctionnement
 
-### Ancien système (inefficace)
-```
-1. Option --validation-report lance un processus séparé
-2. Re-parcourt TOUS les fichiers d'entrée 
-3. Re-calcule TOUTES les statistiques de validation
-4. Affiche un rapport global sans lien avec le traitement effectué
-```
+L'option `--report` (`-R`) affiche un rapport à la fin du traitement. Elle est
+désactivée par défaut ; `--no-report` annule une activation sauvegardée.
 
-**Problèmes** :
-- ❌ Double traitement (validation + rapport séparés)
-- ❌ Calculs redondants et coûteux 
-- ❌ Rapport déconnecté du traitement réel
-- ❌ Pas d'information sur ce qui a été effectivement traité
-
-### Nouveau système (optimisé)
 ```
-1. Option --report collecte les données pendant le traitement
-2. Enregistre les rejets et validations au fur et à mesure
-3. Génère le rapport à partir des données collectées
-4. Affiche uniquement ce qui a été traité et mis à jour
+1. Les données sont collectées pendant le traitement
+2. Les rejets sont enregistrés au fur et à mesure de la validation
+3. Le rapport est généré à partir des données collectées
+4. Seuls les groupes traités y figurent
 ```
 
-**Avantages** :
-- ✅ Aucun calcul redondant
-- ✅ Rapport basé sur le traitement réel
-- ✅ Information précise sur les masters mis à jour
-- ✅ Détail des fichiers rejetés par groupe
+Le rapport ne relance aucune analyse des fichiers. Les groupes dont le master
+dark est déjà à jour n'y figurent pas.
 
-## Changements d'interface
-
-### Option renommée
 ```bash
-# AVANT
---validation-report / -R    # Rapport séparé de tous les fichiers
-
-# MAINTENANT  
---report / -R              # Rapport des traitements effectués
-```
-
-### Nouvelle logique
-```bash
-# Validation + rapport du traitement effectué
+# Validation (active par défaut) et rapport
 python bin/darkLibUpdate.py -i /darks -v -R
 
 # Validation sans rapport
-python bin/darkLibUpdate.py -i /darks -v
+python bin/darkLibUpdate.py -i /darks -v --no-report
 
-# Rapport seulement si traitement effectué
-python bin/darkLibUpdate.py -i /darks -R  # Pas de validation, rapport vide si rien traité
+# Rapport sans validation
+python bin/darkLibUpdate.py -i /darks --no-validate-darks -R
 ```
 
 ## Structure du nouveau rapport
@@ -138,7 +111,7 @@ python bin/darkLibUpdate.py -i /new_session -v -R
 
 ### 2. Traitement sans validation mais avec rapport  
 ```bash
-python bin/darkLibUpdate.py -i /trusted_darks -R
+python bin/darkLibUpdate.py -i /trusted_darks --no-validate-darks -R
 # Sortie: Traitement sans validation + rapport des masters créés
 ```
 
@@ -174,25 +147,3 @@ python bin/darkLibUpdate.py -v -R -S
 # Utilisation avec config sauvegardée  
 python bin/darkLibUpdate.py -i /new_darks
 ```
-
-## Migration depuis ancien système
-
-### Commandes équivalentes
-```bash
-# ANCIEN: Rapport de validation séparé
-python bin/darkLibUpdate.py --validation-report -i /darks
-
-# NOUVEAU: Rapport de traitement intégré  
-python bin/darkLibUpdate.py -R -v -i /darks
-```
-
-### Différences de sortie
-- **Ancien** : Tous les fichiers d'entrée analysés
-- **Nouveau** : Seulement les fichiers des groupes traités
-
-### Avantages migration
-- **Performance** : 2x plus rapide (pas de double analyse)
-- **Pertinence** : Information actionnable sur le traitement
-- **Clarté** : Distinction entre validation et rapport
-
-Le nouveau système de rapport est maintenant intégré au traitement et fournit des informations précises et actionnables ! 🎯

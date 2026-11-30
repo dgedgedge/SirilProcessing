@@ -10,8 +10,10 @@ from lib.siril import SirilSequence
 
 
 def run_stack(*args, **kwargs):
-    """Adapte les préparations atomiques historiques des fixtures au lot typé."""
+    """Teste sélection/Drizzle sans l'astrométrie initiale, couverte séparément."""
     args = list(args)
+    if len(args) > 2:
+        args[2] = {'enable_stack_platesolve': False, **args[2]}
     if len(args) > 7 and isinstance(args[7], str):
         args[7] = [_SirilCommand.from_text(line) for line in args[7].splitlines() if line.strip()]
     return _run_stack(*args, **kwargs)
@@ -112,7 +114,9 @@ def test_pipeline_native_cfa_and_report(
             return True
     siril=FakeSiril()
     assert run_stack(siril, files, {'drizzle':mode}, tmp_path,tmp_path,'light_',tmp_path/'final','requires 1.2','stack r_r_light_ rej 3 3 -out=final','min')
-    script=siril.scripts[-2]
+    script=next(part for part in siril.scripts if '\nseqapplyreg ' in part
+                and ('-drizzle' in part if mode == 'force' else
+                     'seqapplyreg r_debayer_light_' in part))
     assert '-filter-included -framing=min' in script
     assert '-maximize' not in script
     report=json.loads((tmp_path/'final.drizzle.json').read_text())
@@ -179,6 +183,8 @@ def test_pipeline_native_cfa_and_report(
         "Stacking — Application de l’alignement" + (" avec Drizzle" if mode == 'force' else ""),
         "Stacking — Préparation des pondérations finales",
         "Stacking — Empilement final",
+        "Stacking — Recadrage à la zone couverte par toutes les poses",
+        "Stacking — Résolution astrométrique du stack final",
     ])
     messages = [record.getMessage() for record in caplog.records]
     assert [message for message in messages if message.startswith("Stacking —")] == expected
@@ -293,7 +299,8 @@ def test_all_quality_controls_precede_drizzle(tmp_path, mode, weighted, abnormal
     assert run_stack(FakeSiril(), files, cfg, tmp_path,tmp_path,'light_',tmp_path/'final',
                      'requires 1.2', 'stack r_light_ rej 3 3 -out=final', 'min')
     assert len(calls) == len(set(calls))+1  # applyreg and stack are separate processes
-    assert calls[-1] == tmp_path/'05_stacking'
+    assert calls[-2] == tmp_path/'05_stacking'
+    assert calls[-1] == tmp_path/'05_stacking/final_astrometry'
     assert (tmp_path/'03_quality'/seq.name).read_bytes() != (tmp_path/'05_stacking'/seq.name).read_bytes()
     assert not list(tmp_path.glob('run_*'))
     assert not list(tmp_path.glob('03_stacking_*'))

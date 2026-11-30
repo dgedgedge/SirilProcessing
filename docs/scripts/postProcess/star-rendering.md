@@ -2,6 +2,8 @@
 
 [postProcess](README.md) › [AutoGHS](auto-ghs.md) › Étoiles
 
+Étape du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md).
+
 ## Modules et ordre des opérations
 
 [`StarNetSeparator`](../../../lib/star_separation.py) hérite de `processor` et

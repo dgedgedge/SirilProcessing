@@ -11,99 +11,154 @@ from lib.type_defs import JSONReport
 
 
 def geometry(slopes: list[float], shoulder: float = .1) -> JSONReport:
-    """Construit des mesures de segments contrôlées, séparées de leur détection."""
+    """Construit une géométrie contrôlée au format de ``shoulder_slope_geometry``.
+
+    Les régions sont régulières de l'épaulement à 1 : ``boundaries`` contient
+    une borne de plus que ``slopes``. Les rapports sont ceux de pentes voisines.
+    """
     return dict(measurable=True, shoulder_present=True, shoulder_position=shoulder,
                 slopes=slopes, slope_floor=1e-6,
+                boundaries=np.linspace(shoulder, 1., len(slopes)+1).tolist(),
                 ratios=[last/first for first, last in zip(slopes, slopes[1:])])
 
 
+@pytest.fixture
+def measured_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isole le comparateur : les profils fournis sont déjà des géométries mesurées."""
+    import lib.ghs_histogram_shape as module
+
+    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
+
+
+REFERENCE_SLOPES = [-1., -2., -4., -8., -16.]
+RATIO_BOUND = float(np.log1p(.5))  # Tolérance par défaut t=0,5, en écart logarithmique.
+
+
+def maximum_light_reward() -> float:
+    """Somme maximale des bonus lumineux du score, aux poids par défaut."""
+    from lib.ghs_render_quality import (
+        DEFAULT_REFERENCE_WEIGHT, DEFAULT_TAIL_BONUS, VISIBILITY_WEIGHT,
+    )
+
+    return DEFAULT_REFERENCE_WEIGHT+DEFAULT_TAIL_BONUS+VISIBILITY_WEIGHT
+
+
+@pytest.mark.usefixtures('measured_geometry')
 @pytest.mark.parametrize('candidate,reason', [
     ([-1, 2, -4, -8, -16], 'histogram slope sign inversion'),
-    ([-2, -1, -4, -8, -16], 'histogram slope ratio inversion'),
+    ([-2, -1, -4, -8, -16], 'histogram slope order inversion'),
     ([-1, -4, -4, -8, -16], 'histogram slope ratio distortion'),
     ([-1, -2, -40, -80, -160], 'histogram slope ratio distortion'),
 ])
 def test_forbidden_sign_order_and_incoherent_flattening(
-    candidate: list[float], reason: str, monkeypatch: pytest.MonkeyPatch,
+    candidate: list[float], reason: str,
 ) -> None:
-    """Les gardes interdisent croissance, inversion et aplatissement isolé."""
-    import lib.ghs_histogram_shape as module
+    """Pente croissante, ordre inversé et rapport isolé déformé sont refusés.
 
-    first, last = geometry([-1, -2, -4, -8, -16]), geometry(candidate)
-    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
-    result = compare_shoulder_slope_ratios(first, last, .15, .5)
-    assert not result['achieved']
-    assert reason in result['rejections']
-
-
-@pytest.mark.parametrize('factor', [.2, .5, 1., 3.])
-def test_common_scaling_does_not_change_ratios_or_penalty(
-    factor: float, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Une modification commune de toutes les pentes est libre dans les deux sens."""
-    import lib.ghs_histogram_shape as module
-
-    first = geometry([-1, -2, -4, -8, -16])
+    Chaque cas ne modifie qu'un raccord du corps ; la référence reste intacte.
+    """
+    first, last = geometry(REFERENCE_SLOPES), geometry(candidate)
     saved = deepcopy(first)
-    last = geometry([factor*value for value in first['slopes']])
-    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
     result = compare_shoulder_slope_ratios(first, last, .15, .5)
-    assert result['achieved']
-    assert result['penalty'] == 0
-    np.testing.assert_allclose(result['ratio_errors'], 0, atol=1e-14)
+    assert result['measurable'] and not result['achieved']
+    assert reason in result['rejections']
+    assert result['penalty'] > 0
     assert first == saved
 
 
-def test_terminal_steepening_has_reduced_weight_but_sign_remains_protected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """La queue descendante peut se raidir ; elle ne peut pas devenir croissante."""
-    import lib.ghs_histogram_shape as module
+@pytest.mark.usefixtures('measured_geometry')
+@pytest.mark.parametrize('factor', [.2, .5, 1., 3.])
+def test_common_scaling_does_not_change_ratios_or_penalty(factor: float) -> None:
+    """Une multiplication commune des pentes (raidir ou aplatir tout) est libre."""
+    first = geometry(REFERENCE_SLOPES)
+    saved = deepcopy(first)
+    last = geometry([factor*value for value in first['slopes']])
+    result = compare_shoulder_slope_ratios(first, last, .15, .5)
+    assert result['achieved'] and result['rejections'] == []
+    assert result['penalty'] == 0
+    np.testing.assert_allclose(result['ratio_errors'], 0, atol=1e-14)
+    assert result['ratio_break'] == pytest.approx(0, abs=1e-14)
+    assert not result['slope_order']['inverted']
+    assert result['boundary_fraction_shift'] == 0
+    assert first == saved
 
-    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
-    reference = geometry([-1, -2, -4, -8, -16])
+
+@pytest.mark.usefixtures('measured_geometry')
+def test_terminal_steepening_has_reduced_weight_but_sign_remains_protected() -> None:
+    """La queue descendante peut se raidir à coût réduit ; jamais devenir croissante."""
+    reference = geometry(REFERENCE_SLOPES)
     terminal = compare_shoulder_slope_ratios(
         reference, geometry([-1, -2, -4, -8, -160]), .15, .5,
     )
-    assert terminal['achieved']
+    assert terminal['achieved'] and terminal['rejections'] == []
     assert terminal['terminal_weight'] == .2
-    assert terminal['ratio_errors'][-1] == pytest.approx(.2*np.log(10))
+    weighted = .2*np.log(10)
+    assert terminal['ratio_errors'][-1] == pytest.approx(weighted)
+    # Seul l'excès pondéré au-delà de la tolérance coûte, sans rupture interne.
+    assert terminal['penalty'] == pytest.approx(10*((weighted-RATIO_BOUND)/RATIO_BOUND)**2)
+    assert terminal['ratio_break'] == 0
+    row = terminal['slope_order']['comparisons'][-1]
+    assert row['terminal_exemption'] and not terminal['slope_order']['inverted']
     rising = compare_shoulder_slope_ratios(
         reference, geometry([-1, -2, -4, -8, 16]), .15, .5,
     )
+    assert not rising['achieved']
     assert 'histogram slope sign inversion' in rising['rejections']
 
 
-def test_shoulder_must_remain_present_and_not_advance_too_far(monkeypatch: pytest.MonkeyPatch) -> None:
-    """L'avance est mesurée en intensité absolue ; un recul n'est pas puni."""
-    import lib.ghs_histogram_shape as module
+@pytest.mark.usefixtures('measured_geometry')
+def test_terminal_flattening_keeps_normal_ratio_rules() -> None:
+    """L'exemption terminale ne vaut que pour un raidissement : l'aplatissement est contrôlé."""
+    reference = geometry(REFERENCE_SLOPES)
+    flattened = compare_shoulder_slope_ratios(
+        reference, geometry([-1, -2, -4, -8, -9]), .15, .5,
+    )
+    assert not flattened['achieved']
+    assert 'histogram slope ratio distortion' in flattened['rejections']
+    assert 'histogram slope ratio break' in flattened['rejections']
+    # Poids plein : l'écart n'est pas multiplié par le poids terminal de 0,2.
+    assert flattened['ratio_errors'][-1] == pytest.approx(abs(np.log(9/8/2)))
 
-    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
-    reference = geometry([-1, -2, -4, -8, -16])
-    lost = geometry([-1, -2, -4, -8, -16])
+
+@pytest.mark.usefixtures('measured_geometry')
+def test_shoulder_must_remain_present_and_not_advance_too_far() -> None:
+    """L'épaulement est obligatoire ; seule son avance au-delà de 0,15 est refusée."""
+    reference = geometry(REFERENCE_SLOPES)
+    lost = geometry(REFERENCE_SLOPES)
     lost.update(shoulder_present=False, shoulder_position=None)
-    assert 'histogram shoulder lost' in compare_shoulder_slope_ratios(reference, lost, .15, .5)['rejections']
-    moved = geometry([-1, -2, -4, -8, -16], shoulder=.3)
-    assert 'histogram shoulder advance' in compare_shoulder_slope_ratios(reference, moved, .15, .5)['rejections']
-    earlier = geometry([-1, -2, -4, -8, -16], shoulder=.05)
-    assert compare_shoulder_slope_ratios(reference, earlier, .15, .5)['achieved']
+    lost_result = compare_shoulder_slope_ratios(reference, lost, .15, .5)
+    assert lost_result['rejections'] == ['histogram shoulder lost']
+    moved = compare_shoulder_slope_ratios(reference, geometry(REFERENCE_SLOPES, shoulder=.3), .15, .5)
+    assert moved['rejections'] == ['histogram shoulder advance']
+    assert moved['shoulder_advance'] == pytest.approx(.2)
+    limit = compare_shoulder_slope_ratios(reference, geometry(REFERENCE_SLOPES, shoulder=.25), .15, .5)
+    assert limit['achieved'] and limit['shoulder_advance'] == pytest.approx(.15)
+    earlier = compare_shoulder_slope_ratios(reference, geometry(REFERENCE_SLOPES, shoulder=.05), .15, .5)
+    assert earlier['achieved'] and earlier['shoulder_advance'] == 0
 
 
-def test_one_segment_can_flatten_without_its_predecessor(monkeypatch: pytest.MonkeyPatch) -> None:
-    """La dernière clarification autorise -1/-2 vers -1/-1,5 sans inversion."""
-    import lib.ghs_histogram_shape as module
-
-    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
+@pytest.mark.usefixtures('measured_geometry')
+def test_one_segment_can_flatten_without_its_predecessor() -> None:
+    """Un rapport -1/-2 devenu -1/-1,5 reste dans la tolérance, sans inversion d'ordre."""
     reference = geometry([-1, -2, -2, -2, -2])
     candidate = geometry([-1, -1.5, -1.5, -1.5, -1.5])
     result = compare_shoulder_slope_ratios(reference, candidate, .15, .5)
-    assert result['achieved']
+    assert result['achieved'] and result['rejections'] == []
     assert result['penalty'] == 0
+    assert result['ratio_errors'][0] == pytest.approx(abs(np.log(.75)))
+    assert result['ratio_errors'][0] < RATIO_BOUND
+    assert not result['slope_order']['inverted']
 
 
-def test_inversion_and_excessive_ratio_change_are_very_costly(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Les deux cas refusés par l'utilisateur coûtent plus que les bonus lumineux."""
-    import lib.ghs_histogram_shape as module
+@pytest.mark.usefixtures('measured_geometry')
+def test_inversion_and_excessive_ratio_change_are_very_costly() -> None:
+    """Inversion et rapport exagéré coûtent plus que tous les bonus lumineux réunis.
 
-    monkeypatch.setattr(module, 'shoulder_slope_geometry', lambda profile: profile)
+    Le score retranche SHAPE_WEIGHT × pénalité de forme ; sans preuve de
+    préservation des structures faibles, cette pénalité n'est pas plafonnée.
+    """
+    from lib.ghs_render_quality import SHAPE_WEIGHT
+
     reference = geometry([-1, -2, -2, -2, -2])
     inverted = compare_shoulder_slope_ratios(
         reference, geometry([-2, -1, -1, -1, -1]), .15, .5,
@@ -111,10 +166,14 @@ def test_inversion_and_excessive_ratio_change_are_very_costly(monkeypatch: pytes
     exaggerated = compare_shoulder_slope_ratios(
         reference, geometry([-1, -4, -4, -4, -4]), .15, .5,
     )
-    assert inverted['penalty'] >= 8
-    assert exaggerated['penalty'] > 4
-    assert 'histogram slope ratio inversion' in inverted['rejections']
+    assert 'histogram slope order inversion' in inverted['rejections']
+    assert inverted['slope_order']['inverted']
     assert 'histogram slope ratio distortion' in exaggerated['rejections']
+    assert not exaggerated['slope_order']['inverted']
+    for result in (inverted, exaggerated):
+        assert not result['achieved']
+        assert SHAPE_WEIGHT*result['penalty'] > maximum_light_reward()
+    assert inverted['penalty'] > exaggerated['penalty']
 
 
 @pytest.mark.parametrize('name,value', [

@@ -2,6 +2,8 @@
 
 [Manuels des scripts](../README.md)
 
+Étape du processus : [05 — restauration](../../process/05_restoration.md).
+
 ## 1.1. Objectif et prérequis
 
 `bin/compareRestoration.py` produit un tableau comparatif des traitements seuls,

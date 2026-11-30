@@ -2,6 +2,8 @@
 
 [lightProcess](README.md) › [Sorties et reprise](treatments/OUTPUTS.md)
 
+Place dans le traitement : [processus en sept étapes](../../process/README.md).
+
 ## 1. Racine d'un objet
 
 Une exécution produit un objet : une seule entrée hors mosaïque, ou au moins
@@ -89,7 +91,7 @@ M31/
 
 Les rapports d’étapes et la synthèse globale ont une synthèse `.txt` voisine ;
 les audits techniques internes peuvent rester uniquement en JSON. Les moteurs créent
-leurs sous-répertoires de travail dans l'étape correspondante. Les cinq
+leurs sous-répertoires de travail dans l'étape correspondante. Les quatre
 sous-étapes AutoGHS sont directement dans `06_autoghs/`, sans enveloppe
 `autoghs_work/`. Les dossiers des étapes désactivées
 peuvent rester vides. Le JPEG et le PNG dépendent des étapes actives et de

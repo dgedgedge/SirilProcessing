@@ -2,6 +2,8 @@
 
 [postProcess](README.md) · [AutoGHS](auto-ghs.md) · [Mode droite](ghs-quartiles.md)
 
+Étape du processus : [06 — rendu AutoGHS](../../process/06_autoghs.md).
+
 ## 1.1. Mode par défaut
 
 L'option `--ghs-histogram-model piecewise` remplace la recherche d'une droite

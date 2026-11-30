@@ -46,7 +46,7 @@ directs aux méthodes de traitement. Une configuration explicite `false` ou
 
 ### 3. Flexibilité préservée
 - **Options inchangées** : `--validate-darks` et `--no-validate-darks` fonctionnent toujours
-- **Rapport de validation** : `--validation-report` analyse toujours tous les fichiers
+- **Rapport de traitement** : `--report` ne porte que sur les groupes traités, d'après les données collectées pendant le traitement (voir [Rapport de traitement](RAPPORT_OPTIMISE.md))
 - **Configuration persistante** : Les préférences sont toujours sauvegardées
 
 ## Scenarios d'utilisation
@@ -121,6 +121,5 @@ INFO: Processing group: TempXX_ExpYY_GainZZ
 - `process_all_groups()` : Propage le paramètre de validation
 
 ### Compatibilité
-- **API inchangée** : Les options CLI restent identiques
 - **Configuration compatible** : Les fichiers config existants fonctionnent
-- **Comportement préservé** : Le rapport de validation analyse toujours tous les fichiers
+- **Rapport** : Les groupes déjà à jour ne sont ni validés ni inclus dans le rapport

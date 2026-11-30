@@ -11,6 +11,14 @@ from astropy.io import fits
 from astropy.time import Time
 import sys
 
+# Le Siril Flatpak ne voit pas /tmp : les fichiers temporaires restent dans le
+# projet. Sous-dossier dédié, car tmp/ contient aussi des essais à conserver.
+TEST_TEMP_ROOT = Path(__file__).resolve().parent.parent / 'tmp' / 'pytest'
+TEST_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+os.environ['TMPDIR'] = str(TEST_TEMP_ROOT)  # tempfile, sous-processus compris.
+tempfile.tempdir = None  # Oublie un répertoire déjà mémorisé avant TMPDIR.
+os.environ['PYTEST_DEBUG_TEMPROOT'] = str(TEST_TEMP_ROOT)  # tmp_path.
+
 # Ajouter le répertoire lib au path pour les imports
 sys.path.insert(0, str(Path(__file__).parent.parent / 'lib'))
 
@@ -21,6 +29,8 @@ from fits_info import FitsInfo
 @pytest.fixture(autouse=True)
 def isolate_config(monkeypatch):
     """Chaque test dispose de sa propre instance de configuration."""
+    # Les tests ne réservent pas le GPU et n'attendent pas le LLM local.
+    monkeypatch.setenv('SIRIL_GPU_LEASE', '0')
     monkeypatch.setattr(Config, '_instance', None)
     from lib.parameterized_component import ParameterizedComponent
 

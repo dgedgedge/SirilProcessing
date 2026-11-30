@@ -2,11 +2,14 @@
 
 [Documentation](../../../README.md) › [lightProcess](../README.md) › [Traitements](README.md)
 
+Place dans le traitement : [processus en sept étapes](../../../process/README.md).
+
 
 ## Fichiers produits
 
 Les nouvelles exécutions suivent [l'arborescence numérotée](../output-layout.md) :
-`01_calibration`, `02_mosaic`, `03_photometrie`, `05_restoration`, `06_autoghs`,
+`01_calibration`, `02_mosaic`, `03_photometrie`, `04_aberration_remover`,
+`05_restoration`, `06_autoghs`,
 `07_color`. Les panneaux sont sous `01_calibration/part_XX`, les sous-sessions
 sous leur dossier `01_session/`. Le stack est `stack_combined.fits` avec son
 rapport `stack_combined.drizzle.json`.

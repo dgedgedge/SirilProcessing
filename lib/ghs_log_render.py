@@ -97,8 +97,25 @@ class LogSpanGHSProcessor(QuartileGHSProcessor):
         return sorted(records, key=lambda record: record['gain'], reverse=True)
 
     @staticmethod
-    def diffuse_rejections(before: JSONReport, after: JSONReport) -> list[str]:
-        """Diffère le contrôle du diffus au rendu final de ce moteur exploratoire."""
+    def diffuse_rejections(
+        before: JSONReport, after: JSONReport, *, allow_weak_preservation: bool = False,
+    ) -> list[str]:
+        """Diffère le contrôle du diffus au rendu final de ce moteur exploratoire.
+
+        Parameters
+        ----------
+        before, after : JSONReport
+            Mesures de la phase, ignorées ici.
+        allow_weak_preservation : bool, optional
+            Accepté pour garder la signature de
+            ``QuartileGHSProcessor.diffuse_rejections`` appelée par la
+            recherche commune ; sans effet, aucun essai n'étant refusé ici.
+
+        Returns
+        -------
+        list of str
+            Toujours vide : le diffus est contrôlé sur la sortie finale.
+        """
         return []
 
     def search(

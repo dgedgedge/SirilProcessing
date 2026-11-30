@@ -1,0 +1,89 @@
+# 05_restoration — bruit et netteté
+
+[Processus](README.md) · Avant : [04_aberration_remover](04_aberration_remover.md) · Suite : [06_autoghs](06_autoghs.md)
+
+## 1. Rôle
+
+Cette étape cherche la meilleure façon de réduire le bruit, d’affiner les
+détails, ou les deux, **sans dégrader l’image**. Elle compare plusieurs essais et
+n’est pas obligée d’en retenir un.
+
+| Entrées | Sorties |
+|---|---|
+| Image linéaire transmise par 04 | `restoration.fits` si une chaîne est retenue, sinon l’image reçue |
+| Modèles des moteurs activés | `restoration.json`, `restoration_summary.txt` : essais, mesures et classement |
+
+## 2. Organisation du répertoire
+
+```text
+05_restoration/
+  00_mask_origine/                                référence commune
+  01_denoise_cosmic_clarity/                      un débruitage seul
+  04_sharpen_cosmic_clarity/                      une netteté seule
+  11_denoise_graxpert_then_sharpen_siril/         un débruitage puis une netteté
+  ...
+  restoration.fits
+```
+
+Chaque calcul possède son répertoire. Le nom donne les traitements appliqués,
+dans l’ordre. Les numéros dépendent des moteurs actifs et des essais
+effectivement atteints.
+
+## 3. Déroulement
+
+```mermaid
+flowchart TD
+    A["Image linéaire reçue"] --> B["00_mask_origine<br/>Ciel, étoiles, objets"]
+    B --> C["Calculer chaque traitement"]
+    C --> D{"Contrôles locaux<br/>satisfaits ?"}
+    D -->|Non| X["Rejeter cet essai<br/>et les chaînes qui en dépendent"]
+    D -->|Oui| E["Enchaîner ou terminer la chaîne"]
+    E --> F["verification_finale<br/>Comparer à l’image reçue"]
+    F --> G{"Meilleur score sûr<br/>strictement positif ?"}
+    G -->|Oui| H["Publier restoration.fits"]
+    G -->|Non| I["Transmettre l’image reçue"]
+```
+
+### 3.1. 00_mask_origine — référence commune
+
+L’image reçue est découpée en ciel, étoiles, objets, zones incertaines et pixels
+invalides. Ces masques servent uniquement aux **mesures**. Ils sont fixés avant
+les essais, pour que tous soient jugés de la même manière.
+
+### 3.2. Essais
+
+| Famille | Moteurs possibles |
+|---|---|
+| Débruitage | Cosmic Clarity, Siril, GraXpert |
+| Netteté (déconvolution) | Cosmic Clarity, Siril |
+
+Les chaînes comparées sont : l’image inchangée, chaque moteur seul, et chaque
+débruitage suivi d’une netteté. L’ordre inverse est une option. Un résultat
+commun à plusieurs chaînes n’est calculé qu’une fois. Un moteur absent est
+signalé et les autres continuent.
+
+### 3.3. Contrôles
+
+- **Contrôle local** : chaque traitement est comparé à l’image qu’il a reçue.
+- **Contrôle final** (`verification_finale/`) : la chaîne complète est comparée à
+  l’image d’origine de l’étape.
+
+Les mesures portent sur la finesse et la rondeur des étoiles, les étoiles
+retrouvées, le bruit, les anneaux et le signal diffus. Par défaut, les mesures
+de conservation du flux et du signal diffus sont des diagnostics, sans rejet.
+
+### 3.4. Choix
+
+La chaîne acceptée au meilleur score est retenue si ce score est strictement
+positif. Le score récompense la réduction du bruit et l’affinement des étoiles,
+et pénalise les anneaux et le bruit ajouté. Il sert à classer les essais ; ce
+n’est pas un pourcentage de qualité.
+
+## 4. Variante sans comparaison des chaînes
+
+Avec `--no-restoration-compare-chains`, une netteté est d’abord choisie dans
+`01_deconvolution/`, puis un débruitage dans `02_denoise/`.
+
+Références : [qualité et chaînes](../scripts/postProcess/quality.md),
+[moteurs et orchestration](../scripts/postProcess/restoration.md),
+[rapports](../scripts/postProcess/restoration-reports.md).

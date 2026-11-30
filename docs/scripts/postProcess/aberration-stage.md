@@ -2,6 +2,8 @@
 
 [postProcess](README.md) · [Moteur ONNX](aberration.md) · [Restauration](restoration.md)
 
+Étape du processus : [04 — correction optique](../../process/04_aberration_remover.md).
+
 ## 1.1. Position et sorties
 
 La séquence standard est **gradient → couleurs → Aberration Remover →

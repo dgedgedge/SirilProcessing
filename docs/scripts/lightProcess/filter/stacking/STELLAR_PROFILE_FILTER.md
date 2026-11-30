@@ -2,6 +2,8 @@
 
 [Documentation](../../../../README.md) › [lightProcess](../../README.md) › [Filtrage](../README.md) › [Stacking](README.md)
 
+Étape du processus : [01 — calibration](../../../../process/01_calibration.md).
+
 
 Le traitement mesure l’étalement et la forme des étoiles dans les pixels des
 poses encore retenues. Il complète les mesures Siril sans exiger un nombre

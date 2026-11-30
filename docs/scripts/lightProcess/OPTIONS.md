@@ -12,7 +12,7 @@
 | Chemins | `--output`, `--work-dir` ; [sorties numérotées](output-layout.md) |
 | Calibration | `--dark-lib`, `--no-dark`, `--flat` / `--no-flat`, `--temperature-precision`, `--force` |
 | Exécution | `--siril-path`, `--siril-mode`, `--dry-run`, `--log-level` |
-| Alignement | `--align-transform`, `--stack-platesolve` |
+| Alignement | `--align-transform`, `--stack-platesolve` / `--no-stack-platesolve` |
 | Sélection | `--fwhm-filter`, `--max-fwhm`, `--fwhm-reject-percent`, `--roundness-filter`, `--nbstars-filter` |
 | Profils stellaires | `--stellar-profile-filter`, `--no-stellar-profile-filter`, `--stellar-profile-sigma` |
 | Pondération | `--no-fwhm-weighted`, `--no-roundness-weighted` et maxima de répétitions associés |
@@ -24,6 +24,12 @@
 
 Une seule entrée est obligatoire hors `--mosaic`, même en simulation.
 Au moins deux répertoires distincts sont nécessaires avec `--mosaic`.
+
+L'[astrométrie avant empilement](filter/stacking/ASTROMETRY.md) est active par
+défaut (`enable_stack_platesolve=True`) et intervient après sélection qualité.
+Un échec entraîne un repli global par étoiles sur les seules poses retenues.
+`--no-stack-platesolve` désactive cet essai ; la résolution du stack final
+reste tentée pour les étapes suivantes.
 
 Les défauts d’empilement sont `--rejection-method winsorizedsigma` et
 `--stack-method average`, comme dans `darkLibUpdate`. Le nom court historique
@@ -65,7 +71,8 @@ Le script détient une [protection énergétique facultative](../postProcess/pow
 pendant tout le parcours de calcul, de la calibration aux exports finaux.
 Ce contexte unique reste actif entre les sous-sessions et les traitements,
 même avec `--no-postprocess`, et est libéré sur erreur ou interruption.
-La simulation `--dry-run` ne l’active pas.
+La simulation `--dry-run` ne l’active pas. La
+[réservation du GPU](../postProcess/gpu-lease.md) suit la même durée.
 
 Un [dong de fin de traitement](../postProcess/completion-sound.md) est actif
 par défaut après succès de la commande entière, sans doublon pour le
