@@ -12,7 +12,7 @@ from lib.auto_ghs import GHSOptimizer
 from lib.config import Config
 from lib.ghs_final_stretch import ProtectedGHSFinalizer
 from lib.ghs_histogram_shape import histogram_selection_key
-from lib.ghs_render_quality import HistogramRenderQuality as Quality
+from lib.ghs_render_quality import PEAK_WIDTH_WEIGHT, HistogramRenderQuality as Quality
 from lib.type_defs import JSONReport
 
 
@@ -161,6 +161,8 @@ def test_spatial_measure_matches_full_region_definitions() -> None:
     ('ghs_quality_cnr_floor', 0.), ('ghs_quality_cnr_floor', 1.1),
     ('ghs_quality_cnr_floor', True), ('ghs_quality_cnr_floor', float('nan')),
     ('ghs_quality_tail_bonus', -.1), ('ghs_quality_tail_bonus', float('inf')),
+    ('ghs_quality_object_target', -.1), ('ghs_quality_object_target', 1.1),
+    ('ghs_quality_object_target', True), ('ghs_quality_object_target', float('nan')),
     ('ghs_quality_reference_weight', -.1), ('ghs_quality_reference_weight', 10.1),
     ('ghs_quality_reference_weight', True), ('ghs_quality_reference_weight', float('nan')),
     ('ghs_weak_sigma', .99), ('ghs_weak_sigma', 3.01),
@@ -182,6 +184,7 @@ def test_quality_options_follow_saved_and_cli_priority(tmp_path: Path) -> None:
     assert args.ghs_quality_cnr_floor == .9
     assert args.ghs_quality_tail_bonus == .1
     assert args.ghs_quality_reference_weight == 1.
+    assert args.ghs_quality_object_target == .1
     assert args.ghs_weak_sigma == 1.1
     config.set('ghs_weak_sigma', 1.5)
     config.set('ghs_quality_cnr_floor', .85)
@@ -300,11 +303,12 @@ def test_new_ratio_policy_does_not_charge_obsolete_global_shape_metrics(
     assert measured['render_quality']['shape_penalty'] == 0
 
 
-@pytest.mark.parametrize('prediction,progress', [(0., 0.), (1., .5), (1.5, .75), (2., 1.), (3., 1.)])
+@pytest.mark.parametrize('prediction', [-1.5, 0., 1., 1.5, 2., 3.])
 def test_reference_level_progress_is_logarithmic_and_has_high_weight(
-    prediction: float, progress: float, profile: JSONReport, measure: JSONReport,
+    prediction: float, profile: JSONReport, measure: JSONReport,
 ) -> None:
-    """À cible 2 dex, une hauteur de 1 dex rapporte la moitié du point dédié."""
+    """Le point dédié suit log10(1+N)/log10(1+cible), plafonné à la cible."""
+    progress = min(1., np.log10(1+10**prediction)/np.log10(101))
     candidate = deepcopy(profile)
     candidate['regression_floor'] = dict(minimum_count=100., predicted_log10_count=prediction,
                                          reference_covered=True)
@@ -327,8 +331,79 @@ def test_reference_height_can_drive_selection_inside_ratio_tolerances(
                                              reference_covered=True)
     first = Quality.attach(low, measure, measure, profile, bright_retention=.45)
     last = Quality.attach(high, measure, measure, profile, bright_retention=.45)
-    assert last['render_quality']['score']-first['render_quality']['score'] == pytest.approx(.25)
+    assert last['render_quality']['score']-first['render_quality']['score'] == pytest.approx(
+        np.log10((1+10**1.5)/11)/np.log10(101))
     assert histogram_selection_key(last) > histogram_selection_key(first)
+
+
+@pytest.mark.parametrize('target', [1., 10., 100.])
+def test_reference_level_rewards_progress_below_one_pixel_per_bin(
+    target: float, profile: JSONReport, measure: JSONReport,
+) -> None:
+    """M_51 : approcher 0,8 sous un pixel par classe rapporte déjà, sans saut à 0 dex."""
+    def reward(prediction: float | None) -> float:
+        """Lit le bonus à 0,8 pour une prédiction en log10 d'effectif."""
+        candidate = deepcopy(profile)
+        candidate['regression_floor'] = dict(
+            minimum_count=target, predicted_log10_count=prediction,
+            reference_covered=prediction is not None)
+        result = Quality.attach(candidate, measure, measure, profile, bright_retention=.45)
+        return result['render_quality']['reference_reward']
+
+    rewards = [reward(value) for value in (None, -4., -1.4, -.5, -1e-9, 1e-9)]
+    assert rewards[0] == 0
+    assert all(a < b or a == b == 1 for a, b in zip(rewards, rewards[1:]))
+    assert rewards[2] < .1
+    assert rewards[-1]-rewards[-2] < 1e-6
+
+
+def weak_measure(measure: JSONReport, sky: float, body: float, **changes: object) -> JSONReport:
+    """Ajoute un objet détecté mesuré sur une référence fixe commune."""
+    candidate = dict(sky_median=sky, object_median=body, faint_median=body,
+                     contrast=None, cnr=None, sky_upper_median=sky)
+    return dict(measure, weak_structure=dict(
+        available=True, reference_sha256='same', candidate=candidate, **changes))
+
+
+def test_object_visibility_grows_past_the_diffuse_doubling(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """Niveaux M_51 : b3 ouvre le disque ; un diffus déjà doublé ne l'efface plus."""
+    before = weak_measure(measure, .016, .038)
+    opened = dict(measure, diffuse_median=.25, noise=.02)
+    def score(sky: float, body: float) -> JSONReport:
+        """Évalue un rendu dont seule l'ouverture de l'objet diffère."""
+        return Quality.attach(profile, before, weak_measure(opened, sky, body), profile,
+                              bright_retention=.45)['render_quality']
+
+    dark, wide = score(.034, .083), score(.067, .169)
+    assert dark['object_visibility']['separation'] == pytest.approx(.049)
+    assert wide['visibility_reward'] == pytest.approx(.5)
+    assert wide['score'] > dark['score']
+    # Saturation à la cible, et aucun gain à relever le ciel avec l'objet.
+    assert score(.088, .227)['visibility_reward'] == pytest.approx(.5)
+    assert score(.174, .283)['visibility_reward'] < wide['visibility_reward']
+
+
+def test_object_visibility_falls_back_without_a_shared_measured_object(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """Objet absent, autre référence ou cible nulle : le diffus global reste mesuré."""
+    opened = dict(measure, diffuse_median=.25, noise=.02)
+    before, after = weak_measure(measure, .016, .038), weak_measure(opened, .067, .169)
+    other = deepcopy(after)
+    other['weak_structure']['reference_sha256'] = 'other'
+    missing = deepcopy(after)
+    missing['weak_structure']['candidate']['object_median'] = None
+    for first, last, target in ((measure, opened, .1), (before, other, .1),
+                                (before, missing, .1), (before, after, 0.)):
+        quality = Quality.attach(profile, first, last, profile, bright_retention=.45,
+                                 object_target=target)['render_quality']
+        assert quality['object_visibility'] == dict(available=False)
+        assert quality['visibility_reward'] == pytest.approx(.2)
+    after['weak_structure']['candidate']['object_median'] = float('nan')
+    with pytest.raises(ValueError, match='objets'):
+        Quality.attach(profile, before, after, profile, bright_retention=.45)
 
 
 @pytest.mark.parametrize('penalty,reason', [
@@ -408,3 +483,79 @@ def test_dark_mode_annotation_distinguishes_a_hard_rejection(
     annotation = '\n'.join(_render_quality_annotation(graded))
     assert '80.0 % (maximum 10.0 %)' in annotation
     assert 'REJET : nouvelle bosse' in annotation
+
+
+def test_noise_beyond_the_object_target_breaks_near_ties_continuously(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """Le dépassement bruité coûte peu ; la cible et un ciel moins bruité ne coûtent rien."""
+    before = weak_measure(measure, .016, .038)
+
+    def grade(body: float, noise: float, first: JSONReport = before) -> JSONReport:
+        """Évalue un fond dont l'ouverture et le bruit du ciel diffèrent seuls."""
+        opened = dict(measure, diffuse_median=1.2, noise=noise)
+        return Quality.attach(profile, first, weak_measure(opened, .06, body), profile,
+                              bright_retention=.45)['render_quality']
+
+    reached, modest, excessive = grade(.16, .05), grade(.18, .05), grade(.22, .05)
+    assert reached['overshoot_noise_penalty'] == pytest.approx(0., abs=1e-12)
+    assert grade(.1601, .05)['overshoot_noise_penalty'] < 1e-4
+    assert 0 < modest['overshoot_noise_penalty'] < excessive['overshoot_noise_penalty'] < .03
+    assert modest['score'] > excessive['score']
+    assert excessive['overshoot_noise_penalty'] < grade(.22, .08)['overshoot_noise_penalty']
+    assert grade(.22, .005)['overshoot_noise_penalty'] == 0.
+    # Une entrée déjà plus ouverte que la cible n'est pas pénalisée à l'identité.
+    assert grade(.22, .05, weak_measure(measure, .06, .22))['overshoot_noise_penalty'] == 0.
+    # Sans objet mesuré, aucun dépassement n'est inventé.
+    plain = Quality.attach(profile, measure, dict(measure, noise=.05, diffuse_median=1.2), profile,
+                           bright_retention=.45)['render_quality']
+    assert plain['object_overshoot'] == plain['overshoot_noise_penalty'] == 0.
+
+
+def test_fallback_level_bonus_shrinks_with_the_separation_already_obtained(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """Le bonus à 0,8 est entier à la cible, puis décroît en cible/séparation."""
+    before = weak_measure(measure, .016, .038)
+    level = dict(profile, regression_floor=dict(minimum_count=10., predicted_log10_count=1.2,
+                                                reference_covered=True))
+
+    def grade(body: float, reference: JSONReport, **extra: float) -> JSONReport:
+        """Évalue un niveau à 0,8 atteint pour une ouverture donnée."""
+        opened = dict(measure, diffuse_median=1.2)
+        return Quality.attach(level, before, weak_measure(opened, .06, body), reference,
+                              bright_retention=.45, **extra)['render_quality']
+
+    fallback = dict(profile, search_entry_fallback=True)
+    reached, opened, excessive = (grade(body, fallback) for body in (.16, .22, .51))
+    assert reached['reference_reward'] == pytest.approx(1.)
+    assert opened['reference_damping'] == pytest.approx(.1/.16)
+    assert excessive['reference_reward'] == pytest.approx(.1/.45)
+    assert grade(.51, profile)['reference_damping'] == 1.
+    assert grade(.51, profile)['reference_reward'] == pytest.approx(1.)
+    # Objet non mesurable : rien ne borne l'ouverture, donc aucun bonus.
+    blind = Quality.attach(level, measure, measure, fallback, bright_retention=.45)
+    assert blind['render_quality']['reference_reward'] == 0.
+
+
+def test_a_wider_initial_peak_costs_continuously_and_a_narrower_one_nothing(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """Un doublement de largeur coûte le poids ; une largeur absente n'est pas zéro."""
+    reference = dict(profile, initial_peak=dict(secondary_rise_fraction=0., fall_width=.02))
+
+    def grade(width: float | None) -> JSONReport:
+        """Évalue un profil ne différant que par la largeur de son pic."""
+        peak = dict(secondary_rise_fraction=0., fall_width=width)
+        return Quality.attach(dict(profile, initial_peak=peak), measure, measure, reference,
+                              bright_retention=.45)['render_quality']
+
+    assert grade(.02)['peak_width_penalty'] == grade(.01)['peak_width_penalty'] == 0.
+    assert grade(.04)['peak_width_penalty'] == pytest.approx(PEAK_WIDTH_WEIGHT)
+    assert grade(.08)['peak_width_penalty'] == pytest.approx(2*PEAK_WIDTH_WEIGHT)
+    assert grade(.02)['score'] > grade(.0201)['score'] > grade(.04)['score']
+    unknown = grade(None)
+    assert unknown['initial_peak_widening_log2'] is None and unknown['peak_width_penalty'] == 0.
+    for invalid in (0., -1., float('nan')):
+        with pytest.raises(ValueError, match='Largeur'):
+            grade(invalid)

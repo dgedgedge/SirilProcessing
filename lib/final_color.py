@@ -38,6 +38,10 @@ MAX_RECOMPOSED_LIGHT_CHANGE = 0.01
 GAMUT_ROUNDOFF_TOLERANCE = 8 * np.finfo(np.float32).eps
 # Ne neutraliser que des pixels isolés : au plus 0,01 %, avec un minimum de un.
 MAX_GAMUT_ROUNDOFF_FRACTION = 1e-4
+# Un écart d'un ou deux epsilon n'est qu'un arrondi : il peut toucher jusqu'à
+# 0,1 % des pixels (nébuleuse peu bruitée, canal proche de zéro ou de un).
+GAMUT_ULP_TOLERANCE = 2 * np.finfo(np.float32).eps
+MAX_GAMUT_ULP_FRACTION = 1e-3
 LOGGER = logging.getLogger(__name__)
 
 
@@ -108,7 +112,8 @@ class FinalColorProcessor(processor):
         Un pixel RGB hors [0,1] est remplacé entièrement par son entrée GHS,
         avec gain ramené à un : aucun canal n'est écrêté et sa luminosité est
         conservée. L'entrée reste intacte. La correction n'est admise que pour
-        des écarts <= huit epsilon float32 et <= 0,01 % des pixels (au moins un).
+        des écarts <= huit epsilon float32 et <= 0,01 % des pixels (au moins un),
+        ou <= 0,1 % si aucun écart ne dépasse deux epsilon.
         Un écart plus ample ou étendu lève ValueError avec ses mesures.
         Le retour décrit les corrections en valeurs RGB et en pixels spatiaux.
         """
@@ -118,7 +123,9 @@ class FinalColorProcessor(processor):
         affected = xp.any(outside, axis=0)
         pixels = int(xp.count_nonzero(affected).item())
         maximum = max(0.0, -float(output.min().item()), float(output.max().item()) - 1)
-        pixel_limit = max(1, int(math.prod(gain.shape) * MAX_GAMUT_ROUNDOFF_FRACTION))
+        fraction = (MAX_GAMUT_ULP_FRACTION if maximum <= GAMUT_ULP_TOLERANCE
+                    else MAX_GAMUT_ROUNDOFF_FRACTION)
+        pixel_limit = max(1, int(math.prod(gain.shape) * fraction))
         audit: JSONReport = {
             'corrected_rgb_values': values, 'restored_pixels': pixels,
             'pixel_fraction': pixels / math.prod(gain.shape), 'maximum_excursion': maximum,

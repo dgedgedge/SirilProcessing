@@ -35,8 +35,16 @@ class WeakStructureQuality:
     INTERMEDIATE_SIGMA = 3.
     WEAK_SIGMA = 1.1
     MIN_SEED_PIXELS = 4
-    SEGMENTATION_VERSION = 'connected_hysteresis_v5'
+    SEGMENTATION_VERSION = 'connected_hysteresis_v6'
     FALLBACK_FAINT_FRACTION = .01
+    # Élargissements du repli, en fraction du signal retenu, lorsque le centile
+    # inférieur ne se distingue pas du ciel : trié sur des luminosités bruitées,
+    # il peut ne contenir que des minima de bruit, plus sombres que le ciel.
+    FALLBACK_WIDENED_FRACTIONS = (.05, .1, .25, .5, 1.)
+    # Séparation minimale du repli au ciel, en unités de bruit d'une cellule.
+    MIN_FALLBACK_CNR = 1.
+    # Contraste relatif (objet-ciel)/(objet+ciel) suffisant : objet à 2,33 fois le ciel.
+    OBJECT_CONTRAST_RATIO = .4
     SKY_EXCLUSION_ITERATIONS = 2
     SKY_SIGMA = 2.
     REGION_GRID = 4
@@ -177,8 +185,9 @@ class WeakStructureQuality:
     @classmethod
     def faint_reference_regions(
         cls, reference: np.ndarray, objects: np.ndarray, detected: np.ndarray,
+        sky: np.ndarray | None = None,
     ) -> tuple[np.ndarray, JSONReport]:
-        """Choisit le faible détecté ou le centile inférieur du signal retenu.
+        """Choisit le faible détecté ou la part inférieure utilisable du signal retenu.
 
         Avec moins de MIN_PIXELS cellules détectées, prend exactement
         ceil(1 % de l'effectif objects), au moins une cellule si objects existe,
@@ -187,6 +196,13 @@ class WeakStructureQuality:
         repli. Le masque retourné est indépendant et figé sur cette référence.
         Les tableaux doivent partager une géométrie 2D, les masques être booléens
         et detected inclus dans objects ; les valeurs doivent être finies.
+
+        Avec sky, le repli n'est accepté que si sa médiane dépasse celle du ciel
+        d'au moins MIN_FALLBACK_CNR fois le bruit mesuré (strictement positif si
+        le bruit est non mesurable). Sinon la fraction est élargie selon
+        FALLBACK_WIDENED_FRACTIONS ; la première utilisable est retenue. Si
+        aucune ne convient, le centile est rendu avec usable=False.
+        Sans sky, le centile est rendu sans contrôle.
         """
         if (reference.ndim != 2 or reference.shape != objects.shape
                 or objects.shape != detected.shape or objects.dtype != bool
@@ -196,13 +212,26 @@ class WeakStructureQuality:
         count = int(detected.sum())
         if count >= cls.MIN_PIXELS:
             return detected.copy(), dict(mode='detected_weak', detected_count=count)
+        if sky is not None and (sky.shape != objects.shape or sky.dtype != bool):
+            raise ValueError('Masque du ciel de référence faible incompatible')
         indices = np.flatnonzero(objects)
+        ranked = indices[np.argsort(reference.ravel()[indices], kind='stable')]
+        fraction, usable = cls.FALLBACK_FAINT_FRACTION, None
+        if sky is not None and sky.any() and ranked.size:
+            background = float(np.median(reference[sky]))
+            noise = cls._noise(reference, sky)
+            required = cls.MIN_FALLBACK_CNR*noise if noise is not None else 0.
+            usable = False
+            for candidate in (cls.FALLBACK_FAINT_FRACTION, *cls.FALLBACK_WIDENED_FRACTIONS):
+                selected = ranked[:math.ceil(ranked.size*candidate)]
+                separation = float(np.median(reference.ravel()[selected]))-background
+                if separation > 0 and separation >= required:
+                    fraction, usable = candidate, True
+                    break
+        size = math.ceil(ranked.size*fraction)
         mask = np.zeros_like(objects)
-        size = math.ceil(indices.size*cls.FALLBACK_FAINT_FRACTION)
-        if size:
-            order = np.argsort(reference.ravel()[indices], kind='stable')
-            mask.ravel()[indices[order[:size]]] = True
-        return mask, dict(mode='lowest_percentile', fraction=cls.FALLBACK_FAINT_FRACTION,
+        mask.ravel()[ranked[:size]] = True
+        return mask, dict(mode='lowest_percentile', fraction=fraction, usable=usable,
                           detected_count=count, selected_count=size,
                           ranking='reference_luminance; stable_spatial_ties')
 
@@ -258,9 +287,9 @@ class WeakStructureQuality:
         subthreshold = active & (significance > 1.) & (significance < weak_sigma)
         objects, faint = masks['objects'], masks['faint']
         masks['detected_faint'] = faint
-        faint, faint_selection = cls.faint_reference_regions(first, objects, faint)
-        masks['faint'] = faint
         sky = masks['sky']
+        faint, faint_selection = cls.faint_reference_regions(first, objects, faint, sky)
+        masks['faint'] = faint
         enough_regions = min(np.count_nonzero(objects), np.count_nonzero(sky)) >= 2*cls.MIN_PIXELS
         enough_faint = bool(faint.any())
         low = float(smooth[faint].min()) if faint.any() else None
@@ -317,6 +346,66 @@ class WeakStructureQuality:
         model.validate_reference(reference, xp, weak_sigma=weak_sigma)
         return model.evaluate(candidate, xp)
 
+    @staticmethod
+    def same_reference(first: JSONReport, last: JSONReport) -> bool:
+        """Indique si deux audits portent sur les mêmes masques de la même référence."""
+        return bool(first.get('available') and last.get('available')
+                    and all(first.get(k) == last.get(k) for k in
+                            ('segmentation_version', 'sigma_thresholds', 'faint_selection',
+                             'reference_sha256', 'grid_shape', 'object_count', 'faint_count',
+                             'sky_count', 'faint_reference_range')))
+
+    @classmethod
+    def object_visibility(cls, before: JSONReport, after: JSONReport, target: float) -> JSONReport:
+        """Mesure l'ouverture de l'objet détecté, sans récompenser un ciel relevé.
+
+        Parameters
+        ----------
+        before, after : JSONReport
+            Mesures de phase portant weak_structure, sur les mêmes masques fixes.
+        target : float
+            Séparation objet-ciel visée, en intensité [0,1] strictement positive.
+
+        Returns
+        -------
+        JSONReport
+            available, niveaux et progress dans [0,1] :
+            min(1, séparation/target) × min(1, contraste relatif/plancher), le
+            plancher valant min(contraste initial, OBJECT_CONTRAST_RATIO).
+            Relever ensemble le ciel et l'objet réduit ce second facteur.
+            Sans objet mesurable, available vaut False : aucune valeur inventée.
+
+        Raises
+        ------
+        ValueError
+            Cible non finie ou non positive, ou médiane d'objet non finie.
+        """
+        if isinstance(target, (bool, np.bool_)) or not math.isfinite(target) or target <= 0:
+            raise ValueError('Cible de visibilité des objets invalide')
+        first_model, last_model = before.get('weak_structure', {}), after.get('weak_structure', {})
+        unavailable = dict(available=False)
+        if not cls.same_reference(first_model, last_model):
+            return unavailable
+        levels = []
+        for item in (first_model['candidate'], last_model['candidate']):
+            light, sky = item.get('object_median'), item.get('sky_median')
+            if light is None or sky is None:
+                return unavailable
+            if not math.isfinite(light) or not math.isfinite(sky):
+                raise ValueError('Mesure de visibilité des objets non finie')
+            levels.append((light, sky, light-sky, (light-sky)/max(light+sky, 1e-10)))
+        initial_ratio = levels[0][3]
+        if levels[0][2] <= 1e-7:
+            return unavailable
+        light, sky, separation, ratio = levels[1]
+        floor = min(initial_ratio, cls.OBJECT_CONTRAST_RATIO)
+        opening = min(1., max(0., separation)/target)
+        sobriety = min(1., max(0., ratio)/floor)
+        return dict(available=True, object_level=light, sky_level=sky, separation=separation,
+                    reference_separation=levels[0][2], target=float(target),
+                    relative_contrast=ratio, relative_contrast_floor=floor,
+                    opening=opening, sobriety=sobriety, progress=opening*sobriety)
+
     @classmethod
     def compare(cls, before: JSONReport, after: JSONReport) -> JSONReport:
         """Préfère un ciel sobre si contraste et CNR des structures sont conservés.
@@ -327,11 +416,7 @@ class WeakStructureQuality:
         La perte d'une des deux mesures est pénalisée, jamais compensée par le ciel.
         """
         first_model, last_model = before.get('weak_structure', {}), after.get('weak_structure', {})
-        if (not first_model.get('available') or not last_model.get('available')
-                or any(first_model.get(k) != last_model.get(k) for k in
-                       ('segmentation_version', 'sigma_thresholds', 'faint_selection', 'reference_sha256',
-                        'grid_shape', 'object_count', 'faint_count',
-                        'sky_count', 'faint_reference_range'))):
+        if not cls.same_reference(first_model, last_model):
             return dict(available=False, score_adjustment=0., sufficient=False)
         first, last = first_model['candidate'], last_model['candidate']
         keys = ('contrast', 'cnr', 'sky_upper_median', 'faint_median')
@@ -461,7 +546,11 @@ class WeakStructureEvaluator:
                 local_sky = sky[np.ix_(ys, xs)]
                 if local_sky.sum() >= quality.MIN_PIXELS:
                     tile_levels.append(float(np.median(plane[np.ix_(ys, xs)][local_sky])))
+        # Corps de l'objet, hors extensions faibles : support ≥3 sigma connecté aux graines.
+        body = self._masks['middle']
         return dict(sky_median=background, faint_median=object_level,
+                    object_median=(float(np.median(plane[body]))
+                                   if np.count_nonzero(body) >= quality.MIN_PIXELS else None),
                     contrast=(separation/(object_level+background)
                               if object_level+background > 1e-10 else None),
                     cnr=separation/noise if noise is not None else None,

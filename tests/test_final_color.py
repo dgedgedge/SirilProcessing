@@ -413,7 +413,8 @@ def test_roundoff_restores_complete_ghs_pixel_without_clipping(
     assert 'pixels GHS originaux conservés' in caplog.text
 
 
-@pytest.mark.parametrize('excess,pixels', [(1e-3, 1), (1e-8, 10)])
+# Sur 20480 pixels : 0,1 % jusqu'à deux epsilon, 0,01 % jusqu'à huit, rien au-delà.
+@pytest.mark.parametrize('excess,pixels', [(1e-3, 1), (1e-8, 30), (5e-7, 10)])
 def test_gamut_guard_refuses_significant_or_widespread_excursions(
     excess: float, pixels: int,
 ) -> None:
@@ -426,6 +427,21 @@ def test_gamut_guard_refuses_significant_or_widespread_excursions(
     with pytest.raises(ValueError, match='Couleur finale : sortie hors gamut'):
         FinalColorProcessor._guard_rendered_gamut(image, output, gain, ComputeBackend('cpu'))
     np.testing.assert_array_equal(output, before)
+
+
+@pytest.mark.parametrize('excess,pixels', [(1.1920929e-7, 15), (5e-7, 2)])
+def test_gamut_guard_restores_single_epsilon_excursions_up_to_their_own_limit(
+    excess: float, pixels: int,
+) -> None:
+    """Régression NGC 7380 : 0,02 % des pixels à un epsilon n'annulent plus le rendu."""
+    image = np.full((3, 128, 160), .1, dtype='f4')
+    output = image.copy()
+    output[0, 0, :pixels] = -excess
+    gain = np.full(image.shape[1:], 2, dtype='f4')
+    audit = FinalColorProcessor._guard_rendered_gamut(image, output, gain, ComputeBackend('cpu'))
+    assert audit['restored_pixels'] == pixels <= audit['maximum_pixels']
+    np.testing.assert_array_equal(output, image)
+    assert (gain[0, :pixels] == 1).all() and gain[1, 0] == 2
 
 
 @pytest.mark.parametrize('value', [-1e-9, 1.000001, float('nan')])

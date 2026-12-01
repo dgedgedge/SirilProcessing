@@ -542,6 +542,20 @@ def test_profile_measures_the_valley_before_a_displaced_dominant_peak() -> None:
     assert displaced['prepeak_valley_dex'] > clean['prepeak_valley_dex']+1
 
 
+def test_initial_peak_width_is_interpolated_at_a_tenth_of_the_summit() -> None:
+    """Une chute log-linéaire connue donne une largeur à mieux qu'une classe."""
+    for decades_per_bin in (.1, .13, .3):
+        bins = np.arange(128)
+        counts = np.where(bins >= 4, 1e6*10.**(-decades_per_bin*(bins-4)), 0.)
+        peak = piecewise_histogram_profile(counts)['initial_peak']
+        # Le noyau [1,2,1]/4 garde la pente, et peut déplacer le sommet tronqué.
+        smooth = np.convolve(counts, [.25, .5, .25], mode='same')
+        mode = round(peak['start']*128-.5)
+        last = mode+1
+        expected = (1+(1+np.log10(smooth[last]/smooth[mode]))/decades_per_bin)/128
+        assert peak['fall_width'] == pytest.approx(expected, rel=1e-9)
+
+
 def test_local_initial_peak_detects_a_second_bump() -> None:
     """L'enveloppe locale du pic ne dépend pas du lissage de la spline du corps."""
     counts = curved_counts()

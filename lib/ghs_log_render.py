@@ -35,7 +35,7 @@ from lib.ghs_histogram_shape import (
 )
 from lib.processor import processor
 from lib.ghs_diagnostics import HistogramDiagnostics
-from lib.ghs_render_quality import HistogramRenderQuality
+from lib.ghs_render_quality import DEFAULT_OBJECT_TARGET, HistogramRenderQuality
 from lib.star_separation import validate_rgb
 from lib.type_defs import JSONReport
 
@@ -187,7 +187,7 @@ class ShapeGHSProcessor(PopulationGHSProcessor):
         'ghs_histogram_model', 'ghs_shape_smoothing',
         'ghs_shape_peak_shift', 'ghs_tail_channel',
         'ghs_post_blackpoint', 'ghs_shape_branches',
-        'ghs_quality_cnr_floor', 'ghs_quality_tail_bonus',
+        'ghs_quality_cnr_floor', 'ghs_quality_tail_bonus', 'ghs_quality_object_target',
         'ghs_shape_ratio_tolerance', 'ghs_shape_shoulder_advance', 'ghs_shape_terminal_weight',
     }
 
@@ -287,6 +287,42 @@ class LogHistogramRenderer(processor):
         return (assessment['targets_achieved'], assessment['met_count'],
                 assessment['longest_line']['line_span'], assessment['profile']['score'])
 
+    @staticmethod
+    def usable_shape_reference(
+        reference: JSONReport | None, entry: JSONReport,
+    ) -> tuple[JSONReport, str]:
+        """Choisit une référence de forme mesurable, sans relâcher les gardes sombres.
+
+        Parameters
+        ----------
+        reference : JSONReport or None
+            Profil antérieur à l'égalisation ; None si l'appelant n'en a pas.
+        entry : JSONReport
+            Profil de l'image donnée à la recherche finale.
+
+        Returns
+        -------
+        tuple of JSONReport and str
+            Profil retenu et rôle : pre_equalization, search_entry ou
+            search_entry_fallback. Le repli n'a lieu que si reference n'est pas
+            mesurable alors qu'entry l'est. Il garde les mesures sombres de
+            reference (bosses, remontée du pic, creux) lorsqu'elles existent :
+            le contrôle des bosses nouvelles reste cumulé depuis cette étape.
+            La forme, elle, ne contrôle alors que les déformations de la
+            recherche finale. Le profil de repli porte search_entry_fallback :
+            HistogramRenderQuality y modère le bonus du niveau à 0,8 selon la
+            séparation obtenue. Les deux profils reçus ne sont pas modifiés.
+        """
+        if reference is None:
+            return entry, 'search_entry'
+        if reference.get('measurable') or not entry.get('measurable'):
+            return reference, 'pre_equalization'
+        fallback = dict(entry, search_entry_fallback=True)
+        for key in ('low_light_modes', 'initial_peak', 'prepeak_valley_dex'):
+            if reference.get(key) is not None:
+                fallback[key] = reference[key]
+        return fallback, 'search_entry_fallback'
+
     def search(
         self, data: np.ndarray, analyzer: HistogramAnalyzer, backend: ComputeBackend,
         args: argparse.Namespace, stars: np.ndarray | None = None, headroom: float = .95,
@@ -302,7 +338,10 @@ class LogHistogramRenderer(processor):
         objectifs historiques en line, sans seuil lié à un nom d'objet.
         L'entrée inchangée reste une candidate de référence.
         reference_shape fixe la forme avant égalisation en mode piecewise ;
-        None prend la forme à l'entrée de cette phase.
+        None prend la forme à l'entrée de cette phase, de même qu'une forme
+        non mesurable (voir usable_shape_reference). Ce repli modère le bonus
+        du niveau à 0,8 selon la séparation objet-ciel de chaque candidat ; le
+        poids effectif du rendu retenu est consigné dans le rapport.
         trial_images est transmis aux moteurs pour capturer leurs essais
         majeurs ; son absence conserve le coût et les sorties habituels.
         blackpoint_reference transmet le masque positif de l'entrée linéaire,
@@ -322,7 +361,14 @@ class LogHistogramRenderer(processor):
                 raise ValueError('Étoiles et fond de géométries différentes')
         before = self.assess(original, args, cpu_stars, headroom)
         piecewise = getattr(args, 'ghs_histogram_model', 'piecewise') == 'piecewise'
-        shape_reference = (reference_shape or before['longest_line']) if piecewise else None
+        shape_reference, shape_reference_role = None, None
+        if piecewise:
+            shape_reference, shape_reference_role = self.usable_shape_reference(
+                reference_shape, before['longest_line'],
+            )
+            if shape_reference_role == 'search_entry_fallback':
+                LOGGER.warning('AutoGHS histogramme : forme avant égalisation non mesurable ; '
+                               "forme de l'entrée de la recherche utilisée comme référence")
         if piecewise:
             before['profile'] = protect_histogram_shape(before['profile'], shape_reference,
                                                           max_peak_shift=args.ghs_shape_peak_shift,
@@ -359,6 +405,7 @@ class LogHistogramRenderer(processor):
                 bright_retention=effective_retention, cnr_floor=args.ghs_quality_cnr_floor,
                 tail_bonus=args.ghs_quality_tail_bonus,
                 reference_weight=getattr(args, 'ghs_quality_reference_weight', 1.),
+                object_target=getattr(args, 'ghs_quality_object_target', DEFAULT_OBJECT_TARGET),
                 composite_before=fusion_baseline, composite_after=fusion_baseline,
             )
         best_image, best_name, best_assessment = original, 'unchanged', before
@@ -413,6 +460,7 @@ class LogHistogramRenderer(processor):
                     bright_retention=effective_retention, cnr_floor=args.ghs_quality_cnr_floor,
                     tail_bonus=args.ghs_quality_tail_bonus,
                     reference_weight=getattr(args, 'ghs_quality_reference_weight', 1.),
+                    object_target=getattr(args, 'ghs_quality_object_target', DEFAULT_OBJECT_TARGET),
                     composite_before=fusion_baseline, composite_after=fusion_measured,
                 )
                 if not assessment['profile']['render_quality']['available']:
@@ -448,6 +496,11 @@ class LogHistogramRenderer(processor):
                       selected_search=best_name, searches=searches)
         if piecewise:
             result.update(histogram_model='piecewise', shape_reference=shape_reference,
+                          shape_reference_role=shape_reference_role,
+                          effective_reference_weight=(
+                              getattr(args, 'ghs_quality_reference_weight', 1.)
+                              * best_assessment['profile'].get('render_quality', {}).get(
+                                  'reference_damping', 1.)),
                           selection_policy=PIECEWISE_SELECTION_POLICY,
                           quality_sufficient=best_assessment['profile'].get('render_quality', {}).get('sufficient_cnr', False),
                           shape_preservation_achieved=best_assessment['profile'].get(

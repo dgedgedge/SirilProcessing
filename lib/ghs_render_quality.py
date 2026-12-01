@@ -18,7 +18,15 @@ from lib.ghs_weak_structure import WeakStructureQuality, WeakStructureEvaluator
 DEFAULT_CNR_FLOOR = .9
 DEFAULT_TAIL_BONUS = .1
 DEFAULT_REFERENCE_WEIGHT = 1.
-# Un doublement du contraste diffus suffit au bonus d'ouverture du rendu.
+# Séparation objet-ciel visée, en intensité [0,1] : niveau médian du corps de
+# l'objet détecté au-dessus du ciel. Heuristique de rendu, sans valeur photométrique.
+DEFAULT_OBJECT_TARGET = .1
+OBJECT_VISIBILITY_WEIGHT = .5
+# Coût, par doublement du bruit du ciel, d'une séparation très supérieure à la
+# cible. Faible à dessein : il départage des candidats de qualité quasi égale.
+# Au-delà de 0,05, un gain net de contraste/bruit serait sacrifié (NGC 7331).
+OVERSHOOT_NOISE_WEIGHT = .02
+# Sans objet mesurable, un doublement du contraste diffus suffit au bonus d'ouverture.
 VISIBILITY_WEIGHT = .2
 SHAPE_WEIGHT = .5
 BRIGHT_WEIGHT = .5
@@ -33,6 +41,10 @@ SKY_COMPRESSION_WEIGHT = .5
 # Prominence relative au sommet du pic, après lissage local des effectifs.
 INITIAL_PEAK_RISE_SCALE = .1
 INITIAL_PEAK_WEIGHT = .5
+# Coût par doublement de la largeur du pic initial (chute à 10 % du sommet) :
+# un pic étalé est un ciel plus bruité et une première pente affaiblie. Entre
+# 0,05 et 0,2 le choix varie peu ; au-delà l'ouverture de l'objet est sacrifiée.
+PEAK_WIDTH_WEIGHT = .1
 HARD_SHAPE_REASONS = frozenset((
     'unmeasurable histogram shape', 'histogram peak displacement',
     'histogram shoulder lost', 'histogram shoulder advance',
@@ -61,6 +73,9 @@ class HistogramRenderQuality(ParameterizedComponent):
                                  '(défaut 0,9 ; ]0,1])')
         parser.add_argument('--ghs-quality-reference-weight', type=float, default=DEFAULT_REFERENCE_WEIGHT,
                             help='Poids du niveau logarithmique à 0,8 (défaut 1 ; [0,10])')
+        parser.add_argument('--ghs-quality-object-target', type=float, default=DEFAULT_OBJECT_TARGET,
+                            help="Séparation visée entre l'objet détecté et le ciel, en intensité "
+                                 '(défaut 0,1 ; [0,1] ; 0 mesure le diffus global)')
         parser.add_argument('--ghs-quality-tail-bonus', type=float, default=DEFAULT_TAIL_BONUS,
                             help='Bonus maximal de la queue à 0,875 '
                                  '(défaut 0,1 ; [0,1])')
@@ -76,6 +91,7 @@ class HistogramRenderQuality(ParameterizedComponent):
         for name, default, lower_open in (
             ('ghs_quality_cnr_floor', DEFAULT_CNR_FLOOR, True),
             ('ghs_quality_tail_bonus', DEFAULT_TAIL_BONUS, False),
+            ('ghs_quality_object_target', DEFAULT_OBJECT_TARGET, False),
         ):
             value = getattr(args, name, default)
             if (isinstance(value, (bool, np.bool_)) or not math.isfinite(value)
@@ -230,6 +246,7 @@ class HistogramRenderQuality(ParameterizedComponent):
         cnr_floor: float = DEFAULT_CNR_FLOOR, tail_bonus: float = DEFAULT_TAIL_BONUS,
         composite_before: JSONReport | None = None, composite_after: JSONReport | None = None,
         estimated: bool = False, reference_weight: float = DEFAULT_REFERENCE_WEIGHT,
+        object_target: float = DEFAULT_OBJECT_TARGET,
     ) -> JSONReport:
         """Ajoute un score plafonné et ses composantes, sans modifier les mesures.
 
@@ -247,6 +264,9 @@ class HistogramRenderQuality(ParameterizedComponent):
             Début de pénalité du contraste/bruit et bonus maximal de la queue à 0,875.
         reference_weight : float
             Poids maximal du niveau à 0,8, de 0 à 10, 1 par défaut.
+        object_target : float
+            Séparation objet-ciel donnant tout le bonus de visibilité ; 0 le
+            mesure sur le diffus global P75-P95, comme sans objet détecté.
         composite_before, composite_after : JSONReport or None
             Mesures de fusion ; leur compression brillante est aussi pénalisée.
         estimated : bool
@@ -257,7 +277,19 @@ class HistogramRenderQuality(ParameterizedComponent):
         JSONReport
             Copie enrichie de render_quality, y compris les contributions du
             score. Le bonus contraste/bruit sature à 100 % ; le bonus de
-            visibilité sature à un doublement de la séparation diffus/ciel.
+            visibilité croît jusqu'à la séparation visée de l'objet détecté ou,
+            sans objet mesurable, jusqu'au doublement de la séparation diffus/ciel.
+            Au-delà de cette séparation, ou de celle de l'entrée si elle est
+            supérieure, le bruit ajouté au ciel coûte continûment : nul à la
+            cible, il croît avec le dépassement et le logarithme du bruit.
+            Le niveau à 0,8 progresse dès les effectifs inférieurs à un pixel
+            par classe : log10(1+effectif)/log10(1+cible).
+            Si reference_shape porte search_entry_fallback, rien ne borne
+            l'ouverture depuis l'égalisation : ce bonus est alors multiplié par
+            cible/séparation au-delà de la séparation visée, et nul si l'objet
+            n'est pas mesurable. Un pic initial plus large que celui de la
+            référence coûte continûment, en logarithme du rapport des largeurs ;
+            une largeur absente reste None et ne coûte rien.
             Les seuils à 0,8 et 0,875 ne sont jamais des priorités absolues.
             Un creux nouveau avant le pic et l'écrasement des variations du
             ciel sont pénalisés ; une mesure de creux absente reste None.
@@ -268,7 +300,8 @@ class HistogramRenderQuality(ParameterizedComponent):
         """
         cls.validate_options(argparse.Namespace(ghs_quality_cnr_floor=cnr_floor,
                                               ghs_quality_tail_bonus=tail_bonus,
-                                              ghs_quality_reference_weight=reference_weight))
+                                              ghs_quality_reference_weight=reference_weight,
+                                              ghs_quality_object_target=object_target))
         if not math.isfinite(bright_retention) or not 0 < bright_retention <= 1:
             raise ValueError('Conservation brillante de qualité invalide')
         result = dict(profile)
@@ -295,6 +328,19 @@ class HistogramRenderQuality(ParameterizedComponent):
         noise_gain = after['noise']/before['noise']
         sky_penalty = SKY_COMPRESSION_WEIGHT*max(0., 1-noise_gain/MIN_SKY_NOISE_GAIN)**2
         visibility_reward = VISIBILITY_WEIGHT*min(1., math.log2(max(1., gain)))
+        # La disponibilité ne dépend que des masques de référence : elle est la
+        # même pour tous les candidats comparés, qui partagent donc une échelle.
+        visibility = (WeakStructureQuality.object_visibility(before, after, object_target)
+                      if object_target > 0 else dict(available=False))
+        if visibility['available']:
+            visibility_reward = OBJECT_VISIBILITY_WEIGHT*visibility['progress']
+        overshoot, overshoot_noise_penalty = 0., 0.
+        if visibility['available'] and visibility['separation'] > 0:
+            # Une entrée déjà plus ouverte que la cible n'est pas un dépassement.
+            needed = max(visibility['target'], visibility['reference_separation'])
+            overshoot = max(0., 1-needed/visibility['separation'])
+            overshoot_noise_penalty = (OVERSHOOT_NOISE_WEIGHT*overshoot
+                                       * math.log2(max(1., noise_gain)))
         audit = profile.get('shape_preservation', {})
         deviations = []
         for value_key, limit_key, lower in (
@@ -330,6 +376,14 @@ class HistogramRenderQuality(ParameterizedComponent):
                             if peak_rise is not None and reference_peak_rise is not None else None)
         peak_penalty = (INITIAL_PEAK_WEIGHT*(excess_peak_rise/INITIAL_PEAK_RISE_SCALE)**2
                         if excess_peak_rise is not None else 0.)
+        width = (profile.get('initial_peak') or {}).get('fall_width')
+        reference_width = (reference_shape.get('initial_peak') or {}).get('fall_width')
+        widening = None
+        if width is not None and reference_width is not None:
+            if not all(math.isfinite(value) and value > 0 for value in (width, reference_width)):
+                raise ValueError('Largeur du pic initial GHS invalide')
+            widening = math.log2(max(1., width/reference_width))
+        width_penalty = PEAK_WIDTH_WEIGHT*widening if widening is not None else 0.
         compressions = []
         measured_retention: JSONReport = {}
         for name, first, last in (('starless', before, after),
@@ -353,24 +407,30 @@ class HistogramRenderQuality(ParameterizedComponent):
         target_log = math.log10(target) if target > 0 else None
         level_progress = 0.
         if target_log is not None and prediction is not None and floor.get('reference_covered'):
-            level_progress = (min(1., max(0., prediction/target_log)) if target_log > 0
-                              else float(prediction >= target_log))
+            # log10(1+N) reste croissant sous un pixel par classe, là où le
+            # logarithme seul, négatif, n'offrait aucune progression.
+            level_progress = (1. if prediction >= target_log else
+                              math.log10(1+10**prediction)/math.log10(1+target))
         tail = profile.get('tail', {})
         tail_target, height = tail.get('target', 0.), tail.get('height')
         tail_progress = (min(1., max(0., height)/tail_target)
                          if tail_target and height is not None else 0.)
-        reference_reward = reference_weight*level_progress
+        reference_damping = 1.
+        if reference_shape.get('search_entry_fallback'):
+            reference_damping = 1-overshoot if visibility['available'] else 0.
+        reference_reward = reference_weight*reference_damping*level_progress
         tail_reward = tail_bonus*tail_progress
         light_reward = reference_reward+tail_reward
-        from lib.ghs_weak_structure import WeakStructureQuality
         weak = WeakStructureQuality.compare(before, after)
         shape_penalty = SHAPE_WEIGHT*(WeakStructureQuality.shape_penalty(audit, weak)
                                       + sum(deviations))
         score = (cnr_reward+visibility_reward+light_reward
                  - cnr_penalty-shape_penalty-rise_penalty-bright_penalty
-                 - valley_penalty-sky_penalty-peak_penalty)
+                 - valley_penalty-sky_penalty-peak_penalty-overshoot_noise_penalty
+                 - width_penalty)
         score += weak['score_adjustment']
         quality['weak_structure'] = weak
+        quality['object_visibility'] = visibility
         if not math.isfinite(score):
             raise ValueError('Score de qualité non fini')
         quality.update(available=True, cnr_retention=retention, cnr_floor=cnr_floor,
@@ -378,8 +438,11 @@ class HistogramRenderQuality(ParameterizedComponent):
                        cnr_reward=cnr_reward, cnr_penalty=cnr_penalty,
                        sky_noise_gain=noise_gain, sky_noise_gain_floor=MIN_SKY_NOISE_GAIN,
                        sky_compression_penalty=sky_penalty,
-                       visibility_reward=visibility_reward, light_reward=light_reward,
+                       visibility_reward=visibility_reward, object_overshoot=overshoot,
+                       overshoot_noise_penalty=overshoot_noise_penalty,
+                       light_reward=light_reward,
                        reference_reward=reference_reward, reference_weight=reference_weight,
+                       reference_damping=reference_damping,
                        reference_progress=level_progress, reference_target_log10=target_log,
                        tail_reward=tail_reward,
                        shape_penalty=shape_penalty, middle_rise_dex=rise,
@@ -392,6 +455,8 @@ class HistogramRenderQuality(ParameterizedComponent):
                        reference_initial_peak_rise_fraction=reference_peak_rise,
                        excess_initial_peak_rise_fraction=excess_peak_rise,
                        initial_peak_penalty=peak_penalty,
+                       initial_peak_width=width, reference_initial_peak_width=reference_width,
+                       initial_peak_widening_log2=widening, peak_width_penalty=width_penalty,
                        bright_retention=measured_retention,
                        bright_target=bright_retention, bright_penalty=bright_penalty, score=score)
         return result

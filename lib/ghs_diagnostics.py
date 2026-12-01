@@ -533,10 +533,16 @@ def _render_quality_annotation(profile: JSONReport) -> list[str]:
              f"Bonus contraste/bruit : {quality['cnr_reward']:.3f} (plafond 1)",
              f"Bonus visibilité : {quality['visibility_reward']:.3f}",
              f"Bonus niveaux : {quality['light_reward']:.3f}"]
+    visibility = quality.get('object_visibility', {})
+    if visibility.get('available'):
+        lines.append(f"Objet − ciel : {visibility['separation']:.3f} "
+                     f"(cible {visibility['target']:.3f})")
     for key, label in (('cnr_penalty', 'Perte contraste/bruit'),
                        ('sky_compression_penalty', 'Compression du ciel'),
+                       ('overshoot_noise_penalty', 'Bruit au-delà de la cible'),
                        ('shape_penalty', 'Déformation'), ('rise_penalty', 'Bosse intermédiaire'),
                        ('initial_peak_penalty', 'Bosse du pic initial'),
+                       ('peak_width_penalty', 'Élargissement du pic initial'),
                        ('prepeak_valley_penalty', 'Creux avant le pic'),
                        ('bright_penalty', 'Compression brillante')):
         if key in quality:

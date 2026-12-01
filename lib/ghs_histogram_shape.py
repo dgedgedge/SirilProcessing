@@ -9,6 +9,7 @@ pendant la recherche. Voir docs/scripts/postProcess/ghs-histogram-shape.md.
 from __future__ import annotations
 
 import argparse
+import math
 from copy import deepcopy
 from functools import lru_cache
 
@@ -223,6 +224,8 @@ def piecewise_histogram_profile(
         le pic dominant, pour détecter un nouveau mode masquant ce creux.
         initial_peak mesure la remontée locale en fraction du sommet, avant
         la première classe sous 10 % de celui-ci, indépendamment de la spline.
+        Son champ fall_width est la distance en intensité du sommet à ce seuil,
+        interpolée en log ; None si les effectifs ne passent jamais dessous.
         low_light_modes couvre tout le premier quart, même après un creux profond.
     """
     if not np.isfinite(smoothing) or not 1e-8 <= smoothing <= .1:
@@ -254,9 +257,17 @@ def piecewise_histogram_profile(
     below = np.flatnonzero(local_counts[start:] < INITIAL_PEAK_FRACTION*peak_height)
     peak_end = start+int(below[0]) if below.size else HISTOGRAM_BINS
     peak_values = local_counts[mode:peak_end]
+    fall_width = None
+    if below.size:
+        # Le dernier effectif est au moins au seuil, le suivant strictement dessous.
+        # Un effectif nul est ramené à 1e-12 du sommet : la pente reste finie.
+        levels = np.log10(np.maximum(local_counts[peak_end-1:peak_end+1]/peak_height, 1e-12))
+        crossing = (levels[0]-math.log10(INITIAL_PEAK_FRACTION))/(levels[0]-levels[1])
+        fall_width = float((peak_end-1-mode+crossing)/HISTOGRAM_BINS)
     result['initial_peak'] = dict(
         method='local_smoothed_counts', start=(mode+.5)/HISTOGRAM_BINS,
         end=peak_end/HISTOGRAM_BINS, minimum_peak_fraction=INITIAL_PEAK_FRACTION,
+        fall_width=fall_width,
         secondary_rise_fraction=float(
             np.max(peak_values-np.minimum.accumulate(peak_values))/peak_height,
         ),

@@ -290,6 +290,49 @@ def test_faint_centile_selection_is_exact_stable_and_fixed() -> None:
     assert audit['mode'] == 'detected_weak'
 
 
+def test_fallback_widens_when_the_lowest_centile_is_darker_than_the_sky() -> None:
+    """M_51 : des minima de bruit triés ne servent pas de référence faible."""
+    generator = np.random.default_rng(51)
+    light = generator.normal(.015, .003, (80, 80)).clip(1e-3, 1)
+    objects = np.zeros(light.shape, dtype=bool)
+    objects[30:50, 30:50] = True
+    light[objects] = generator.normal(.02, .004, objects.sum()).clip(1e-3, 1)
+    light[38:42, 38:42] = .2
+    sky = ~objects
+    detected = np.zeros_like(objects)
+    raw, audit = Weak.faint_reference_regions(light, objects, detected)
+    assert audit['usable'] is None
+    assert np.median(light[raw]) < np.median(light[sky])
+    widened, audit = Weak.faint_reference_regions(light, objects, detected, sky)
+    assert audit['usable'] is True
+    assert audit['fraction'] in Weak.FALLBACK_WIDENED_FRACTIONS
+    assert widened.sum() == audit['selected_count'] == np.ceil(objects.sum()*audit['fraction'])
+    noise = Weak._noise(light, sky)
+    assert np.median(light[widened])-np.median(light[sky]) >= Weak.MIN_FALLBACK_CNR*noise
+    assert not (widened & ~objects).any()
+
+
+def test_fallback_without_any_usable_fraction_stays_uncertified() -> None:
+    """Un objet partout plus sombre que le ciel n'est pas déclaré utilisable."""
+    light = np.random.default_rng(5).normal(.05, .002, (60, 60))
+    objects = np.zeros(light.shape, dtype=bool)
+    objects[20:40, 20:40] = True
+    light[objects] -= .02
+    selected, audit = Weak.faint_reference_regions(
+        light, objects, np.zeros_like(objects), ~objects)
+    assert audit['usable'] is False and audit['fraction'] == Weak.FALLBACK_FAINT_FRACTION
+    assert selected.sum() == 4
+    with pytest.raises(ValueError, match='ciel'):
+        Weak.faint_reference_regions(light, objects, np.zeros_like(objects), ~objects[:2])
+
+
+def test_object_visibility_refuses_an_invalid_target() -> None:
+    """La cible de séparation doit être finie et strictement positive."""
+    for target in (0., -.1, True, float('nan')):
+        with pytest.raises(ValueError, match='Cible'):
+            Weak.object_visibility({}, {}, target)
+
+
 def test_each_initial_object_contains_a_bright_seed() -> None:
     """Les objets initiaux possèdent une graine ; les admissions restent dans leur marge figée."""
     from scipy.ndimage import label

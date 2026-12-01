@@ -36,7 +36,7 @@ from lib.processor import processor
 from lib.parameterized_component import ParameterizedComponent
 from lib.ghs_diagnostics import HistogramDiagnostics
 from lib.ghs_blackpoint import HistogramBlackpointNormalizer
-from lib.ghs_render_quality import HistogramRenderQuality
+from lib.ghs_render_quality import DEFAULT_OBJECT_TARGET, HistogramRenderQuality
 from lib.ghs_weak_structure import WeakStructureEvaluator
 from lib.ghs_histogram_shape import (
     piecewise_histogram_profile, protect_histogram_shape,
@@ -1066,6 +1066,7 @@ class QuartileGHSProcessor(processor):
                 shape_reference, bright_retention=effective_retention,
                 cnr_floor=args.ghs_quality_cnr_floor, tail_bonus=args.ghs_quality_tail_bonus,
                 reference_weight=getattr(args, 'ghs_quality_reference_weight', 1.),
+                object_target=getattr(args, 'ghs_quality_object_target', DEFAULT_OBJECT_TARGET),
                 composite_before=sample_fused_before if estimated else fused_before,
                 composite_after=composite, estimated=estimated,
             )
