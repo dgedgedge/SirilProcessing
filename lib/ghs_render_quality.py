@@ -76,6 +76,12 @@ EXTENDED_FULL_CNR = 2.
 LINKED_FAINT_TARGET = .025
 LINKED_FAINT_WEIGHT = .2
 LINKED_FAINT_FULL_SIGNIFICANCE = 3.
+# Ciel au noir : part de pixels actifs sous DARK_LEVEL (ghs_final_stretch)
+# tolérée au-dessus de celle de l'entrée de la recherche, puis excès donnant
+# toute la pénalité. Luc_M45, NGC_7380, M_101 : 15 à 23 % jugés écrasés.
+DARK_FREE_EXCESS = .02
+DARK_FULL_EXCESS = .1
+DARK_WEIGHT = 1.
 HARD_SHAPE_REASONS = frozenset((
     'unmeasurable histogram shape', 'histogram peak displacement',
     'histogram shoulder lost', 'histogram shoulder advance',
@@ -510,6 +516,13 @@ class HistogramRenderQuality(ParameterizedComponent):
             before, after, EXTENDED_TARGET, EXTENDED_FULL_CNR)
         extended_reward = (EXTENDED_WEIGHT*extended['reliability']*extended['progress']
                            if extended['available'] else 0.)
+        dark, reference_dark = after.get('dark_fraction'), before.get('dark_fraction')
+        dark_excess, dark_penalty = None, 0.
+        if dark is not None and reference_dark is not None:
+            if not all(math.isfinite(v) and 0 <= v <= 1 for v in (dark, reference_dark)):
+                raise ValueError('Part de pixels noirs invalide')
+            dark_excess = max(0., dark-reference_dark-DARK_FREE_EXCESS)
+            dark_penalty = DARK_WEIGHT*min(1., dark_excess/DARK_FULL_EXCESS)
         linked = WeakStructureQuality.linked_faint_visibility(
             before, after, LINKED_FAINT_TARGET, LINKED_FAINT_FULL_SIGNIFICANCE)
         linked_reward = (LINKED_FAINT_WEIGHT*linked['reliability']*linked['progress']
@@ -530,7 +543,8 @@ class HistogramRenderQuality(ParameterizedComponent):
         score = (cnr_reward+visibility_reward+light_reward
                  - cnr_penalty-shape_penalty-rise_penalty-bright_penalty
                  - valley_penalty-sky_penalty-peak_penalty-overshoot_noise_penalty
-                 - width_penalty-saturation_penalty+extended_reward+linked_reward)
+                 - width_penalty-saturation_penalty-dark_penalty
+                 + extended_reward+linked_reward)
         background_discount = (weak.get('background_reward', 0.)
                                * (1-min(1., noise_gain/BACKGROUND_FULL_NOISE_GAIN)))
         score += weak['score_adjustment']-background_discount
@@ -538,6 +552,8 @@ class HistogramRenderQuality(ParameterizedComponent):
         quality['object_visibility'] = visibility
         quality['extended_visibility'] = extended
         quality['linked_faint_visibility'] = linked
+        quality.update(dark_fraction=dark, reference_dark_fraction=reference_dark,
+                       dark_excess=dark_excess, dark_penalty=dark_penalty)
         quality.update(extended_reward=extended_reward, linked_faint_reward=linked_reward, saturated_fraction=saturated,
                        saturation_penalty=saturation_penalty,
                        background_discount=background_discount)

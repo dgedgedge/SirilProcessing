@@ -153,6 +153,22 @@ def test_histogram_bonus_cannot_admit_a_curve_without_diffuse_gain() -> None:
     assert 'no useful diffuse gain' in rejected
 
 
+def test_measure_counts_black_pixels_on_the_active_field() -> None:
+    """La part noire ignore les pixels inactifs de la référence."""
+    from lib.ghs_final_stretch import DARK_LEVEL
+
+    engine = ProtectedGHSFinalizer()
+    data = synthetic_field('galaxy')
+    thresholds = engine.thresholds(data, 'human')
+    candidate = data.copy()
+    candidate[:, :, :10] = DARK_LEVEL/2
+    reference = data.copy()
+    reference[:, :, -10:] = 0
+    result = engine.measure(reference, candidate, thresholds, 'human')
+    width = data.shape[2]
+    assert result['dark_fraction'] == pytest.approx(10/(width-10), rel=.05)
+
+
 def test_measure_cuda_parity_when_available() -> None:
     """Les contrôles et la régression depuis 128 effectifs concordent sur CPU/CUDA."""
     try:

@@ -558,6 +558,10 @@ def _render_quality_annotation(profile: JSONReport) -> list[str]:
     if extended.get('available'):
         lines.append(f"Partie étendue − ciel : {extended['separation']:.3f} "
                      f"(cible {extended['target']:.3f}, bonus {quality['extended_reward']:.3f})")
+    if quality.get('dark_fraction') is not None and quality.get('reference_dark_fraction') is not None:
+        lines.append(f"Pixels quasi noirs : {100*quality['dark_fraction']:.1f} % "
+                     f"(entrée {100*quality['reference_dark_fraction']:.1f} %, "
+                     f"pénalité {quality.get('dark_penalty', 0.):.3f})")
     linked = quality.get('linked_faint_visibility', {})
     if linked.get('available'):
         lines.append(f"Faible reliée − ciel : {linked['separation']:.3f} "

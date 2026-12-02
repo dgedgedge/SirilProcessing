@@ -657,6 +657,24 @@ def test_linked_faint_reward_ignores_an_opening_driven_by_sky_noise() -> None:
         Weak.linked_faint_visibility(before, linked_measure(.02, .0325), 0., 3.)
 
 
+def test_new_black_pixels_beyond_the_entry_are_penalized(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """M_101 : un ciel passé au noir pendant la recherche coûte, pas celui de l'entrée."""
+    first = dict(measure, dark_fraction=.004)
+    quality = [Quality.attach(profile, first, dict(measure, dark_fraction=dark), profile,
+                              bright_retention=.45)['render_quality']
+               for dark in (.02, .074, .19)]
+    assert [item['dark_penalty'] for item in quality] == pytest.approx([0., .5, 1.])
+    assert quality[0]['score']-quality[2]['score'] == pytest.approx(1.)
+    linear = Quality.attach(profile, dict(measure, dark_fraction=1.), dict(measure, dark_fraction=.9),
+                            profile, bright_retention=.45)['render_quality']
+    assert linear['dark_penalty'] == 0.
+    unmeasured = Quality.attach(profile, measure, dict(measure, dark_fraction=.5), profile,
+                                bright_retention=.45)['render_quality']
+    assert unmeasured['dark_penalty'] == 0. and unmeasured['dark_excess'] is None
+
+
 def test_dark_background_bonus_decreases_when_the_sky_is_crushed(
     profile: JSONReport, measure: JSONReport,
 ) -> None:
