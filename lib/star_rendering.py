@@ -45,6 +45,14 @@ TAIL_WIDTH_TOLERANCE = 1.10  # Dépassement d'ailes borné à 10 % de la limite 
 MAX_MISSING_PROFILE_FRACTION = .05  # Petits effectifs inconnus pénalisés ; au-delà, rejet.
 PROFILE_RADIUS = 7
 EXPANDED_PROFILE_RADIUS = 15
+# Courbe asinh simple : forces essayées dans l'ordre, puis affinages
+# géométriques entre la dernière admise et la première refusée.
+ASINH_STRENGTHS = (10., 20., 50., 100., 200., 500., 1000., 2000., 5000., 10000., 20000., 50000.)
+ASINH_REFINEMENTS = 2
+# Fond de la couche (pixels sous le seuil de bruit des pics) : quantile et
+# niveau rendu au-delà desquels le résidu StarNet devient un voile visible.
+ASINH_BACKGROUND_QUANTILE = .99
+ASINH_BACKGROUND_LEVEL = .003
 
 
 def stellar_noise_estimate(light: np.ndarray) -> tuple[float, float]:
@@ -266,6 +274,8 @@ class ConservativeStarRenderer(processor):
     VISIBILITY_BLEND_FACTORS = (.125, .25, .5, 1.)
     VISIBILITY_POWER_EXPONENTS = (.7, .6, .5, .475, .45, .425, .4)
     default_contrast_mode = 'pointwise'
+    default_curve = 'asinh'
+    default_asinh_max_widening = 1.3
 
     @classmethod
     def get_prefix(cls) -> str:
@@ -284,6 +294,14 @@ class ConservativeStarRenderer(processor):
             "--star-render", choices=("conservative",), default="conservative"
         )
         parser.add_argument("--star-strength", type=float, default=2.0)
+        parser.add_argument(
+            '--star-curve', choices=('asinh', 'quantile'), default=cls.default_curve,
+            help='asinh : force la plus haute sous les gardes (défaut) ; quantile : ancienne courbe',
+        )
+        parser.add_argument(
+            '--star-asinh-max-widening', type=float, default=cls.default_asinh_max_widening,
+            help='Élargissement maximal des médianes FWHM par groupe de luminosité (défaut 1,3)',
+        )
         parser.add_argument(
             "--star-faint-boost", type=float, default=cls.default_faint_boost,
             help="Gain demandé des étoiles faibles, réduit automatiquement si la largeur dépasse la limite",
@@ -338,6 +356,8 @@ class ConservativeStarRenderer(processor):
         color_mode: str = 'human',
         contrast_mode: str = default_contrast_mode,
         visible_fraction: float = default_visible_fraction,
+        curve: str = 'quantile',
+        asinh_max_widening: float = default_asinh_max_widening,
     ) -> tuple[np.ndarray, JSONReport]:
         """Étire uniquement l'histogramme des étoiles avec une courbe RGB globale.
 
@@ -365,6 +385,14 @@ class ConservativeStarRenderer(processor):
             cette fraction de candidats, sans imposer un rejet si inaccessible.
             Zéro désactive cette recherche supplémentaire. Les contrôles de
             largeur et des ailes priment toujours sur cet objectif.
+        curve : str
+            quantile (défaut de la fonction, ancienne courbe) ou asinh : asinh
+            lié à la luminance, sans renforcement, à la force la plus haute
+            sous les gardes de _render_asinh. Le pipeline choisit asinh par
+            défaut. Avec asinh, strength, max_width_ratio, faint_boost,
+            histogram_strength, boost_fraction et visible_fraction sont ignorés.
+        asinh_max_widening : float
+            Limite (au moins 1) de l'élargissement FWHM par groupe en mode asinh.
 
         Returns
         -------
@@ -385,6 +413,18 @@ class ConservativeStarRenderer(processor):
             raise ValueError('Mode de contraste stellaire inconnu')
         if not np.isfinite(visible_fraction) or not 0 <= visible_fraction <= 1:
             raise ValueError('Objectif de visibilité stellaire hors de [0,1]')
+        if curve not in ('asinh', 'quantile'):
+            raise ValueError('Courbe stellaire inconnue')
+        if curve == 'asinh':
+            rendered, report = ConservativeStarRenderer._render_asinh(
+                data, ceiling, asinh_max_widening, color_mode, diagnostics,
+            )
+            positions = stellar_peak_positions(data)
+            report['appearance_quality'] = StellarAppearanceQuality.evaluate(
+                data, rendered, positions, target_fraction=visible_fraction,
+            )
+            report['noise_suppression'].update(requested_sigma_factor=noise_sigma)
+            return rendered, report
         rendered, report = ConservativeStarRenderer._render_global(
             data, strength, ceiling, max_width_ratio, faint_boost,
             histogram_strength, diagnostics, 0., boost_fraction, color_mode,
@@ -626,6 +666,145 @@ class ConservativeStarRenderer(processor):
             report['visibility_selection']['stop_reason'], len(attempts),
         )
         return rendered, report, appearance
+
+    @staticmethod
+    def _render_asinh(
+        data: np.ndarray, ceiling: float, max_widening: float, color_mode: str,
+        diagnostics: HistogramDiagnostics | None = None,
+    ) -> tuple[np.ndarray, JSONReport]:
+        """Retient l'asinh lié le plus fort sous les gardes d'élargissement et de fond.
+
+        La courbe est asinh_rgb sans renforcement des faibles niveaux : la même
+        transformation RGB pour tous les pixels. Les forces ASINH_STRENGTHS
+        sont essayées dans l'ordre jusqu'au premier refus, puis
+        ASINH_REFINEMENTS moyennes géométriques affinent la limite. Un essai est
+        admis si le maximum des médianes FWHM par groupe de luminosité
+        (profile_widths) reste sous max_widening, et si le quantile
+        ASINH_BACKGROUND_QUANTILE du maximum RGB rendu, sur les pixels dont
+        l'entrée est sous le seuil de bruit des pics, reste sous
+        ASINH_BACKGROUND_LEVEL. Une largeur non mesurable n'est pas refusée
+        mais reste signalée. Si la première force est refusée, elle est
+        divisée par deux jusqu'à 1 ; sans essai admis, la plus faible est
+        retenue avec limit_met=False. Le nombre de pics au-dessus de 0,03 est
+        publié pour chaque essai, sans piloter le choix.
+        """
+        validate_rgb(data)
+        if not np.isfinite(ceiling) or not 0 < ceiling < 1:
+            raise ValueError('Plafond stellaire hors de ]0,1[')
+        if not np.isfinite(max_widening) or max_widening < 1:
+            raise ValueError('Élargissement stellaire maximal invalide')
+        if color_mode not in ('human', 'even'):
+            raise ValueError('Mode couleur stellaire inconnu')
+        light = data.max(axis=0)
+        positions = stellar_peak_positions(data)
+        floor, sigma = stellar_noise_estimate(light)
+        threshold = max(1e-5, floor + 12*sigma)
+        background = light <= threshold
+        before = peak_visibility(data, positions)
+        if diagnostics is not None:
+            diagnostics.record_stellar_trial(data, 'Entrée linéaire — étoiles', 'input',
+                                             transform_operations=[])
+        trials: list[JSONReport] = []
+
+        def operation(strength: float) -> JSONReport:
+            """Recette rejouable de l'asinh simple à cette force."""
+            return stellar_operation(dict(strength=strength, ceiling=ceiling, faint_boost=1.,
+                                          histogram_strength=0., color_mode=color_mode))
+
+        def attempt(strength: float) -> tuple[np.ndarray, JSONReport, JSONReport]:
+            """Rend et contrôle une force, sans conserver l'image si elle est refusée."""
+            candidate = asinh_rgb(data, strength, ceiling, 1., color_mode).astype(np.float32)
+            widths = profile_widths(data, candidate)
+            widening = widths.get('maximum_group_median_ratio', widths['median_ratio'])
+            level = (float(np.quantile(candidate.max(axis=0)[background],
+                                       ASINH_BACKGROUND_QUANTILE))
+                     if background.any() else 0.)
+            visible = peak_visibility(candidate, positions)['above_threshold']
+            accepted = (widening is None or widening <= max_widening) and level <= ASINH_BACKGROUND_LEVEL
+            item = dict(strength=float(strength), widening=widening, background_level=level,
+                        visible_count=visible, accepted=bool(accepted),
+                        width_measurable=widening is not None)
+            trials.append(item)
+            if diagnostics is not None:
+                diagnostics.record_stellar_trial(
+                    candidate, f'Asinh force {strength:.4g} — {visible} pics ≥ 0,03',
+                    'admissible' if accepted else 'rejected',
+                    {name: value for name, value in (
+                        ('strength', strength), ('widening', widening),
+                        ('background_level', level)) if value is not None},
+                    transform_operations=[operation(strength)],
+                )
+            return candidate, widths, item
+
+        best: tuple[np.ndarray, JSONReport, JSONReport] | None = None
+        refused: float | None = None
+        for strength in ASINH_STRENGTHS:
+            result = attempt(strength)
+            if not result[2]['accepted']:
+                refused = strength
+                break
+            best = result
+        stop_reason = 'strongest strength admissible' if refused is None else 'guard limit'
+        if best is None:
+            strength = ASINH_STRENGTHS[0]
+            while best is None and strength > 1:
+                strength = max(1., strength/2)
+                result = attempt(strength)
+                if result[2]['accepted'] or strength == 1:
+                    best = result
+            stop_reason = 'weakest strength' if not best[2]['accepted'] else 'reduced below grid'
+        elif refused is not None:
+            low, high = best[2]['strength'], refused
+            for _ in range(ASINH_REFINEMENTS):
+                middle = float(np.sqrt(low*high))
+                result = attempt(middle)
+                if result[2]['accepted']:
+                    best, low = result, middle
+                else:
+                    high = middle
+        rendered, widths, chosen = best
+        validate_rgb(rendered)
+        visibility = peak_visibility(rendered, positions)
+        report: JSONReport = {
+            'method': 'global luminance-linked asinh + RGBBlend under ceiling (no faint boost)',
+            'curve': 'asinh', 'strength': chosen['strength'], 'color_mode': color_mode,
+            'faint_boost': 1., 'histogram_strength': 0., 'ceiling': ceiling,
+            'max_width_ratio': max_widening,
+            'noise_suppression': dict(method='disabled: histogram transformation only',
+                                      floor=floor, sigma=sigma, threshold=0.),
+            'asinh_search': dict(
+                trials=trials, selected_strength=chosen['strength'],
+                max_widening=max_widening, limit_met=chosen['accepted'],
+                background_quantile=ASINH_BACKGROUND_QUANTILE,
+                background_level_limit=ASINH_BACKGROUND_LEVEL,
+                background_threshold=threshold,
+                background_pixel_count=int(np.count_nonzero(background)),
+                stop_reason=stop_reason,
+            ),
+            'histogram_balance': dict(
+                requested_strength=0., accepted_strength=0., iterations=[],
+                stop_reason='disabled', before=before, fixed_gain=visibility,
+                calibration_peak_threshold=threshold,
+            ),
+            'boost_selection': dict(mode='all', curve_family='asinh',
+                                    strength=chosen['strength']),
+            'fwhm': widths,
+            'wings': profile_widths(data, rendered, relative_height=.1),
+            'skirt': profile_widths(data, rendered, relative_height=.05),
+            'before': clipping_metrics(data), 'after': clipping_metrics(rendered),
+            'color': color_drift(data, rendered), 'visibility': visibility,
+            'contrast_mode': 'pointwise', 'spatially_varying': False, 'histogram_only': True,
+        }
+        LOGGER.info('Étoiles : asinh force %.4g ; élargissement %s ; fond P99 %.4f ; %d pics ≥ 0,03',
+                    chosen['strength'],
+                    'non mesurable' if chosen['widening'] is None else f"{chosen['widening']:.3f}",
+                    chosen['background_level'], visibility['above_threshold'])
+        if diagnostics is not None:
+            diagnostics.record_stellar_trial(
+                rendered, 'Étirement global retenu', 'selected',
+                transform_operations=[operation(chosen['strength'])],
+            )
+        return rendered, report
 
     @staticmethod
     def _render_global(

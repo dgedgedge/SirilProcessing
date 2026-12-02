@@ -178,10 +178,11 @@ def test_main_star_branch_is_always_global(
         source, tmp_path/'stars'/'report.json',
         argparse.Namespace(compute_backend='cpu', star_contrast_mode=mode, star_noise_sigma=8),
     )
-    assert report['boost_selection']['mode'] == 'histogram_quantile'
+    assert report['boost_selection']['curve_family'] == ConservativeStarRenderer.default_curve
     assert report['histogram_only'] and not report['spatially_varying']
     assert report['noise_suppression']['threshold'] == 0
-    expected, _ = ConservativeStarRenderer.render(contrast_field, contrast_mode='pointwise')
+    expected, _ = ConservativeStarRenderer.render(
+        contrast_field, contrast_mode='pointwise', curve=ConservativeStarRenderer.default_curve)
     np.testing.assert_array_equal(fits.getdata(report['output_image']), expected)
 
 

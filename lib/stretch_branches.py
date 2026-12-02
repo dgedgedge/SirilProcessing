@@ -172,6 +172,9 @@ class StarStretchProcessor(LayerStretchProcessor):
             visible_fraction=getattr(
                 args, 'star_visible_fraction', ConservativeStarRenderer.default_visible_fraction,
             ),
+            curve=getattr(args, 'star_curve', ConservativeStarRenderer.default_curve),
+            asinh_max_widening=getattr(args, 'star_asinh_max_widening',
+                                       ConservativeStarRenderer.default_asinh_max_widening),
         )
         image, jpeg = self.write_layer(source, report_path, output, 'stars_render', 'STARS')
         diagnostic = report_path.parent / f'{source.stem}_stars_diagnostic.png'
