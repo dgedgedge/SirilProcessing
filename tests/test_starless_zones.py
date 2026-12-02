@@ -27,7 +27,8 @@ def test_custom_weak_threshold_is_shared_by_map_and_quality() -> None:
     light = luminance(source, 'human')
     audit, masks = WeakStructureQuality.classify_grid(light, weak_sigma=1.8)
     np.testing.assert_array_equal(spatial == 5, masks['faint'])
-    unclassified = ~masks['sky'] & ~masks['objects']
+    linked = masks['extended_faint'] | masks['extended_faint_unbounded']
+    unclassified = ~masks['sky'] & ~masks['objects'] & ~masks['extended'] & ~linked
     np.testing.assert_array_equal(spatial == 7, unclassified & masks['subthreshold'])
     np.testing.assert_array_equal(spatial == 8, unclassified & masks['above_threshold'])
     assert report['weak_structure']['sigma_thresholds']['weak'] == 1.8
@@ -56,10 +57,15 @@ def test_map_uses_the_actual_quality_masks_and_thresholds() -> None:
     assert report['thresholds'] == ProtectedGHSFinalizer.thresholds(source, 'human')
     assert report['weak_structure']['reference_sha256'] == measured['reference_sha256']
     np.testing.assert_array_equal(spatial == 1, masks['sky'])
-    unclassified = ~masks['sky'] & ~masks['objects']
+    linked = masks['extended_faint'] | masks['extended_faint_unbounded']
+    unclassified = ~masks['sky'] & ~masks['objects'] & ~masks['extended'] & ~linked
     np.testing.assert_array_equal(spatial == 7, unclassified & masks['subthreshold'])
     np.testing.assert_array_equal(spatial == 8, unclassified & masks['above_threshold'])
     np.testing.assert_array_equal(spatial == 2, unclassified & masks['below_one'])
+    np.testing.assert_array_equal(spatial == 11, masks['extended_faint'] & ~masks['objects']
+                                  & ~masks['extended'])
+    np.testing.assert_array_equal(spatial == 12, masks['extended_faint_unbounded']
+                                  & ~masks['objects'] & ~masks['extended'])
     np.testing.assert_array_equal(spatial == 5, masks['faint'])
     np.testing.assert_array_equal(np.isin(spatial, [3, 4, 5]), masks['objects'])
     np.testing.assert_array_equal(spatial == 4, masks['seeds'])

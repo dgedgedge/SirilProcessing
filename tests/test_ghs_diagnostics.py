@@ -299,3 +299,38 @@ def test_old_histogram_report_cannot_reconstruct_a_trial_image(tmp_path: Path) -
     with pytest.raises(ValueError, match='capturés pendant AutoGHS'):
         HistogramDiagnostics().post_process(tmp_path/'report.json', tmp_path/'out',
                                             argparse.Namespace(ghs_save_trial_jpegs=True))
+
+
+def test_trial_figure_shows_separate_color_panels_and_the_real_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chaque canal a son graphe, et la référence des pentes est tracée."""
+    from lib.ghs_diagnostics import histogram_figure
+
+    counts = np.maximum(1, 1000*np.exp(-np.arange(512)/60)).astype(int).tolist()
+    state = dict(counts=counts, rgb_counts=[counts]*3, max_counts=counts)
+    floor = dict(channel='max_rgb', minimum_count=10., reference_bins=4096,
+                 predicted_log10_count=.5, saturated_fraction=.001)
+    peak = dict(start=.05, fall_width=.04, secondary_rise_fraction=0.)
+    shape = dict(x=[.1, .5], log_density=[.5, -1.], drop_dex=1.5, slope_sequence=[])
+    profile = dict(regression_floor=floor, tail=dict(channel='red', target=.25), shape=shape,
+                   support=10000, pieces=[], initial_peak=peak)
+    trial = dict(stage='essai', status='accepted', series_label='forme', series_index=1,
+                 series_count=1, profile=profile,
+                 shape_reference=dict(shape=shape, support=10000, initial_peak=peak))
+    titles, labels = [], []
+    real_save = Figure.savefig
+
+    def inspect(figure: Figure, *args: object, **kwargs: object) -> None:
+        """Relève les titres et légendes réellement construits."""
+        titles.extend(axis.get_title() for axis in figure.axes if axis.axison)
+        labels.extend(text.get_text() for legend in figure.legends for text in legend.get_texts())
+        real_save(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, 'savefig', inspect)
+    histogram_figure(dict(histograms=[state, state], diagnostic_trial=trial), tmp_path/'essai.png')
+    assert [title.split(' :')[0] for title in titles] == [
+        'Luminance Y', 'Rouge', 'Vert', 'Bleu', 'Canal le plus lumineux par pixel']
+    assert sum('décision' in title for title in titles) == 3
+    assert 'Référence des pentes et du pic (avant égalisation)' in labels
+    assert (tmp_path/'essai.png').stat().st_size > 0

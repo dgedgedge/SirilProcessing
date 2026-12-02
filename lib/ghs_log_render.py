@@ -31,11 +31,13 @@ from lib.ghs_log_histogram import HISTOGRAM_BINS
 from lib.ghs_quartiles import QuartileGHSProcessor
 from lib.ghs_histogram_shape import (
     piecewise_histogram_profile, protect_histogram_shape, histogram_selection_key,
-    PIECEWISE_SELECTION_POLICY,
+    PIECEWISE_SELECTION_POLICY, with_brightest_channel_level,
 )
 from lib.processor import processor
 from lib.ghs_diagnostics import HistogramDiagnostics
-from lib.ghs_render_quality import DEFAULT_OBJECT_TARGET, HistogramRenderQuality
+from lib.ghs_render_quality import (
+    DEFAULT_OBJECT_TARGET, HistogramRenderQuality, SATURATION_LEVEL,
+)
 from lib.star_separation import validate_rgb
 from lib.type_defs import JSONReport
 
@@ -250,11 +252,22 @@ class LogHistogramRenderer(processor):
         profile = add_regression_floor_objective(
             profile, args.ghs_bins, minimum_count=args.ghs_regression_min_count,
         )
+        if piecewise:
+            brightest = image.max(axis=0)
+            brightest = brightest[brightest > 1e-6]
+            profile = with_brightest_channel_level(
+                profile, np.histogram(brightest, bins=HISTOGRAM_BINS, range=(0, 1))[0],
+                float(np.mean(brightest >= SATURATION_LEVEL)) if brightest.size else 0.,
+                reference_bins=args.ghs_bins, minimum_count=args.ghs_regression_min_count,
+                smoothing=args.ghs_shape_smoothing,
+            )
+            del brightest
         global_floor = add_regression_floor_objective(
             longest, args.ghs_bins, minimum_count=args.ghs_regression_min_count,
         )['regression_floor']
         global_prediction = global_floor['predicted_log10_count']
-        global_met = (args.ghs_regression_min_count == 0 or (
+        # En piecewise, le niveau visé est celui du canal le plus lumineux, pas de Y.
+        global_met = (piecewise or args.ghs_regression_min_count == 0 or (
             global_prediction is not None
             and global_prediction >= np.log10(args.ghs_regression_min_count) - REGRESSION_THRESHOLD_EPSILON
         ))

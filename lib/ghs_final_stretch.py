@@ -433,6 +433,9 @@ class ProtectedGHSFinalizer(processor):
                 candidate['weak_structure_comparison'] = weak
                 last['histogram_shape'] = candidate
                 last['shape_preservation'] = audit
+                if not composite:
+                    reasons.extend(HistogramRenderQuality.presentation_peak_rejections(
+                        reference, shape_cache[id(first)], candidate))
                 slopes = audit.get('candidate_geometry', {}).get('slopes', [])
                 soft_curvature = (weak.get('available') and weak.get('sufficient')
                                   and slopes and all(slope < 0 for slope in slopes))
