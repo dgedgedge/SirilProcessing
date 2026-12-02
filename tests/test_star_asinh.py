@@ -11,10 +11,10 @@ from lib.stretch_transfer import CumulativeStretchTransform, asinh_rgb
 def star_field(noise: float = 0.) -> np.ndarray:
     """Construit des étoiles gaussiennes d'amplitudes étalées sur un fond nul ou bruité."""
     rng = np.random.default_rng(7)
-    y, x = np.indices((160, 160))
+    y, x = np.indices((288, 288))
     light = np.zeros(y.shape)
-    for index, amplitude in enumerate(np.geomspace(.6, 2e-4, 36)):
-        cy, cx = 12+24*(index // 6)+rng.uniform(-.4, .4), 12+24*(index % 6)+rng.uniform(-.4, .4)
+    for index, amplitude in enumerate(np.geomspace(.6, 2e-4, 144)):
+        cy, cx = 12+24*(index // 12)+rng.uniform(-.4, .4), 12+24*(index % 12)+rng.uniform(-.4, .4)
         light += amplitude*np.exp(-((x-cx)**2+(y-cy)**2)/(2*1.3**2))
     if noise:
         light += np.abs(rng.normal(0, noise, light.shape))
@@ -32,6 +32,7 @@ def test_asinh_choice_is_the_strongest_curve_under_the_widening_guard() -> None:
     refused = [item['strength'] for item in search['trials'] if not item['accepted']]
     assert chosen == max(accepted) and refused and min(refused) > chosen
     assert all(item['widening'] <= 1.3 for item in search['trials'] if item['accepted'])
+    assert report['visible_widening']['maximum_group_median_ratio'] is not None
     np.testing.assert_allclose(rendered, asinh_rgb(data, chosen, .85, 1., 'human'), atol=1e-6)
     replay = CumulativeStretchTransform((0., 1.), [{
         'kind': 'stars', 'strength': chosen, 'ceiling': .85, 'faint_boost': 1.,
@@ -67,3 +68,17 @@ def test_asinh_rejects_invalid_settings() -> None:
         ConservativeStarRenderer.render(data, curve='spline')
     with pytest.raises(ValueError, match='Élargissement'):
         ConservativeStarRenderer.render(data, curve='asinh', asinh_max_widening=.9)
+
+
+def test_widening_guard_ignores_the_brightest_and_invisible_stars() -> None:
+    """Les pics les plus brillants et les étoiles sous le seuil visible ne pilotent pas la garde."""
+    data = star_field()
+    positions = star_rendering.stellar_peak_positions(data)
+    guard = star_rendering.VisibleStarWidening(data, positions)
+    assert guard.rows.size == positions[0].size - star_rendering.WIDENING_EXCLUDED_BRIGHTEST
+    assert data.max(axis=0)[guard.rows, guard.columns].max() < np.sort(
+        data.max(axis=0)[positions])[-star_rendering.WIDENING_EXCLUDED_BRIGHTEST]
+    unchanged = guard.measure(data*1.)
+    assert all(item['median_ratio'] in (None, 1.) for item in unchanged['groups'])
+    dim = guard.measure(data*1e-3)
+    assert dim['maximum_group_median_ratio'] is None

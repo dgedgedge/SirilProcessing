@@ -53,6 +53,12 @@ ASINH_REFINEMENTS = 2
 # niveau rendu au-delà desquels le résidu StarNet devient un voile visible.
 ASINH_BACKGROUND_QUANTILE = .99
 ASINH_BACKGROUND_LEVEL = .003
+# Garde d'élargissement : groupes par quantiles du pic linéaire, mesure sur
+# les seules étoiles visibles, sans les pics les plus brillants (cœurs
+# aplatis sous le plafond), avec un effectif minimal par groupe.
+WIDENING_GROUP_QUANTILES = (.5, .9)
+WIDENING_EXCLUDED_BRIGHTEST = 16
+WIDENING_MIN_GROUP_COUNT = 5
 
 
 def stellar_noise_estimate(light: np.ndarray) -> tuple[float, float]:
@@ -152,6 +158,83 @@ def color_drift(
             np.mean(np.ptp(last, axis=0) - np.ptp(first, axis=0))
         ),
     }
+
+
+def radial_half_widths(
+    light: np.ndarray, rows: np.ndarray, columns: np.ndarray, radius: int = PROFILE_RADIUS,
+) -> np.ndarray:
+    """Rayon de mi-hauteur des profils radiaux moyens, en pixels, aux positions données.
+
+    Les anneaux sont les rayons arrondis à l'entier jusqu'à radius ; le fond
+    est l'anneau extérieur. Le rayon où le profil passe sous la moitié du
+    pic est interpolé linéairement. Un profil qui ne descend pas sous la
+    moitié vaut NaN. Les positions doivent laisser radius pixels de marge.
+    """
+    offset_y, offset_x = np.mgrid[-radius:radius+1, -radius:radius+1]
+    rings = np.rint(np.hypot(offset_y, offset_x)).astype(int)
+    patches = light[rows[:, None, None]+offset_y, columns[:, None, None]+offset_x]
+    profiles = np.stack([patches[:, rings == ring].mean(axis=1) for ring in range(radius+1)],
+                        axis=1).astype(np.float64)
+    profiles -= profiles[:, -1:]
+    half = profiles[:, :1]/2
+    below = profiles < half
+    first = np.argmax(below, axis=1)
+    previous = np.maximum(first-1, 0)
+    index = np.arange(len(profiles))
+    upper, lower = profiles[index, previous], profiles[index, first]
+    fraction = np.where(upper != lower, (upper-half[:, 0])/(upper-lower+1e-30), 0.)
+    widths = previous+fraction
+    widths[~below.any(axis=1)] = np.nan
+    return widths
+
+
+class VisibleStarWidening:
+    """Élargissement des étoiles visibles par groupe de luminosité linéaire.
+
+    Les groupes sont définis une fois sur l'entrée par les quantiles
+    WIDENING_GROUP_QUANTILES des pics, après exclusion des
+    WIDENING_EXCLUDED_BRIGHTEST plus brillants. Pour un rendu, chaque groupe
+    publie la médiane du rapport des rayons de mi-hauteur sur ses étoiles
+    visibles (pic rendu au-dessus de VISIBILITY_LEVEL), s'il en compte au
+    moins WIDENING_MIN_GROUP_COUNT. La valeur de garde est le maximum de ces
+    médianes, ou None si aucun groupe n'est mesurable.
+    """
+
+    def __init__(self, data: np.ndarray, positions: tuple[np.ndarray, np.ndarray]) -> None:
+        light = data.max(axis=0)
+        rows, columns = (np.asarray(item, dtype=int) for item in positions)
+        radius = PROFILE_RADIUS
+        inside = ((rows >= radius) & (columns >= radius)
+                  & (rows < light.shape[0]-radius) & (columns < light.shape[1]-radius))
+        rows, columns = rows[inside], columns[inside]
+        order = np.argsort(light[rows, columns], kind='stable')
+        kept = order[:max(0, len(order)-WIDENING_EXCLUDED_BRIGHTEST)]
+        self.rows, self.columns = rows[kept], columns[kept]
+        peaks = light[self.rows, self.columns]
+        self.reference = radial_half_widths(light, self.rows, self.columns)
+        self.limits = (np.quantile(peaks, WIDENING_GROUP_QUANTILES).tolist()
+                       if peaks.size else [])
+        self.groups = (np.digitize(peaks, self.limits) if peaks.size
+                       else np.array([], dtype=int))
+
+    def measure(self, rendered: np.ndarray) -> JSONReport:
+        """Mesure un rendu aux mêmes positions, sans modifier les pixels."""
+        light = rendered.max(axis=0)
+        widths = radial_half_widths(light, self.rows, self.columns)
+        visible = light[self.rows, self.columns] >= VISIBILITY_LEVEL
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ratios = widths/self.reference
+        groups = []
+        for group in range(len(WIDENING_GROUP_QUANTILES)+1):
+            member = (self.groups == group) & visible & np.isfinite(ratios)
+            count = int(np.count_nonzero(member))
+            groups.append(dict(count=count, median_ratio=(
+                float(np.median(ratios[member])) if count >= WIDENING_MIN_GROUP_COUNT else None)))
+        measured = [item['median_ratio'] for item in groups if item['median_ratio'] is not None]
+        return dict(maximum_group_median_ratio=max(measured) if measured else None,
+                    groups=groups, candidate_count=int(self.rows.size),
+                    excluded_brightest=WIDENING_EXCLUDED_BRIGHTEST,
+                    group_limits=self.limits, minimum_group_count=WIDENING_MIN_GROUP_COUNT)
 
 
 def profile_widths(
@@ -678,8 +761,8 @@ class ConservativeStarRenderer(processor):
         transformation RGB pour tous les pixels. Les forces ASINH_STRENGTHS
         sont essayées dans l'ordre jusqu'au premier refus, puis
         ASINH_REFINEMENTS moyennes géométriques affinent la limite. Un essai est
-        admis si le maximum des médianes FWHM par groupe de luminosité
-        (profile_widths) reste sous max_widening, et si le quantile
+        admis si l'élargissement des étoiles visibles (VisibleStarWidening)
+        reste sous max_widening, et si le quantile
         ASINH_BACKGROUND_QUANTILE du maximum RGB rendu, sur les pixels dont
         l'entrée est sous le seuil de bruit des pics, reste sous
         ASINH_BACKGROUND_LEVEL. Une largeur non mesurable n'est pas refusée
@@ -701,6 +784,7 @@ class ConservativeStarRenderer(processor):
         threshold = max(1e-5, floor + 12*sigma)
         background = light <= threshold
         before = peak_visibility(data, positions)
+        widening_guard = VisibleStarWidening(data, positions)
         if diagnostics is not None:
             diagnostics.record_stellar_trial(data, 'Entrée linéaire — étoiles', 'input',
                                              transform_operations=[])
@@ -714,8 +798,8 @@ class ConservativeStarRenderer(processor):
         def attempt(strength: float) -> tuple[np.ndarray, JSONReport, JSONReport]:
             """Rend et contrôle une force, sans conserver l'image si elle est refusée."""
             candidate = asinh_rgb(data, strength, ceiling, 1., color_mode).astype(np.float32)
-            widths = profile_widths(data, candidate)
-            widening = widths.get('maximum_group_median_ratio', widths['median_ratio'])
+            groups = widening_guard.measure(candidate)
+            widening = groups['maximum_group_median_ratio']
             level = (float(np.quantile(candidate.max(axis=0)[background],
                                        ASINH_BACKGROUND_QUANTILE))
                      if background.any() else 0.)
@@ -723,7 +807,8 @@ class ConservativeStarRenderer(processor):
             accepted = (widening is None or widening <= max_widening) and level <= ASINH_BACKGROUND_LEVEL
             item = dict(strength=float(strength), widening=widening, background_level=level,
                         visible_count=visible, accepted=bool(accepted),
-                        width_measurable=widening is not None)
+                        width_measurable=widening is not None,
+                        widening_groups=[group['median_ratio'] for group in groups['groups']])
             trials.append(item)
             if diagnostics is not None:
                 diagnostics.record_stellar_trial(
@@ -734,7 +819,7 @@ class ConservativeStarRenderer(processor):
                         ('background_level', level)) if value is not None},
                     transform_operations=[operation(strength)],
                 )
-            return candidate, widths, item
+            return candidate, groups, item
 
         best: tuple[np.ndarray, JSONReport, JSONReport] | None = None
         refused: float | None = None
@@ -762,7 +847,7 @@ class ConservativeStarRenderer(processor):
                     best, low = result, middle
                 else:
                     high = middle
-        rendered, widths, chosen = best
+        rendered, guard_widths, chosen = best
         validate_rgb(rendered)
         visibility = peak_visibility(rendered, positions)
         report: JSONReport = {
@@ -788,7 +873,8 @@ class ConservativeStarRenderer(processor):
             ),
             'boost_selection': dict(mode='all', curve_family='asinh',
                                     strength=chosen['strength']),
-            'fwhm': widths,
+            'visible_widening': guard_widths,
+            'fwhm': profile_widths(data, rendered),
             'wings': profile_widths(data, rendered, relative_height=.1),
             'skirt': profile_widths(data, rendered, relative_height=.05),
             'before': clipping_metrics(data), 'after': clipping_metrics(rendered),

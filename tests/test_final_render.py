@@ -948,7 +948,8 @@ def test_independent_branch_products_and_diagnostics(
     results = []
     for name, changes in (
         ('reference', {}),
-        ('stars_changed', dict(star_asinh_max_widening=1.01)),
+        ('stars_changed', dict(star_curve='quantile', star_faint_boost=1,
+                                star_histogram_strength=.8)),
         ('background_changed', dict(ghs_final_mode='fixed', ghs_final_strength=.5, ghs_bins=512)),
     ):
         root = tmp_path / name
