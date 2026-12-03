@@ -1134,11 +1134,11 @@ class PhotometricColorCalibrator(processor):
             fits_filter = hdul[0].header.get("FILTER")
             celestial = WCS(hdul[0].header, naxis=2)
             input_has_wcs = celestial.has_celestial
-            field = self._field_cone(celestial, shape[1:]) if input_has_wcs else None
             if len(shape) != 3 or shape[0] != 3:
                 raise ValueError(
                     "SPCC/PCC nécessite une image FITS RGB linéaire à trois canaux, déjà dématricée"
                 )
+            field = self._field_cone(celestial, shape[1:]) if input_has_wcs else None
 
         filter_source = None
         if method == "spcc" and not any(

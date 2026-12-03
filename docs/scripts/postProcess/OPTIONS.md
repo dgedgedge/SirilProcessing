@@ -200,9 +200,17 @@ l'histogramme (`--star-contrast-mode pointwise`). L'ancienne valeur `profiles`
 est un alias sans effet local. Aucun débruitage n'est appliqué dans cette
 branche ; `--star-noise-sigma` vaut zéro et ses anciennes valeurs restent sans
 effet. `--star-curve asinh` (défaut) retient la force asinh la plus haute qui
-garde l'élargissement des étoiles visibles sous `--star-asinh-max-widening`
-(1,3) et le fond de la couche sous 0,003 ; voir [la courbe asinh
-simple](star-rendering.md#courbe-asinh-simple). `--star-curve quantile`
+garde l'élargissement des étoiles visibles faibles et moyennes sous
+`--star-asinh-max-widening` (1,3), celui du groupe le plus brillant sous
+`--star-asinh-bright-max-widening` (2) et le fond de la couche sous 0,003 ; voir
+[la courbe asinh simple](star-rendering.md#courbe-asinh-simple). Cette courbe
+garde la luminosité sous `--star-ceiling` (0,85) ; RGBBlend ne ramène un canal
+qu'à `--star-channel-ceiling` (1 par défaut, entre `--star-ceiling` et 1), ce
+qui préserve la saturation des étoiles colorées ; voir [le seuil par
+canal](star-rendering.md#seuil-par-canal). `--star-asinh-max-widening`,
+`--star-asinh-bright-max-widening` et `--star-channel-ceiling` ne s'appliquent
+qu'à cette courbe et sont ignorés avec `--star-curve quantile`.
+`--star-curve quantile`
 conserve la courbe précédente, où `--star-boost-fraction 0.25` calibre une
 courbe d'intensité commune à tous les pixels. Voir [la contrainte du
 rendu](star-rendering.md#étirement-propre-aux-étoiles) et [la courbe

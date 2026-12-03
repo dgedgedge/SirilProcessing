@@ -231,7 +231,12 @@ uniquement ces spectres :
 ```
 
 Les fichiers valides et les téléchargements partiels Siril sont réutilisés.
-Après installation complète, SPCC sélectionne automatiquement le catalogue local.
+Après installation complète, SPCC sélectionne automatiquement le catalogue local
+si la sélection installée contient toutes les régions du champ ; sinon il
+emploie Gaia en ligne. Avec la sélection `north` par défaut, une cible du sud
+céleste passe donc par le réseau, sauf après extension avec
+`--gaia-spcc-coverage remaining`, `south` ou `all`
+([détail](resources.md#31-catalogue-spectral-spcc-complet)).
 Les recherches de noms et l'acquisition des profils Siril peuvent encore nécessiter Internet.
 Voir [le préchargement et ses contrôles](resources.md),
 [la source officielle Gaia](https://zenodo.org/records/14692304) et

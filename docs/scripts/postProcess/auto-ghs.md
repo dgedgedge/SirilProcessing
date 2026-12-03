@@ -284,14 +284,16 @@ astronomique.
 | `--starnet-target-background` | `auto` | Cible médiane MTF imposée dans ]0 ; 0,5[, prioritaire sur l’adaptation ; `auto` rétablit le choix par image |
 | `--star-render` | `conservative` | Rendu asinh commun des étoiles |
 | `--star-curve` | `asinh` | `asinh` : asinh simple à la force la plus haute sous les gardes ; `quantile` : courbe précédente ; [méthode](star-rendering.md#courbe-asinh-simple) |
-| `--star-asinh-max-widening` | `1.3` | Élargissement maximal, au moins 1, de la médiane des rayons de mi-hauteur par groupe de luminosité (courbe `asinh`) |
+| `--star-asinh-max-widening` | `1.3` | Élargissement maximal, au moins 1, de la médiane des rayons de mi-hauteur des groupes de luminosité faible et moyen (courbe `asinh`) |
+| `--star-asinh-bright-max-widening` | `2.0` | Élargissement maximal, au moins 1, du groupe des étoiles visibles les plus brillantes (10 % supérieurs des pics, courbe `asinh`) |
+| `--star-channel-ceiling` | `1.0` | Courbe `asinh` : seuil par canal de RGBBlend, entre `--star-ceiling` et 1 ; la luminosité reste sous `--star-ceiling` ; [seuil par canal](star-rendering.md#seuil-par-canal) |
 | `--star-contrast-mode` | `pointwise` | Courbe globale uniquement ; `profiles` est un alias de compatibilité sans effet local |
 | `--star-strength` | `2.0` | Force asinh de la courbe `quantile`, dans `]0,20]` |
 | `--star-faint-boost` | `5.0` | Courbe `quantile` : renforcement demandé des étoiles faibles, de 1 à 10 ; réduit par pas de 1 jusqu'au premier rendu respectant la garde de largeur |
 | `--star-boost-fraction` | `0.25` | Courbe `quantile` : quantile de calibration de la courbe globale, `[0,1]` ; 0 : base seule, 1 : adaptation globale historique ; [méthode](stellar-selection.md) |
 | `--star-histogram-strength` | `1` | Courbe `quantile` : force de la calibration globale, de 0 (base seule) à 1 ; réduite sous garde de profils |
 | `--star-noise-sigma` | `0` | Ancien paramètre accepté dans `[0,20]`, sans effet : aucun débruitage dans cette branche |
-| `--star-ceiling` | `0.85` | Plafond du maximum RGB des étoiles seules |
+| `--star-ceiling` | `0.85` | Plafond des étoiles seules : maximum RGB avec la courbe `quantile`, luminosité avec `asinh` (canaux bornés par `--star-channel-ceiling`) |
 | `--star-stretch-max-width-ratio` | `None` | Courbe `quantile` : hérite de `--star-max-width-ratio` ; une valeur explicite ≥ 1 limite les étoiles seules |
 | `--star-max-width-ratio` | `2.0` | Rapport FWHM médian maximal après recomposition, si mesurable |
 | `--star-max-color-drift` | `0.08` | Dérive moyenne maximale de chromaticité RGB après fusion |
@@ -427,7 +429,9 @@ Les valeurs 0 et 1, respectivement, désactivent ces deux ajouts. L'adaptation
 stellaire de cette courbe est pilotée séparément par `--star-histogram-strength`
 (défaut 1 : active). La courbe par défaut `--star-curve asinh` n'a pas de
 renforcement des faibles : elle cherche la force asinh la plus haute sous
-`--star-asinh-max-widening` (1,3) et la garde du fond.
+`--star-asinh-max-widening` (1,3) pour les étoiles faibles et moyennes,
+`--star-asinh-bright-max-widening` (2) pour les plus brillantes, et la garde
+du fond.
 Les réglages stellaires n’interviennent pas dans le choix de l’étirement du
 fond sans étoiles ; la fusion est effectuée après ce choix.
 Le diagnostic dédié et les exports des étoiles se trouvent dans `03_ghs_stars/`.

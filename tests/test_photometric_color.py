@@ -157,6 +157,20 @@ def test_monochrome_rejected(tmp_path, fake_siril):
     fake_siril[0].assert_not_called()
 
 
+def test_monochrome_with_wcs_rejected_explicitly(tmp_path, fake_siril):
+    """Une image mono résolue reçoit le message RGB, pas une erreur de géométrie."""
+    wcs = WCS(naxis=2)
+    wcs.wcs.crpix = [10, 10]
+    wcs.wcs.crval = [325.08, -23.2]
+    wcs.wcs.cdelt = [-0.001, 0.001]
+    wcs.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+    image = tmp_path / 'mono_wcs.fit'
+    fits.writeto(image, np.zeros((20, 20)), wcs.to_header())
+    with pytest.raises(ValueError, match='RGB'):
+        PhotometricColorCalibrator().post_process(image, tmp_path / 'report.json')
+    fake_siril[0].assert_not_called()
+
+
 def test_name_resolution_failure(rgb, tmp_path, fake_siril, monkeypatch):
     monkeypatch.setattr('lib.postprocess.SkyCoord.from_name', Mock(side_effect=OSError('offline')))
     with pytest.raises(RuntimeError, match='Recherche CDS impossible'):

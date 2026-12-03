@@ -153,9 +153,11 @@ class ResourceManager:
         la publication atomique. Sans acquire, aucune requête ou écriture n'est
         permise et une sélection incomplète n'est pas proposée au traitement.
         regions (lecture du cache enregistré seulement) : régions HEALpix que le
-        champ interrogera ; le cache n'est retourné que si sa sélection vérifiée
-        les contient toutes, sinon None (catalogue Gaia en ligne).
+        champ interrogera ; le cache n'est retourné que si chacune appartient à
+        sa sélection vérifiée ou y est présente et vérifiée (taille, SHA-256),
+        par exemple north puis remaining ; sinon None (catalogue Gaia en ligne).
         """
+        from lib.gaia_catalogue import GaiaCatalogueInstaller
         from lib.gaia_spcc import GaiaSPCCInstaller
 
         installer = GaiaSPCCInstaller()
@@ -166,6 +168,10 @@ class ResourceManager:
             if found is None:
                 return None
             missing = sorted(regions - installer.regions(found[1]))
+            files = {int(item['name'].split('_')[-1].split('.')[0]): item for item in installer.files}
+            missing = [region for region in missing if not (
+                region in files and GaiaCatalogueInstaller.matches(
+                    found[0] / files[region]['name'], files[region]['size'], files[region]['sha256']))]
             if missing:
                 logging.info('SPCC local : sélection %s sans les régions %s du champ ; '
                              'catalogue Gaia en ligne', found[1], missing)

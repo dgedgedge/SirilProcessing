@@ -234,3 +234,22 @@ def test_rendered_channel_ceiling_is_recorded_and_replayed() -> None:
     np.testing.assert_allclose(replay, rendered, atol=1e-5)
     with pytest.raises(ValueError, match='canal'):
         ConservativeStarRenderer.render(data, curve='asinh', asinh_channel_ceiling=.5)
+
+
+def test_only_bright_group_measured_keeps_the_axial_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Faibles et moyennes non mesurables : la FWHM axiale les garde, brillantes en plus."""
+    original = star_rendering.VisibleStarWidening.measure
+
+    def bright_only(self, candidate):
+        report = original(self, candidate)
+        for group in report['groups'][:-1]:
+            group['median_ratio'] = None
+        report['groups'][-1]['median_ratio'] = 1.01
+        return report
+
+    monkeypatch.setattr(star_rendering.VisibleStarWidening, 'measure', bright_only)
+    report = ConservativeStarRenderer.render(star_field(), curve='asinh')[1]
+    trials = report['asinh_search']['trials']
+    assert all(item['widening_source'] == 'axial_fwhm' and item['bright_widening'] == 1.01
+               for item in trials)
+    assert any(not item['accepted'] and item['widening'] > 1.3 for item in trials)

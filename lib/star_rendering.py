@@ -866,8 +866,10 @@ class ConservativeStarRenderer(processor):
             ratios = [group['median_ratio'] for group in groups['groups']]
             measured = [ratio for ratio in ratios[:-1] if ratio is not None]
             widening, bright = (max(measured) if measured else None), ratios[-1]
-            source = 'visible_stars' if widening is not None or bright is not None else None
-            if source is None:
+            source = 'visible_stars' if widening is not None else None
+            if widening is None:
+                # Faibles et moyennes non mesurables : repli axial, même si
+                # le groupe brillant l'est, pour ne pas les laisser sans garde.
                 widening = profile_widths(data, candidate)['median_ratio']
                 source = 'axial_fwhm' if widening is not None else None
             level = (float(np.quantile(candidate.max(axis=0)[background],
