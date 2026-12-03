@@ -19,6 +19,8 @@ from typing import TypedDict
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+import numpy as np
+
 from lib.gaia_catalogue import GaiaCatalogueInstaller
 from lib.resource_manager import ResourceManager
 
@@ -67,20 +69,86 @@ class GaiaSPCCInstaller:
             Path(__file__).with_name('gaia_spcc_manifest.json').read_text(encoding='utf-8')
         )['files']
 
-    def selected_files(self) -> list[SpectralFile]:
-        """Sélectionne le nord/sud céleste, leur complément nord ou le ciel entier.
+    @classmethod
+    def regions(cls, coverage: str) -> frozenset[int]:
+        """Numéros HEALpix (NSIDE=2, NESTED) d'une sélection nommée.
 
         north et south incluent les huit régions qui chevauchent l'équateur.
         remaining contient uniquement les vingt régions non incluses dans north.
         Les limites sont les déclinaisons du ciel, pas l'horizon de l'observateur.
         """
-        selections = {'north': self.NORTH, 'south': self.SOUTH,
-                      'remaining': frozenset(range(48)) - self.NORTH,
+        selections = {'north': cls.NORTH, 'south': cls.SOUTH,
+                      'remaining': frozenset(range(48)) - cls.NORTH,
                       'all': frozenset(range(48))}
-        if self.coverage not in selections:
+        if coverage not in selections:
             raise ValueError('Couverture SPCC attendue : north, south, remaining ou all')
+        return selections[coverage]
+
+    @staticmethod
+    def region_of(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
+        """Région HEALpix NESTED NSIDE=2 de coordonnées équatoriales en degrés.
+
+        Transcription de loc2pix (healpix_base, schéma NESTED) pour NSIDE=2,
+        sans dépendance healpy : les 48 régions sont celles des fichiers SPCC.
+        """
+        nside = 2
+        z = np.sin(np.radians(np.asarray(dec, dtype=float)))
+        tt = np.mod(np.radians(np.asarray(ra, dtype=float)) / (np.pi / 2), 4.)
+        za = np.abs(z)
+        # Zone équatoriale : |z| <= 2/3.
+        temp1, temp2 = nside * (.5 + tt), nside * z * .75
+        jp, jm = (temp1 - temp2).astype(int), (temp1 + temp2).astype(int)
+        ifp, ifm = jp // nside, jm // nside
+        face_eq = np.where(ifp == ifm, ifp | 4, np.where(ifp < ifm, ifp, ifm + 8))
+        ix_eq, iy_eq = jm & (nside - 1), nside - (jp & (nside - 1)) - 1
+        # Calottes polaires.
+        ntt = np.minimum(3, tt.astype(int))
+        tp = tt - ntt
+        tmp = nside * np.sqrt(3 * (1 - za))
+        jp_p = np.minimum((tp * tmp).astype(int), nside - 1)
+        jm_p = np.minimum(((1 - tp) * tmp).astype(int), nside - 1)
+        north = z >= 0
+        face_p = np.where(north, ntt, ntt + 8)
+        ix_p = np.where(north, nside - jm_p - 1, jp_p)
+        iy_p = np.where(north, nside - jp_p - 1, jm_p)
+        equatorial = za <= 2 / 3
+        face = np.where(equatorial, face_eq, face_p)
+        ix, iy = np.where(equatorial, ix_eq, ix_p), np.where(equatorial, iy_eq, iy_p)
+        # NSIDE=2 : un bit par axe, x en bit 0 et y en bit 1.
+        return face * nside ** 2 + (ix & 1) + 2 * (iy & 1)
+
+    @classmethod
+    def field_regions(cls, ra: float, dec: float, radius: float) -> frozenset[int]:
+        """Régions touchées par un cône (degrés), échantillonné tous les 0,1° au plus.
+
+        Les régions mesurent environ 29° : un échantillonnage fin du disque et
+        de son bord suffit à n'en manquer aucune pour un champ d'instrument.
+        """
+        if not (np.isfinite(ra) and np.isfinite(dec) and np.isfinite(radius) and radius >= 0):
+            raise ValueError('Cône SPCC invalide')
+        # Base orthonormée autour du centre, valable aussi aux pôles.
+        dec0, ra0 = np.radians(dec), np.radians(ra)
+        center = np.array([np.cos(dec0) * np.cos(ra0), np.cos(dec0) * np.sin(ra0), np.sin(dec0)])
+        axis = np.array([0., 0., 1.]) if abs(center[2]) < .9 else np.array([1., 0., 0.])
+        east = np.cross(axis, center)
+        east /= np.linalg.norm(east)
+        north = np.cross(center, east)
+        points = [center[None, :]]
+        for ring in np.radians(np.linspace(0., radius, max(2, int(np.ceil(radius / .1)) + 1))[1:]):
+            count = max(8, int(np.ceil(2 * np.pi * np.degrees(ring) / .1)))
+            angle = np.linspace(0., 2 * np.pi, count, endpoint=False)[:, None]
+            points.append(center * np.cos(ring)
+                          + np.sin(ring) * (east * np.cos(angle) + north * np.sin(angle)))
+        vectors = np.concatenate(points)
+        lat = np.degrees(np.arcsin(np.clip(vectors[:, 2], -1, 1)))
+        lon = np.degrees(np.arctan2(vectors[:, 1], vectors[:, 0]))
+        return frozenset(int(value) for value in np.unique(cls.region_of(lon, lat)))
+
+    def selected_files(self) -> list[SpectralFile]:
+        """Fichiers de la sélection courante (voir regions)."""
+        selection = self.regions(self.coverage)
         return [item for item in self.files
-                if int(item['name'].split('_')[-1].split('.')[0]) in selections[self.coverage]]
+                if int(item['name'].split('_')[-1].split('.')[0]) in selection]
 
     def valid_directory(self, directory: Path) -> bool:
         """Vérifie toutes les régions de la sélection, sans charger les bases."""

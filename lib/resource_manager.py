@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 import hashlib
+import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -141,6 +142,7 @@ class ResourceManager:
 
     def gaia_spcc(
         self, directory: Path | None = None, *, acquire: bool = False, coverage: str | None = None,
+        regions: frozenset[int] | None = None,
     ) -> Path | None:
         """Retourne une sélection vérifiée ; son installation cible north par défaut.
 
@@ -150,12 +152,25 @@ class ResourceManager:
         L'adaptateur SPCC conserve la reprise HTTP, les contrôles d'archives et
         la publication atomique. Sans acquire, aucune requête ou écriture n'est
         permise et une sélection incomplète n'est pas proposée au traitement.
+        regions (lecture du cache enregistré seulement) : régions HEALpix que le
+        champ interrogera ; le cache n'est retourné que si sa sélection vérifiée
+        les contient toutes, sinon None (catalogue Gaia en ligne).
         """
         from lib.gaia_spcc import GaiaSPCCInstaller
 
         installer = GaiaSPCCInstaller()
         installer.coverage = 'north' if coverage is None else coverage
         installer.selected_files()  # Valider même si un cache connu est présent.
+        if regions is not None and directory is None and not acquire and coverage is None:
+            found = self.cache.find_spcc_selection()
+            if found is None:
+                return None
+            missing = sorted(regions - installer.regions(found[1]))
+            if missing:
+                logging.info('SPCC local : sélection %s sans les régions %s du champ ; '
+                             'catalogue Gaia en ligne', found[1], missing)
+                return None
+            return found[0]
         if directory is None:
             cached = self.cache.find_spcc()
             if not acquire:

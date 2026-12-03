@@ -171,3 +171,22 @@ def test_cosmic_runtime_requests_the_shared_resource_manager(tmp_path: Path, mon
         engine._load('requested.pth')
     assert raised.value is error
     acquire.assert_called_once_with('requested.pth', tmp_path)
+
+
+def test_spcc_cache_is_used_only_when_it_covers_the_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Une sélection nord vérifiée ne sert pas un champ austral : Gaia en ligne."""
+    import logging
+
+    spectral = tmp_path / 'spectra'
+    monkeypatch.setattr(ResourceCache, 'find_spcc_selection', lambda self: (spectral, 'north'))
+    manager = ResourceManager(root=tmp_path)
+    assert manager.gaia_spcc(regions=frozenset({10})) == spectral
+    with caplog.at_level(logging.INFO):
+        assert manager.gaia_spcc(regions=frozenset({10, 47})) is None
+    assert 'sans les régions [47]' in caplog.text
+    monkeypatch.setattr(ResourceCache, 'find_spcc_selection', lambda self: (spectral, 'all'))
+    assert manager.gaia_spcc(regions=frozenset(range(48))) == spectral
+    monkeypatch.setattr(ResourceCache, 'find_spcc_selection', lambda self: None)
+    assert manager.gaia_spcc(regions=frozenset({10})) is None

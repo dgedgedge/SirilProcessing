@@ -386,6 +386,8 @@ class ConservativeStarRenderer(processor):
     default_contrast_mode = 'pointwise'
     default_curve = 'asinh'
     default_asinh_max_widening = 1.3
+    default_asinh_bright_max_widening = 2.
+    default_channel_ceiling = 1.
 
     @classmethod
     def get_prefix(cls) -> str:
@@ -410,8 +412,19 @@ class ConservativeStarRenderer(processor):
         )
         parser.add_argument(
             '--star-asinh-max-widening', type=float, default=cls.default_asinh_max_widening,
-            help=('Élargissement maximal du rayon de mi-hauteur des étoiles visibles, '
-                  'médiane par groupe de luminosité (défaut 1,3)'),
+            help=('Élargissement maximal du rayon de mi-hauteur des étoiles visibles '
+                  'faibles et moyennes, médiane par groupe de luminosité (défaut 1,3)'),
+        )
+        parser.add_argument(
+            '--star-asinh-bright-max-widening', type=float,
+            default=cls.default_asinh_bright_max_widening,
+            help=('Élargissement maximal du groupe des étoiles visibles les plus '
+                  'brillantes (10 %% supérieurs des pics, défaut 2)'),
+        )
+        parser.add_argument(
+            '--star-channel-ceiling', type=float, default=cls.default_channel_ceiling,
+            help=('Courbe asinh : seuil par canal de RGBBlend, entre --star-ceiling et 1 '
+                  '(défaut 1) ; la luminance reste sous --star-ceiling'),
         )
         parser.add_argument(
             "--star-faint-boost", type=float, default=cls.default_faint_boost,
@@ -469,6 +482,8 @@ class ConservativeStarRenderer(processor):
         visible_fraction: float = default_visible_fraction,
         curve: str = 'quantile',
         asinh_max_widening: float = default_asinh_max_widening,
+        asinh_bright_max_widening: float = default_asinh_bright_max_widening,
+        asinh_channel_ceiling: float = default_channel_ceiling,
     ) -> tuple[np.ndarray, JSONReport]:
         """Étire uniquement l'histogramme des étoiles avec une courbe RGB globale.
 
@@ -502,8 +517,12 @@ class ConservativeStarRenderer(processor):
             sous les gardes de _render_asinh. Le pipeline choisit asinh par
             défaut. Avec asinh, strength, max_width_ratio, faint_boost,
             histogram_strength, boost_fraction et visible_fraction sont ignorés.
-        asinh_max_widening : float
-            Limite (au moins 1) de l'élargissement FWHM par groupe en mode asinh.
+        asinh_max_widening, asinh_bright_max_widening : float
+            Limites (au moins 1) de l'élargissement des étoiles visibles en mode
+            asinh : groupes faibles et moyens, puis groupe le plus brillant.
+        asinh_channel_ceiling : float
+            Seuil par canal de RGBBlend en mode asinh, dans [ceiling, 1] : la
+            luminance reste sous ceiling, un canal coloré peut atteindre ce seuil.
 
         Returns
         -------
@@ -529,6 +548,8 @@ class ConservativeStarRenderer(processor):
         if curve == 'asinh':
             rendered, report = ConservativeStarRenderer._render_asinh(
                 data, ceiling, asinh_max_widening, color_mode, diagnostics,
+                bright_max_widening=asinh_bright_max_widening,
+                channel_ceiling=asinh_channel_ceiling,
             )
             positions = stellar_peak_positions(data)
             report['appearance_quality'] = StellarAppearanceQuality.evaluate(
@@ -782,20 +803,26 @@ class ConservativeStarRenderer(processor):
     def _render_asinh(
         data: np.ndarray, ceiling: float, max_widening: float, color_mode: str,
         diagnostics: HistogramDiagnostics | None = None,
+        bright_max_widening: float = 2.,
+        channel_ceiling: float | None = None,
     ) -> tuple[np.ndarray, JSONReport]:
         """Retient l'asinh lié le plus fort sous les gardes d'élargissement et de fond.
 
         La courbe est asinh_rgb sans renforcement des faibles niveaux : la même
-        transformation RGB pour tous les pixels. Les forces ASINH_STRENGTHS
+        transformation RGB pour tous les pixels. La luminance rendue reste sous
+        ceiling ; RGBBlend ramène un canal qui dépasse à channel_ceiling
+        (ceiling si None), ce qui garde la saturation des étoiles colorées. Les forces ASINH_STRENGTHS
         sont essayées dans l'ordre jusqu'au premier refus, puis
         ASINH_REFINEMENTS moyennes géométriques affinent la limite. Un essai est
         admis si l'élargissement des étoiles visibles (VisibleStarWidening)
-        reste sous max_widening, et si le quantile
+        reste sous max_widening pour les groupes faibles et moyens, et sous
+        bright_max_widening pour le groupe le plus brillant, dont le cœur
+        s'aplatit le premier ; et si le quantile
         ASINH_BACKGROUND_QUANTILE du maximum RGB rendu, sur les pixels dont
         l'entrée est sous le seuil de bruit des pics, reste sous
         ASINH_BACKGROUND_LEVEL. Sans groupe mesurable parmi les étoiles
         visibles, la garde utilise la médiane des rapports FWHM axiaux de
-        profile_widths (widening_source='axial_fwhm'). Une largeur que ni l'une
+        profile_widths (widening_source='axial_fwhm'), comparée à max_widening. Une largeur que ni l'une
         ni l'autre ne mesure n'est pas refusée, mais limit_met vaut alors False.
         Si la première force est refusée, elle est divisée par deux jusqu'à 1 ;
         sans essai admis, la plus faible est retenue avec limit_met=False. Le nombre de pics au-dessus de 0,03 est
@@ -806,6 +833,11 @@ class ConservativeStarRenderer(processor):
             raise ValueError('Plafond stellaire hors de ]0,1[')
         if not np.isfinite(max_widening) or max_widening < 1:
             raise ValueError('Élargissement stellaire maximal invalide')
+        if not np.isfinite(bright_max_widening) or bright_max_widening < 1:
+            raise ValueError('Élargissement stellaire maximal des brillantes invalide')
+        channel_ceiling = ceiling if channel_ceiling is None else float(channel_ceiling)
+        if not np.isfinite(channel_ceiling) or not ceiling <= channel_ceiling <= 1:
+            raise ValueError('Plafond stellaire par canal hors de [plafond, 1]')
         if color_mode not in ('human', 'even'):
             raise ValueError('Mode couleur stellaire inconnu')
         light = data.max(axis=0)
@@ -823,25 +855,31 @@ class ConservativeStarRenderer(processor):
         def operation(strength: float) -> JSONReport:
             """Recette rejouable de l'asinh simple à cette force."""
             return stellar_operation(dict(strength=strength, ceiling=ceiling, faint_boost=1.,
-                                          histogram_strength=0., color_mode=color_mode))
+                                          histogram_strength=0., color_mode=color_mode,
+                                          channel_ceiling=channel_ceiling))
 
         def attempt(strength: float) -> tuple[np.ndarray, JSONReport, JSONReport]:
             """Rend et contrôle une force, sans conserver l'image si elle est refusée."""
-            candidate = asinh_rgb(data, strength, ceiling, 1., color_mode).astype(np.float32)
+            candidate = asinh_rgb(data, strength, ceiling, 1., color_mode,
+                                  channel_ceiling).astype(np.float32)
             groups = widening_guard.measure(candidate)
-            widening, source = groups['maximum_group_median_ratio'], 'visible_stars'
-            if widening is None:
-                widening, source = profile_widths(data, candidate)['median_ratio'], 'axial_fwhm'
-            if widening is None:
-                source = None
+            ratios = [group['median_ratio'] for group in groups['groups']]
+            measured = [ratio for ratio in ratios[:-1] if ratio is not None]
+            widening, bright = (max(measured) if measured else None), ratios[-1]
+            source = 'visible_stars' if widening is not None or bright is not None else None
+            if source is None:
+                widening = profile_widths(data, candidate)['median_ratio']
+                source = 'axial_fwhm' if widening is not None else None
             level = (float(np.quantile(candidate.max(axis=0)[background],
                                        ASINH_BACKGROUND_QUANTILE))
                      if background.any() else 0.)
             visible = peak_visibility(candidate, positions)['above_threshold']
-            accepted = (widening is None or widening <= max_widening) and level <= ASINH_BACKGROUND_LEVEL
-            item = dict(strength=float(strength), widening=widening, background_level=level,
-                        visible_count=visible, accepted=bool(accepted),
-                        width_measurable=widening is not None, widening_source=source,
+            accepted = ((widening is None or widening <= max_widening)
+                        and (bright is None or bright <= bright_max_widening)
+                        and level <= ASINH_BACKGROUND_LEVEL)
+            item = dict(strength=float(strength), widening=widening, bright_widening=bright,
+                        background_level=level, visible_count=visible, accepted=bool(accepted),
+                        width_measurable=source is not None, widening_source=source,
                         widening_groups=[group['median_ratio'] for group in groups['groups']])
             trials.append(item)
             if diagnostics is not None:
@@ -850,6 +888,7 @@ class ConservativeStarRenderer(processor):
                     'admissible' if accepted else 'rejected',
                     {name: value for name, value in (
                         ('strength', strength), ('widening', widening),
+                        ('bright_widening', bright),
                         ('background_level', level)) if value is not None},
                     transform_operations=[operation(strength)],
                 )
@@ -888,12 +927,12 @@ class ConservativeStarRenderer(processor):
             'method': 'global luminance-linked asinh + RGBBlend under ceiling (no faint boost)',
             'curve': 'asinh', 'strength': chosen['strength'], 'color_mode': color_mode,
             'faint_boost': 1., 'histogram_strength': 0., 'ceiling': ceiling,
-            'max_width_ratio': max_widening,
+            'channel_ceiling': channel_ceiling, 'max_width_ratio': max_widening,
             'noise_suppression': dict(method='disabled: histogram transformation only',
                                       floor=floor, sigma=sigma, threshold=0.),
             'asinh_search': dict(
                 trials=trials, selected_strength=chosen['strength'],
-                max_widening=max_widening,
+                max_widening=max_widening, bright_max_widening=bright_max_widening,
                 limit_met=chosen['accepted'] and chosen['width_measurable'],
                 background_quantile=ASINH_BACKGROUND_QUANTILE,
                 background_level_limit=ASINH_BACKGROUND_LEVEL,
@@ -1432,6 +1471,10 @@ class ConservativeStarRenderer(processor):
             curve=getattr(args, "star_curve", self.default_curve),
             asinh_max_widening=getattr(args, "star_asinh_max_widening",
                                        self.default_asinh_max_widening),
+            asinh_bright_max_widening=getattr(args, "star_asinh_bright_max_widening",
+                                              self.default_asinh_bright_max_widening),
+            asinh_channel_ceiling=getattr(args, "star_channel_ceiling",
+                                          self.default_channel_ceiling),
         )
         report.parent.mkdir(parents=True, exist_ok=True)
         write_rgb(source, destination, data, nonlinear=True, role="STARS")

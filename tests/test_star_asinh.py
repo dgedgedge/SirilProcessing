@@ -33,10 +33,11 @@ def test_asinh_choice_is_the_strongest_curve_under_the_widening_guard() -> None:
     assert chosen == max(accepted) and refused and min(refused) > chosen
     assert all(item['widening'] <= 1.3 for item in search['trials'] if item['accepted'])
     assert report['visible_widening']['maximum_group_median_ratio'] is not None
-    np.testing.assert_allclose(rendered, asinh_rgb(data, chosen, .85, 1., 'human'), atol=1e-6)
+    np.testing.assert_allclose(rendered, asinh_rgb(data, chosen, .85, 1., 'human', 1.),
+                               atol=1e-6)
     replay = CumulativeStretchTransform((0., 1.), [{
         'kind': 'stars', 'strength': chosen, 'ceiling': .85, 'faint_boost': 1.,
-        'histogram_strength': 0., 'color_mode': 'human'}]).apply_rgb(data)
+        'histogram_strength': 0., 'color_mode': 'human', 'channel_ceiling': 1.}]).apply_rgb(data)
     np.testing.assert_allclose(replay, rendered, atol=1e-5)
     assert report['visibility']['above_threshold'] >= report['histogram_balance']['before']['above_threshold']
 
@@ -170,3 +171,66 @@ def test_admitted_trial_without_any_width_reports_the_limit_unmet() -> None:
     search = report['asinh_search']
     assert all(item['accepted'] and item['widening_source'] is None for item in search['trials'])
     assert search['limit_met'] is False
+
+
+def test_bright_group_has_its_own_widening_limit() -> None:
+    """Les brillantes ont leur limite ; faibles et moyennes gardent la limite stricte."""
+    data = star_field()
+    tight = ConservativeStarRenderer.render(
+        data, curve='asinh', asinh_max_widening=1.3, asinh_bright_max_widening=1.05)[1]
+    loose = ConservativeStarRenderer.render(
+        data, curve='asinh', asinh_max_widening=1.3, asinh_bright_max_widening=2.)[1]
+    assert loose['strength'] > tight['strength']
+    for report, bright_limit in ((tight, 1.05), (loose, 2.)):
+        search = report['asinh_search']
+        assert search['bright_max_widening'] == bright_limit
+        chosen = next(item for item in search['trials']
+                      if item['strength'] == report['strength'] and item['accepted'])
+        assert chosen['widening'] is None or chosen['widening'] <= 1.3
+        assert chosen['bright_widening'] is None or chosen['bright_widening'] <= bright_limit
+        refused = [item for item in search['trials'] if not item['accepted']]
+        assert refused and all(
+            (item['widening'] or 0) > 1.3 or (item['bright_widening'] or 0) > bright_limit
+            or item['background_level'] > star_rendering.ASINH_BACKGROUND_LEVEL
+            for item in refused)
+    assert tight['asinh_search']['trials'][-1]['bright_widening'] is not None
+
+
+def test_invalid_bright_widening_limit_fails() -> None:
+    """Une limite des brillantes sous 1 lève une erreur explicite."""
+    with pytest.raises(ValueError, match='brillantes'):
+        ConservativeStarRenderer.render(star_field(), curve='asinh', asinh_bright_max_widening=.9)
+
+
+def test_channel_ceiling_keeps_white_cores_under_the_luminance_ceiling() -> None:
+    """Le blanc reste sous 0,85 ; un canal coloré peut monter jusqu'au seuil par canal."""
+    data = np.zeros((3, 1, 4), dtype=np.float32)
+    data[:, 0, 0] = [.96, .96, .96]
+    data[:, 0, 1] = [.05, .06, .40]
+    data[:, 0, 2] = [.30, .20, .10]
+    data[:, 0, 3] = [.002, .002, .004]
+    single = asinh_rgb(data, 600., .85, 1., 'human')
+    double = asinh_rgb(data, 600., .85, 1., 'human', 1.)
+    assert single.max() <= .85 and double.max() == pytest.approx(1.)
+    np.testing.assert_allclose(double[:, 0, 0], single[:, 0, 0])
+    assert double[:, 0, 0].max() <= .85
+    assert double[2, 0, 1] == pytest.approx(1.) and double[2, 0, 1] > single[2, 0, 1]
+    blue = double[:, 0, 1] / double[:, 0, 1].sum()
+    assert blue[2] > (single[:, 0, 1] / single[:, 0, 1].sum())[2]
+    np.testing.assert_allclose(double[:, 0, 3], single[:, 0, 3])
+    np.testing.assert_array_equal(asinh_rgb(data, 600., .85, 1., 'human', .85), single)
+    with pytest.raises(ValueError, match='canal'):
+        asinh_rgb(data, 600., .85, 1., 'human', .8)
+
+
+def test_rendered_channel_ceiling_is_recorded_and_replayed() -> None:
+    """La recette du rapport transporte le seuil par canal et rejoue le rendu."""
+    data = star_field()
+    rendered, report = ConservativeStarRenderer.render(data, curve='asinh')
+    assert report['channel_ceiling'] == 1. and rendered.max() <= 1.
+    operation = stellar_operation(report, report['histogram_balance'])
+    assert operation['channel_ceiling'] == 1.
+    replay = CumulativeStretchTransform((0., 1.), [operation]).apply_rgb(data)
+    np.testing.assert_allclose(replay, rendered, atol=1e-5)
+    with pytest.raises(ValueError, match='canal'):
+        ConservativeStarRenderer.render(data, curve='asinh', asinh_channel_ceiling=.5)

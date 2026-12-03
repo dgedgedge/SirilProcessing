@@ -320,3 +320,22 @@ def test_northern_cache_is_discovered_without_southern_files(tmp_path: Path, mon
         (directory / item['name']).write_bytes(payload)
     (directory / files[0]['name']).write_bytes(b'corrupt')
     assert cache.find_spcc() is None
+
+
+def test_region_numbering_matches_siril_spcc_files() -> None:
+    """NESTED NSIDE=2 : 48 régions d'aire égale, M30 en région 47 comme dans Siril."""
+    import numpy as np
+
+    rng = np.random.default_rng(0)
+    ra = rng.uniform(0, 360, 400_000)
+    dec = np.degrees(np.arcsin(rng.uniform(-1, 1, ra.size)))
+    counts = np.bincount(GaiaSPCCInstaller.region_of(ra, dec), minlength=48)
+    assert counts.size == 48 and counts.min() > .95 * counts.mean() and counts.max() < 1.05 * counts.mean()
+    assert set(GaiaSPCCInstaller.region_of(ra[dec > 5], dec[dec > 5]).tolist()) <= GaiaSPCCInstaller.NORTH
+    assert set(GaiaSPCCInstaller.region_of(ra[dec < -5], dec[dec < -5]).tolist()) <= GaiaSPCCInstaller.SOUTH
+    # Siril a réclamé siril_cat1_healpix8_xpsamp_47.dat pour ce champ de M30.
+    assert GaiaSPCCInstaller.field_regions(325.081, -23.186, 1.85) == frozenset({47})
+    # Pôle nord : les quatre faces polaires se rejoignent.
+    assert GaiaSPCCInstaller.field_regions(0., 90., 1.) == frozenset({3, 7, 11, 15})
+    with pytest.raises(ValueError, match='Cône'):
+        GaiaSPCCInstaller.field_regions(0., 0., -1.)

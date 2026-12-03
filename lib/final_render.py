@@ -457,6 +457,14 @@ class AutoGHSFinalRenderer(processor):
                         args, "star_asinh_max_widening",
                         ConservativeStarRenderer.default_asinh_max_widening,
                     ),
+                    "star_asinh_bright_max_widening": getattr(
+                        args, "star_asinh_bright_max_widening",
+                        ConservativeStarRenderer.default_asinh_bright_max_widening,
+                    ),
+                    "star_channel_ceiling": getattr(
+                        args, "star_channel_ceiling",
+                        ConservativeStarRenderer.default_channel_ceiling,
+                    ),
                     "star_faint_boost": getattr(
                         args, "star_faint_boost",
                         ConservativeStarRenderer.default_faint_boost,
