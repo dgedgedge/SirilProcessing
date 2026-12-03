@@ -86,6 +86,12 @@ une sélection de graines lumineuses et une croissance par hystérésis :
    luminosités actives de la grille et atteindre au moins **6 sigma**.
    Une graine doit contenir au moins **quatre cellules connexes**. P95 porte
    ici sur la grille, pas sur les percentiles du champ complet de l'autre mesure.
+   Une graine est écartée si son pic de significativité est à **2 cellules ou
+   moins** du bord actif (distance euclidienne à la plus proche cellule
+   inactive ou hors cadre ; une cellule du bord est à 1). Un signal qui monte
+   vers le bord vient le plus souvent d'un artefact d'empilement ou d'un
+   gradient ; un objet coupé par le cadre garde son pic à l'intérieur et reste
+   détecté.
 4. Les graines s'étendent d'abord dans le support **≥3 sigma**, puis dans le
    support **≥1,1 sigma**, en connexité à huit voisins. Aucun trou sous le seuil
    faible n'est franchi et aucune dilatation artificielle ne relie les objets.
@@ -154,22 +160,75 @@ l'ordre spatial stable, pour ne pas sélectionner tout un plateau. Le minimum
 reste donc moins représentative. Les conditions existantes sur les effectifs
 objets/ciel et sur la mesurabilité du bruit restent applicables.
 
+Trié sur des luminosités bruitées, ce centile inférieur peut ne contenir que
+des minima de bruit, plus sombres que le ciel. Le repli n'est donc accepté que
+si sa médiane dépasse celle du ciel d'au moins **une fois le bruit** par
+cellule (strictement, si le bruit n'est pas mesurable). Sinon, la fraction est
+élargie à 5 %, 10 %, 25 %, 50 % puis 100 % du signal retenu, et la première
+qui satisfait cette condition est retenue. Si aucune ne convient, le centile
+de 1 % est gardé avec `usable: false`, sans rendre la mesure indisponible.
+
 Le masque de repli est calculé une seule fois avec la référence et reste fixe
 pour tous les candidats. Les objets et le ciel ne changent pas. Le vert de la
 carte représente le masque réellement mesuré, avec une légende spécifique
 « centile inférieur du signal retenu », prioritaire sur la couleur des graines
-si nécessaire. Il ne prétend pas que ces cellules satisfont la bande sigma
+si nécessaire ; cette légende reste la même lorsque la fraction a été élargie.
+Il ne prétend pas que ces cellules satisfont la bande sigma
 faible. Le rapport `faint_selection` précise `mode: lowest_percentile`, la
-fraction, l'effectif sélectionné et l'effectif faible détecté d'origine.
+fraction retenue, `usable`, l'effectif sélectionné et l'effectif faible
+détecté d'origine.
 Sans signal retenu, ou sans ciel suffisamment mesurable, le score reste
 indisponible ; aucun gain n'est inventé.
 Les filtres ne servent qu'à cette détection ; ils ne remplacent aucun pixel.
+
+<a id="parties-etendues"></a>
+
+### 1.2.1. Parties étendues et faible émission reliée
+
+Un objet plus large que la tendance de 12 cellules s'absorbe en partie dans
+celle-ci : un disque ou des bras étendus échappent alors à la détection locale.
+Une seconde significativité les compare donc à un **plan de ciel robuste**
+(constante et gradient linéaire), sans tendance locale :
+
+1. la grille lissée à 2 cellules est ajustée par moindres carrés écrêtés,
+   amorcés sur sa moitié sombre ; les résidus au-delà de +2 σ ou en deçà de
+   −4 σ (MAD) sont rejetés, en 12 itérations au plus ;
+2. si le plan garde moins de 25 % des cellules actives, ou si une dispersion
+   est nulle, rien n'est détecté par cette voie ;
+3. la significativité est le maximum, aux échelles 2 et 4 cellules, de
+   l'excès sur le plan divisé par la dispersion du ciel à la même échelle,
+   marbrures comprises.
+
+La même hystérésis (graines > P95 et ≥ 6 σ, croissance ≥ 3 σ puis ≥ seuil
+faible) s'applique à cette significativité. La **partie étendue** est le
+support ≥ 3 σ relié à une graine, hors corps déjà détecté localement. Le ciel
+perd ces objets dilatés de deux cellules, sauf s'il restait alors moins de
+64 cellules. Les masques du corps, des graines et du faible ne changent pas.
+
+La **faible émission reliée** croît à huit voisins depuis le corps (support
+≥ 3 σ local) et la partie étendue, dans les cellules actives où la
+significativité du plan de ciel atteint le seuil faible (1,1 par défaut). Les
+cellules atteintes en **12 pas** au plus (portée égale à l'échelle de la
+tendance) forment la zone mesurée ; celles atteintes au-delà sont seulement
+cartographiées. Ces deux zones excluent le corps et les objets de la détection
+locale. Elles ne modifient ni le ciel ni les autres masques de mesure, et
+peuvent donc recouvrir des cellules du ciel retenu (`sky_overlap`). Le rapport
+`extended_regions` donne la disponibilité, l'effectif de la partie étendue,
+la réduction du ciel et, sous `faint`, les effectifs, fractions et portée de
+la faible émission reliée.
+
+Le plan suppose un gradient de ciel linéaire : un objet couvrant presque tout
+le champ reste mal séparé du ciel. Une émission de 1,1 à 3 σ reste au niveau
+du ciel pour une courbe globale ; son bonus ne peut donc l'ouvrir que si le
+bruit du ciel n'augmente pas davantage.
 
 Cette segmentation est une heuristique, pas une preuve de ciel vide ni une
 identification astrophysique. De grandes structures lisses, des gradients ou
 un champ très rempli peuvent biaiser les masques. Les régions insuffisantes,
 une référence constante ou un bruit non mesurable ne donnent aucun bonus :
 le classement antérieur est conservé dans ces cas.
+
+<a id="mesures"></a>
 
 ## 1.3. Mesures
 
@@ -181,7 +240,16 @@ Sur les mêmes masques, avant et après, on mesure :
 - `cnr = (faint_median - sky_median) / noise`, avec le bruit MAD des différences
   de voisins dont les deux cellules sont classées ciel ;
 - `sky_upper_median` : percentile 90 des médianes de ciel sur une grille de
-  4 × 4 régions, avec au moins quatre régions mesurables.
+  4 × 4 régions, avec au moins quatre régions mesurables ;
+- `object_median` : luminosité médiane du corps (support ≥ 3 σ relié aux
+  graines), hors extensions faibles ;
+- `extended_median` : luminosité médiane de la partie étendue ;
+- `linked_faint_median` et `linked_faint_count` : médiane et effectif de la
+  faible émission reliée à 12 cellules au plus.
+
+Ces trois médianes exigent au moins 32 cellules, sinon elles valent `null`.
+Elles alimentent les bonus de visibilité de l'objet, de la partie étendue et
+de la faible émission reliée du [score de rendu](ghs-histogram-shape.md#score-de-rendu).
 
 La dernière mesure limite le masquage d'un ciel régional trop clair par une
 seule médiane globale. Elle n'assimile pas les bordures à du ciel.
@@ -189,6 +257,8 @@ Les luminosités sont normalisées ; contraste et CNR sont sans unité. Les
 mesures sont des estimations sur grille, même lors de la validation complète
 du candidat : `estimated: true` et le pas sont enregistrés explicitement.
 Les contrôles historiques de validation restent effectués par leurs moteurs.
+
+<a id="preference-visibilite"></a>
 
 ## 1.4. Préférence et limites de visibilité
 
@@ -209,7 +279,9 @@ Le score ajoute une contribution de poids 0,5 :
 1. La progression de visibilité combine le contraste relatif, saturé à 0,1,
    et le niveau faible, saturé à 0,08.
 2. Un ciel plus sombre peut recevoir jusqu'à 0,5 point si les trois conditions
-   de préservation sont réunies.
+   de préservation sont réunies. Dans le score de rendu, ce bonus est réduit
+   proportionnellement lorsque le bruit du ciel tombe sous 70 % de sa valeur
+   d'entrée : un fond assombri par écrasement du ciel n'est pas récompensé.
 3. L'éclaircissement du ciel est pénalisé lorsqu'il dépasse le budget
    `max(1, 0,08 / niveau_faible_initial) × min(2, max(1, conservation_CNR))`.
    Ainsi, un objet linéaire très sombre peut d'abord être révélé sans être
@@ -253,7 +325,13 @@ pente et leur diagnostic restent affichés séparément.
 Les tests vérifient les masques fixes, la conservation des sources, la
 préférence d'un ciel moins lumineux, les contre-exemples de perte de signal
 et de noir artificiel, les références incompatibles, les champs uniformes,
-le repli historique et la protection contre les nouvelles bosses. Les essais
+le repli historique et la protection contre les nouvelles bosses. Ils
+vérifient aussi qu'un grand disque absorbé par la tendance locale est détecté
+comme partie étendue, que le plan de ciel est indisponible sans ciel suffisant,
+que la faible émission reliée est bornée à sa portée et exclut les parties
+détectées, le rejet d'une graine dont le pic touche le bord actif, et
+l'élargissement du repli, ou son absence de certification, lorsque le centile
+inférieur est plus sombre que le ciel. Les essais
 sur recettes réelles sont des relectures sur grille ; une validation sur
 images complètes reste distincte d'une comparaison de recettes archivées.
 
@@ -281,7 +359,13 @@ Les trois panneaux montrent :
 3. La détection spatiale : rose pour les graines >P95 et ≥6 sigma, orange
    pour le signal retenu ≥3 sigma hors graines, vert pour les extensions
    retenues entre 1,1 et 3 sigma, bleu pour le ciel admissible, gris pour les
-   cellules non classées et noir pour les inactives.
+   cellules non classées et noir pour les inactives. Les [parties étendues et
+   la faible émission reliée](#parties-etendues) ajoutent trois classes : vert
+   foncé pour la partie étendue ≥ 3 σ du plan de ciel (classe 10), bleu pâle
+   pour la faible émission reliée à 12 cellules au plus (classe 11) et brun
+   au-delà de cette portée (classe 12). Elles sont peintes sous les objets
+   locaux, mais au-dessus du ciel, qu'elles peuvent recouvrir. Les légendes
+   rappellent le seuil faible utilisé et la portée.
 
 Les deux cartes sont séparées parce que leurs populations peuvent se
 recouvrir. Les percentiles globaux sont calculés sur le champ complet ; les
@@ -301,7 +385,7 @@ statut reste indisponible si les autres régions requises ne sont pas mesurables
 avec les masques du score, les quantiles confondus, la grille, le PNG et la
 conservation des sources (`tests/test_starless_zones.py`).
 
-Le rapport enregistre `segmentation_version: connected_hysteresis_v5`, les seuils
+Le rapport enregistre `segmentation_version: connected_hysteresis_v8`, les seuils
 sigma et P95, les effectifs de graines et de support intermédiaire, ainsi que
 les cellules faibles. `faint_reference_range` décrit désormais l'étendue des
 luminosités lissées de ces extensions, pas des quantiles. Les comparaisons

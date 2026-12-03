@@ -232,7 +232,8 @@ class HistogramRenderQuality(ParameterizedComponent):
         LEVEL_REACH_SHARE ; aucun niveau n'est extrapolé. Ensuite, la moitié du
         reste suit le logarithme de l'effectif depuis LEVEL_FLOOR_LOG10, pour
         guider un rendu encore lointain, et l'autre log10(1+N), qui prime près
-        de la cible. Un seuil nul ou une mesure absente donne 0.
+        de la cible. Un seuil nul ou une mesure absente donne 0. Une cible sous
+        10**LEVEL_FLOOR_LOG10 n'a pas de part lointaine.
         """
         target = floor.get('minimum_count', 0.)
         if not target > 0:
@@ -247,7 +248,8 @@ class HistogramRenderQuality(ParameterizedComponent):
             return LEVEL_REACH_SHARE*min(1., max(0., end)/.8)
         if prediction >= goal:
             return 1.
-        far = min(1., max(0., (prediction-LEVEL_FLOOR_LOG10)/(goal-LEVEL_FLOOR_LOG10)))
+        far = (min(1., max(0., (prediction-LEVEL_FLOOR_LOG10)/(goal-LEVEL_FLOOR_LOG10)))
+               if goal > LEVEL_FLOOR_LOG10 else 0.)
         near = math.log10(1+10**prediction)/math.log10(1+target)
         return LEVEL_REACH_SHARE+(1-LEVEL_REACH_SHARE)*(far+near)/2
 

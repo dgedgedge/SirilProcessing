@@ -164,6 +164,8 @@ préservée. Cette étape peut aussi amplifier le bruit ; le rapport
 `histogram_balance` conserve les métriques avant/après, le plafond, la force et
 la fraction de pixels dont le gain a été limité par le gamut. L’histogramme
 intermédiaire est enregistré et les encarts rappellent les deux réglages.
+En mode `piecewise`, un essai qui élargit le pic initial de plus de 1,5 fois
+est rejeté ; voir [la conservation de la forme](ghs-histogram-shape.md#13-conservation-de-la-forme).
 La boucle de dynamique, la chroma optionnelle et le GHS final de présentation
 interviennent ensuite, avant la recomposition stellaire.
 
@@ -308,9 +310,12 @@ Après la présentation protégée, `LogHistogramRenderer` utilise par défaut
 `ShapeGHSProcessor` pour explorer plusieurs chemins GHS avec une référence de
 forme fixe. La spline mesure l'enveloppe dès la sortie du pic, et les morceaux
 la couvrent sans sauter de bosse. Le score plafonne la récompense de
-contraste/bruit à 100 % et pénalise progressivement les déformations, les bosses
-intermédiaires et la compression brillante. Les objectifs à 0,8 et 0,875 sont
-des bonus bornés ; le déplacement du pic départage les qualités égales.
+contraste/bruit à 100 %, récompense l'ouverture de l'objet détecté, de ses
+parties étendues et de sa faible émission reliée, et pénalise progressivement
+les déformations, les bosses, l'élargissement du pic initial, la compression
+du ciel, les pixels devenus quasi noirs, la saturation et la compression
+brillante. Les objectifs à 0,8 (mesuré sur max(R,V,B)) et 0,875 sont des
+bonus bornés ; le déplacement du pic départage les qualités égales.
 Les [mesures, formules et options](ghs-histogram-shape.md) sont décrites séparément.
 
 Le mode explicite `--ghs-histogram-model line` compare les recherches de

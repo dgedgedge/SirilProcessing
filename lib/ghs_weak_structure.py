@@ -58,8 +58,9 @@ class WeakStructureQuality:
     EXTENDED_LOWER_SIGMA = 4.
     # Part minimale des cellules actives restant au ciel pour certifier ce plan.
     EXTENDED_MIN_SKY_FRACTION = .25
-    # Diagnostic seulement : portée géodésique, en cellules, de la faible
-    # émission reliée au corps ou à la partie étendue ; égale à BACKGROUND_SCALE.
+    # Portée géodésique, en cellules, de la faible émission reliée au corps ou
+    # à la partie étendue ; égale à BACKGROUND_SCALE. Sa médiane alimente le
+    # bonus LINKED_FAINT_* du score ; les autres masques de mesure n'en dépendent pas.
     EXTENDED_FAINT_REACH = 12
     SKY_EXCLUSION_ITERATIONS = 2
     SKY_SIGMA = 2.
@@ -307,7 +308,7 @@ class WeakStructureQuality:
         cls, significance: np.ndarray, active: np.ndarray, core: np.ndarray,
         objects: np.ndarray, sky: np.ndarray, *, weak_sigma: float = WEAK_SIGMA,
     ) -> tuple[np.ndarray, np.ndarray, JSONReport]:
-        """Délimite la faible émission reliée au corps, pour diagnostic seulement.
+        """Délimite la faible émission reliée au corps (carte et bonus de score).
 
         La croissance part de core (corps ≥3 sigma local et partie étendue),
         à huit voisins, dans les cellules actives où la significativité du

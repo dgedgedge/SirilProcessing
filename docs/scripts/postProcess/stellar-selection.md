@@ -22,6 +22,9 @@
 
 [Manuel](README.md) · [Rendu stellaire](star-rendering.md)
 
+Cette page décrit la courbe `--star-curve quantile`. La courbe par défaut,
+`asinh`, est décrite dans [Courbe asinh simple](star-rendering.md#courbe-asinh-simple).
+
 ## 1.1. Contrat global
 
 À la demande explicite de l'utilisateur, l'étirement de la couche étoiles

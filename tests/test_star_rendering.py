@@ -76,7 +76,14 @@ def test_star_processor_fits_contract(tmp_path: Path) -> None:
     header = fits.getheader(result["output_image"])
     assert header["OBJECT"] == "Test" and header["SPNLIN"]
     assert header["SPROLE"] == "STARS"
-    assert fits.getdata(result["output_image"]).mean() > data.mean()
+    assert result["curve"] == ConservativeStarRenderer.default_curve
+    np.testing.assert_array_equal(fits.getdata(result["output_image"]),
+                                  ConservativeStarRenderer.render(data, curve="asinh")[0])
+    quantile = ConservativeStarRenderer().post_process(
+        source, tmp_path / "quantile.json", argparse.Namespace(star_curve="quantile")
+    )
+    assert "asinh_search" not in quantile
+    assert fits.getdata(quantile["output_image"]).mean() > data.mean()
     assert Path(result["output_jpeg"]).is_file()
     assert Path(result["diagnostic_path"]).is_file()
 

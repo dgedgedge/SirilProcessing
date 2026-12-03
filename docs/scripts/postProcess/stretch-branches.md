@@ -11,7 +11,7 @@ un traitement distinct pour chaque couche :
 
 | Classe | Moteur propre | Produits dans le pipeline |
 | --- | --- | --- |
-| `StarStretchProcessor` | `ConservativeStarRenderer` : une courbe globale : asinh, renforcement des faibles intensités et calibration sur la répartition des pics, sans débruitage ni traitement local | `03_ghs_stars/` : FITS/JPEG, diagnostic stellaire, histogrammes, `stars.json`, `histogram_trials/` |
+| `StarStretchProcessor` | `ConservativeStarRenderer` : une courbe globale, par défaut asinh simple à la force la plus haute sous gardes d'élargissement et de fond (`--star-curve asinh`), ou courbe `quantile` avec renforcement des faibles et calibration sur les pics ; sans débruitage ni traitement local | `03_ghs_stars/` : FITS/JPEG, diagnostic stellaire, histogrammes, `stars.json`, `histogram_trials/` |
 | `StarlessStretchProcessor` | `GHSOptimizer` : optimisation RANGE, présentation protégée et recherche d’histogramme | `03_ghs_starless/` : FITS/JPEG, histogrammes, `starless.json`, `histogram_trials/` |
 
 Les deux classes héritent de `LayerStretchProcessor`, lui-même un `processor`.

@@ -107,8 +107,11 @@ progressivement les déformations, les bosses intermédiaires et la compression
 brillante, puis départage par le déplacement du pic. `--ghs-quality-cnr-floor`
 (0,9 ; ]0,1]) règle le début de pénalité de perte contraste/bruit ;
 `--ghs-quality-tail-bonus` (0,1 ; [0,1]) borne le bonus de la queue à 0,875. Le niveau à 0,8 dispose d’un poids dédié `--ghs-quality-reference-weight`
-(défaut 1, de 0 à 10) ; sa progression est mesurée sur la hauteur log10.
-Il guide fortement le classement sans contourner les gardes. Les seuils de forme
+(défaut 1, de 0 à 10) ; sa progression est mesurée sur la hauteur log10 du
+canal le plus lumineux, max(R,V,B). Il guide fortement le classement sans
+contourner les gardes. `--ghs-quality-object-target` (0,1 ; [0,1]) fixe la
+séparation visée entre le corps de l'objet détecté et le ciel ; 0 revient à la
+visibilité diffuse P75–P95. Voir [le score de rendu](ghs-histogram-shape.md#score-de-rendu). Les seuils de forme
 et de contraste brillant sont mesurés séparément. Épaulement, signe des
 pentes, écrêtage, cœur, couleurs et bruit restent des gardes obligatoires.
 Les inversions d’ordre et déséquilibres excessifs des ratios coûtent fortement
@@ -196,9 +199,14 @@ Le rendu des étoiles applique uniquement une transformation globale de
 l'histogramme (`--star-contrast-mode pointwise`). L'ancienne valeur `profiles`
 est un alias sans effet local. Aucun débruitage n'est appliqué dans cette
 branche ; `--star-noise-sigma` vaut zéro et ses anciennes valeurs restent sans
-effet. `--star-boost-fraction 0.25` calibre une courbe d'intensité commune à tous
-les pixels. Voir [la contrainte du rendu](star-rendering.md#étirement-propre-aux-étoiles)
-et [la courbe globale](stellar-selection.md).
+effet. `--star-curve asinh` (défaut) retient la force asinh la plus haute qui
+garde l'élargissement des étoiles visibles sous `--star-asinh-max-widening`
+(1,3) et le fond de la couche sous 0,003 ; voir [la courbe asinh
+simple](star-rendering.md#courbe-asinh-simple). `--star-curve quantile`
+conserve la courbe précédente, où `--star-boost-fraction 0.25` calibre une
+courbe d'intensité commune à tous les pixels. Voir [la contrainte du
+rendu](star-rendering.md#étirement-propre-aux-étoiles) et [la courbe
+globale](stellar-selection.md).
 
 StarNet adapte par défaut sa MTF à l'étendue des sources brillantes :
 `--starnet-max-star-diameter 96` règle la limite en pixels de l'entrée du
@@ -209,8 +217,9 @@ Voir la [méthode et ses limites](star-rendering.md#pre-etirement-adapte-a-limag
 
 ## Objectif de visibilité des étoiles
 
-`--star-visible-fraction 0.30` guide la recherche d'une courbe globale révélant
-au moins 30 % des candidats de l'entrée. Les gardes de finesse et d'ailes,
+Avec `--star-curve quantile`, `--star-visible-fraction 0.30` guide la
+recherche d'une courbe globale révélant au moins 30 % des candidats de
+l'entrée ; avec la courbe `asinh` par défaut, il ne sert qu'aux indicateurs. Les gardes de finesse et d'ailes,
 y compris sur les étoiles brillantes, priment sur cet objectif. Une cible
 inaccessible n'arrête pas le rendu. `--star-visible-fraction 0` désactive la
 recherche supplémentaire, comme une intensité ou fraction de calage nulle.

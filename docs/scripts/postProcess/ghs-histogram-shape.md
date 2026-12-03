@@ -66,7 +66,11 @@ La remontée maximale depuis un minimum courant est divisée par la hauteur
 du sommet. Elle mesure notamment un second mode près du pic, même si la
 spline du corps le gomme. `initial_peak` expose la méthode, la fenêtre et
 `secondary_rise_fraction`. Les bosses déjà présentes dans la référence
-restent admises ; le contrôle porte sur leur aggravation.
+restent admises ; le contrôle porte sur leur aggravation. Son champ
+`fall_width` est la **largeur du pic initial** : distance en intensité du
+sommet au passage sous 10 % de sa hauteur, interpolée en logarithme entre les
+deux classes qui encadrent ce seuil. Elle vaut `null` si les effectifs ne
+passent jamais sous ce seuil.
 
 ### 1.2.1. Garde obligatoire des modes sombres
 
@@ -89,10 +93,10 @@ sans creux donne zéro. La normalisation ne dépend pas du nombre de pixels,
 et le changement de pic dominant ne neutralise pas le contrôle. Un mode
 partiellement visible à la limite droite peut contribuer au diagnostic.
 
-Le candidat est **rejeté si `max(0, P_candidat − P_référence) > 0,10`**.
-Cette tolérance additive de 10 points de pourcentage ignore les faibles
-fluctuations et admet les bosses natives sans permettre leur aggravation
-excessive. La référence reste celle fixée avant égalisation, pas le parent
+Le candidat est **rejeté si `max(0, P_candidat − P_référence) > 0,02`**.
+Cette tolérance additive de 2 points de pourcentage ignore les faibles
+fluctuations et admet les bosses natives ; au-delà, une seconde bosse sombre
+devient visible sur l'histogramme. La référence reste celle fixée avant égalisation, pas le parent
 immédiat : de petites dégradations successives ne réinitialisent pas la garde.
 Le seuil est commun à toutes les images et n’impose aucune position de pic.
 
@@ -117,6 +121,22 @@ puis transmise à la présentation et à la recherche par morceaux. Chaque
 passage est comparé à cette même référence, sans autoriser une succession
 de petites dégradations cumulatives entre les phases. Un appel indépendant
 sans référence fournie utilise sa propre entrée.
+
+<a id="repli-de-reference"></a>
+
+Si la forme avant égalisation n'est **pas mesurable** alors que l'entrée de
+la recherche finale l'est, la recherche finale prend cette entrée comme
+référence de forme (rôle `search_entry_fallback`, avec un avertissement dans
+le journal). Les mesures sombres de la référence avant égalisation (modes
+sombres, pic initial, creux avant le pic) sont conservées lorsqu'elles
+existent : le contrôle des bosses nouvelles reste cumulé depuis cette étape.
+La forme, elle, ne contrôle alors que les déformations de la recherche finale.
+Comme rien ne borne plus l'ouverture depuis l'égalisation, le bonus du niveau
+à 0,8 est modéré selon la séparation objet-ciel obtenue (voir
+`reference_damping` ci-dessous). Le rapport expose `shape_reference_role`
+(`pre_equalization`, `search_entry` ou `search_entry_fallback`) et
+`effective_reference_weight`, poids du niveau à 0,8 effectivement appliqué au
+rendu retenu.
 
 La comparaison conserve **l’épaulement et les rapports entre pentes**, sans
 imposer une conservation de la chute logarithmique globale ni une distance
@@ -217,21 +237,71 @@ de rendu sur masques fixes**, pas un gain de rapport signal/bruit physique.
 Une mesure absente ou non exploitable ne certifie pas la qualité : le score
 reste `null`, sans remplacer une mesure par zéro.
 
-Le score sans unité est la somme de trois bonus bornés, diminuée des pénalités :
+<a id="score-de-rendu"></a>
+
+Le score sans unité est la somme des bonus bornés suivants, diminuée des
+pénalités. Les constantes sont des heuristiques de rendu, sans valeur
+photométrique ; `render_quality` consigne chaque contribution.
+
+**Bonus**
 
 - contraste/bruit : `min(1, max(0, R))`, plafonné dès 100 % ;
-- visibilité : `0,2 × min(1, log2(max(1, G)))`, plafonné dès un doublement de C ;
-- niveau à 0,8 : poids `--ghs-quality-reference-weight`, **1** par défaut,
-  multiplié par `clip(hauteur_log10 / cible_log10, 0, 1)`. À cible 2,
-  une hauteur de 1 rapporte donc 0,5 point, et 1,5 rapporte 0,75 point.
-  Le profil doit réellement couvrir 0,8 ; une extrapolation ne rapporte rien.
-  Pour la cible 0, la contribution est entière dès que le niveau atteint 0.
-  Dépasser la cible n’apporte pas de bonus supplémentaire ;
+- visibilité de l'objet : `0,5 × progression`, mesurée sur les
+  [masques fixes des structures faibles](ghs-weak-structures.md#mesures).
+  La séparation est `objet − ciel`, médianes du corps de l'objet détecté
+  (support ≥ 3 σ relié aux graines) et du ciel sur la grille. Avec la cible
+  `c = --ghs-quality-object-target` (**0,1** par défaut) et le contraste
+  relatif `(objet − ciel)/(objet + ciel)`, la progression vaut
+  `min(1, séparation/c) × min(1, contraste_relatif/plancher)`, avec
+  `plancher = min(contraste relatif de l'entrée, 0,4)`. Le second facteur
+  empêche de gagner en relevant ensemble ciel et objet. Sans objet mesurable, ou avec `c = 0`, la visibilité diffuse historique
+  s'applique : `0,2 × min(1, log2(max(1, G)))`, plafonnée dès un doublement
+  de C ;
+- niveau à 0,8 : poids `--ghs-quality-reference-weight` (**1** par défaut)
+  × `reference_damping` × progression. Le niveau est mesuré sur le **canal le
+  plus lumineux de chaque pixel**, max(R,V,B) (voir [§ 1.4](#niveau-a-08)).
+  Avec `N` l'effectif prédit à 0,8 et `N*` l'effectif visé : si le profil ne
+  couvre pas 0,8, seule la portée du support compte,
+  `0,15 × min(1, fin_du_support/0,8)`, sans niveau extrapolé ; si `N ≥ N*`, la
+  progression vaut 1 et dépasser la cible n'ajoute rien ; sinon elle vaut
+  `0,15 + 0,85 × (loin + près)/2`, avec
+  `loin = clip((log10 N + 3)/(log10 N* + 3), 0, 1)`, qui guide un rendu encore
+  lointain, et `près = log10(1+N)/log10(1+N*)`, qui prime près de la cible.
+  Une cible désactivée donne 0. `reference_damping` vaut 1, sauf en [repli de référence](#repli-de-reference) :
+  il vaut alors `1 − dépassement` (défini avec la pénalité de bruit
+  ci-dessous), soit `max(c, séparation de l'entrée)/séparation` au-delà de la
+  séparation visée, et 0 si l'objet n'est pas mesurable. Avec
+  `--ghs-quality-object-target 0`, l'objet n'est jamais mesuré : en repli, le
+  bonus du niveau 0,8 disparaît donc entièrement ;
 - queue à 0,875 : au plus `--ghs-quality-tail-bonus`, **0,1** par défaut,
-  selon la progression relative vers sa hauteur cible. Les deux bonus sont
-  séparés : le niveau à 0,8 conserve un poids fort, indépendant de la queue ;
+  selon la progression relative vers sa hauteur cible. Les deux bonus de
+  niveau sont séparés : le niveau à 0,8 conserve un poids fort, indépendant
+  de la queue ;
+- partie étendue (disque ou bras hors corps lumineux) : `0,3 × fiabilité ×
+  progression`, avec la formule de progression de l'objet, une cible de
+  séparation de **0,05** et `fiabilité = min(1, CNR/2)`, où CNR est la
+  séparation de la partie étendue dans l'entrée divisée par le bruit par
+  cellule. Un disque noyé dans le bruit n'impose pas d'ouverture ;
+- faible émission reliée au corps : `0,2 × fiabilité × progression`, cible
+  **0,025**. La progression reprend la formule de l'objet, multipliée par la
+  conservation contraste/bruit de la zone, plafonnée à 1 :
+  `(séparation/séparation_entrée) × (bruit_entrée/bruit)`. Ouvrir la zone en
+  amplifiant davantage le bruit du ciel ne rapporte donc rien. La fiabilité
+  vaut `min(1, S/3)`, où `S` est la séparation de l'entrée divisée par
+  l'erreur de sa médiane : bruit par cellule divisé par la racine du nombre de
+  cellules indépendantes, une par aire `4π × 2²` cellules ;
+- structures faibles : ajustement décrit dans
+  [Préférence et limites de visibilité](ghs-weak-structures.md#preference-visibilite),
+  dont le bonus d'un ciel plus sombre.
+
+**Pénalités**
+
 - perte de contraste/bruit : `2 × max(0, (r − R)/r)²`, où
   `r = --ghs-quality-cnr-floor` (**0,9** par défaut) ;
+- bruit au-delà de la cible : `0,02 × dépassement × log2(max(1, gain_bruit))`,
+  avec `dépassement = max(0, 1 − max(c, séparation de l'entrée)/séparation)`.
+  Nul à la cible, ce coût faible départage des candidats de qualité voisine ;
+  une entrée déjà plus ouverte que la cible n'est pas un dépassement ;
 - forme : `0,5 × P`, selon les ratios et l’épaulement décrits ci-dessus ;
 - bosse nouvelle : `0,5 × (excès / 0,1 dex)²`. On mesure la remontée maximale
   de l'enveloppe **déjà lissée**, depuis la sortie du pic à 80 % du support relatif, après
@@ -243,16 +313,32 @@ Le score sans unité est la somme de trois bonus bornés, diminuée des pénalit
   sommet coûte ainsi environ 1,28 point si la référence est unimodale, même
   lorsque la spline du corps reste descendante. Une référence ancienne sans
   cette mesure reste `null`, sans être déclarée unimodale ;
+- élargissement du pic initial : `0,1 × log2(max(1, fall_width / fall_width_référence))`,
+  soit 0,1 point par doublement de la largeur. Un pic étalé traduit un ciel
+  plus bruité et une première pente affaiblie. Une largeur absente reste
+  `null` et ne coûte rien ;
 - creux avant le pic : même pénalité quadratique de 0,5 par 0,1 dex d'excès
   par rapport à la référence. La baisse maximale avant le pic dominant est
   mesurée sur les effectifs positifs lissés `[1,2,1]/4`. Un nouveau pic dominant
   ne peut ainsi masquer un creux créé à sa gauche. Une référence absente garde
   une mesure `null`, sans être remplacée par un creux nul ;
-- compression du ciel : `0,5 × max(0, 1 − gain_bruit/0,25)²`. Un GHS qui
-  écrase les variations du ciel de plus d'un facteur quatre peut effacer du
-  signal faible avec elles. Ce gain artificiel de R ne suffit donc pas à
-  favoriser le rendu. Le seuil est relatif à l'entrée de phase et ne prescrit
-  aucune position du pic ;
+- compression du ciel : `2 × max(0, 1 − gain_bruit/0,5)²`. Un GHS qui écrase
+  les variations du ciel de plus d'un facteur deux efface aussi le signal
+  faible et découpe les nébuleuses sur un fond moucheté. Ce gain artificiel
+  de R ne suffit donc pas à favoriser le rendu. Le seuil est relatif à
+  l'entrée de phase et ne prescrit aucune position du pic ;
+- fond sombre par compression du ciel : le bonus d'un ciel plus sombre des
+  structures faibles est retiré proportionnellement,
+  `bonus_fond × (1 − min(1, gain_bruit/0,7))` : il reste entier tant que le
+  bruit du ciel garde au moins 70 % de sa valeur d'entrée ;
+- pixels quasi noirs : `1 × min(1, excès/0,1)`, avec
+  `excès = max(0, part − part_entrée − 0,02)`. La part est celle des pixels
+  actifs de luminosité Y < 0,01 (`dark_fraction`), comparée à celle de
+  l'entrée de la recherche (`reference_dark_fraction`). Deux points d'excès
+  sont libres ; dix de plus donnent toute la pénalité ;
+- saturation du canal le plus lumineux : `0,5 × min(1, max(0, f/0,0005 − 1)/4)`,
+  où `f` est la part des pixels actifs dont max(R,V,B) atteint 0,995. Elle est
+  libre jusqu'à 0,05 % des pixels et maximale à 0,25 % ;
 - compression brillante : `0,5 × max(déficit relatif)²`, avec le déficit sous
   la conservation adaptée à la population. Le maximum porte sur les contrastes
   brillant et local du fond et de sa fusion. Un écart minime sous 45 % n'entraîne
@@ -334,7 +420,10 @@ essai admissible est retenu. Sans référence mesurable ou si tous les essais
 les profils et les motifs sont consignés dans `histogram_balance.full_validation`.
 Cette préparation exige la conformité des rapports de pente et de l’épaulement. Son déplacement maximal de pic reste borné à 0,05,
 indépendamment de la marge plus souple de la recherche finale. Celle-ci ne reçoit ainsi pas une
-référence déjà aplatie par l'égalisation.
+référence déjà aplatie par l'égalisation. Un essai d'égalisation est aussi
+rejeté (`initial peak widened`) s'il élargit le pic initial de plus de
+**1,5 fois** la `fall_width` de la référence : aucune phase suivante ne sait
+resserrer ce pic.
 
 Dans la passe de présentation protégée qui précède la recherche finale, le mode
 par morceaux remplace également les bonus de pente moins raide et de RMS
@@ -343,6 +432,13 @@ diffus reste évalué. Cela évite d'aplatir systématiquement la référence av
 la recherche suivante. Dans AutoGHS, cette passe évalue uniquement le fond.
 RANGE et l'expansion préparent le rendu ; la
 forme du FITS linéaire brut n'est pas une cible à reproduire telle quelle.
+La présentation (sur le fond seul, hors mesure de fusion) rejette avec le même
+motif un candidat dont le pic initial dépasse à la fois **2,25 fois** la
+largeur de la référence avant égalisation et **1,15 fois** celle de son entrée.
+La seconde condition admet l'identité et laisse une marge à un pic déjà élargi
+par l'expansion linéaire. Sans largeur de la référence avant égalisation ou
+du candidat, aucun refus n'est prononcé ; sans largeur de l'entrée, seule la
+première condition s'applique.
 Dans la préparation de présentation, les candidats passant ses gardes de forme,
 de bruit et de contraste sont eux aussi départagés par le plus petit déplacement
 du pic, puis par le gain diffus ; les objectifs lumineux finaux sont évalués
@@ -356,12 +452,25 @@ mesurable, la limite reste absolue. L'audit `noise_assessment` distingue ces
 rapports ; une mesure absente n'est pas remplacée par zéro. Le mode `line`
 garde sa limite historique de gain de bruit absolu.
 
+<a id="niveau-a-08"></a>
+
 ## 1.4. Niveau à 0,8 et limites
 
 La cible de dix pixels par classe du graphique demeure active par défaut.
 Il est mesuré sur l'enveloppe lissée **dans son support observé**, et non par
 projection d'une droite globale. La densité est ramenée aux unités de
-`--ghs-bins`, comme dans le mode droite. La hauteur rouge à 0,875 reste un
+`--ghs-bins`, comme dans le mode droite.
+
+En mode `piecewise`, ce niveau est mesuré sur l'histogramme du **canal le plus
+lumineux de chaque pixel**, max(R,V,B), des pixels actifs : une nébuleuse
+presque monochrome ne peut pas atteindre 0,8 en Y, alors que ce canal mesure
+l'étalement réellement disponible avant saturation. Le même regroupement et la
+même spline que pour Y sont utilisés depuis la sortie du pic dominant, sans
+découpage de forme ni niveau inventé. `regression_floor` porte alors
+`channel: max_rgb`, la fin du support (`support_end`) et la part des pixels
+dont max(R,V,B) atteint 0,995 (`saturated_fraction`) ;
+`luminance_regression_floor` garde la mesure sur Y. La forme, les pentes, le
+pic et les modes sombres restent mesurés sur Y. La hauteur rouge à 0,875 reste un
 objectif distinct, mesuré sur le fond seul dans le pipeline AutoGHS.
 Les interfaces de bas niveau conservent une évaluation facultative sur la
 recomposition pour les essais isolés avec étoiles.
@@ -385,6 +494,7 @@ photométrique ni une qualification esthétique universelle.
 | `--ghs-quality-cnr-floor` | `0.9` | strictement positif, au plus 1 ; début de pénalité de perte contraste/bruit |
 | `--ghs-quality-tail-bonus` | `0.1` | de 0 à 1 ; bonus de la queue à 0,875 |
 | `--ghs-quality-reference-weight` | `1` | de 0 à 10 ; poids du niveau logarithmique à 0,8 |
+| `--ghs-quality-object-target` | `0.1` | de 0 à 1 ; séparation objet-ciel visée par le bonus de visibilité ; 0 mesure le diffus global |
 | `--ghs-regression-log-level` | `1` | de 0 à 300, ou off ; cible log10 à 0,8 |
 | `--ghs-histogram-model` | `piecewise` | `line` ou `piecewise` |
 | `--ghs-post-blackpoint` | `rise` | `rise` ou `off`, actif en mode `piecewise` |
@@ -414,8 +524,21 @@ La branche stellaire dispose de sa série indépendante dans
 éventuelles (acceptées ou rejetées), renforcements essayés et sortie retenue.
 Les histogrammes recomposés sont réservés à `04_recomposition/`.
 
-Chaque PNG possède **un seul panneau d'effectifs logarithmiques**. L'intensité
-en abscisse reste linéaire sur [0,1]. Les classes nulles sont masquées ; les
+Le panneau principal trace les effectifs logarithmiques de la luminance Y.
+Les états récents qui enregistrent les effectifs RGB (`rgb_counts`) ajoutent
+des panneaux séparés pour R, V, B et, si `max_counts` existe, pour max(R,V,B).
+Leur titre indique lequel porte une décision : le canal de la queue à 0,875
+(`--ghs-tail-channel`) et le canal le plus lumineux pour le niveau à 0,8 et
+la saturation ; les autres sont informatifs. Ces panneaux regroupent les
+effectifs en 512 classes au plus, exprimés en pixels par 1/4096 d'intensité,
+et superposent l'entrée de la phase (gris) et l'essai. Le panneau max(R,V,B)
+place le seuil à 0,8, le niveau mesuré et la zone saturée au-delà de 0,995
+avec sa part. Sur le panneau Y, la référence réelle des pentes, du
+déplacement et de la largeur (forme avant égalisation, ou entrée de recherche
+en repli) est tracée en pointillés, avec les pics de référence et mesuré et
+leur largeur à 10 %. La courbe grise de la phase est libellée « Entrée de la
+phase » : ce n'est pas cette référence. Un ancien rapport sans `rgb_counts`
+garde la figure de luminance seule. L'intensité en abscisse reste linéaire sur [0,1]. Les classes nulles sont masquées ; les
 limites Y sont identiques dans toute la série. Une légende et un encart
 utilisent un **fond noir ou très sombre et des textes clairs**, comme la galerie,
 pour faciliter la consultation dans l'obscurité. Les courbes colorées, l'enveloppe
@@ -451,8 +574,16 @@ information figure également sur les histogrammes de synthèse et sur les
 finalistes de présentation contrôlés. Une mesure absente est indiquée comme
 « non renseignée », sans être remplacée par zéro.
 
-Les encarts `piecewise` donnent aussi le score, R, les trois bonus et les
-pénalités de perte contraste/bruit, déformation, bosse et compression brillante.
+Les encarts `piecewise` donnent aussi le score, R, les bonus et les
+pénalités du [score de rendu](#score-de-rendu) : perte contraste/bruit,
+compression du ciel, bruit au-delà de la cible, déformation, bosses,
+élargissement du pic initial, creux, compression brillante, saturation du canal
+le plus lumineux et fond sombre par compression du ciel. Lorsqu'elles sont
+mesurables, des lignes donnent la séparation objet − ciel et sa cible, la
+séparation de la partie étendue avec son bonus, la part de pixels quasi noirs
+de l'essai et de l'entrée avec sa pénalité, et la séparation de la faible
+émission reliée avec sa conservation C/B et son bonus. Le rejet
+`initial peak widened` est affiché « Pic initial trop élargi ».
 La garde des modes sombres affiche séparément son excès, sa limite et son
 éventuel rejet obligatoire. Ces pénalités sont distinctes des motifs de rejet
 obligatoires. Une qualité

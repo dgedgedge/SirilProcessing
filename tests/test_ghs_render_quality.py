@@ -13,7 +13,9 @@ from lib.auto_ghs import GHSOptimizer
 from lib.config import Config
 from lib.ghs_final_stretch import ProtectedGHSFinalizer
 from lib.ghs_histogram_shape import histogram_selection_key
-from lib.ghs_render_quality import PEAK_WIDTH_WEIGHT, HistogramRenderQuality as Quality
+from lib.ghs_render_quality import (
+    LEVEL_REACH_SHARE, PEAK_WIDTH_WEIGHT, HistogramRenderQuality as Quality,
+)
 from lib.type_defs import JSONReport
 
 
@@ -693,3 +695,43 @@ def test_dark_background_bonus_decreases_when_the_sky_is_crushed(
     assert crushed['weak_structure']['background_reward'] == pytest.approx(.5)
     assert crushed['background_discount'] == pytest.approx(.25)
     assert crushed['sky_compression_penalty'] == pytest.approx(2*(1-.35/.5)**2)
+
+
+@pytest.mark.parametrize('target', [1e-3, 1e-4])
+def test_level_progress_with_a_target_at_or_below_the_floor_stays_bounded(target: float) -> None:
+    """Une cible sous le plancher logarithmique ne divise pas par zéro ni ne sature la part lointaine."""
+    floor = dict(minimum_count=target, predicted_log10_count=-5., reference_covered=True)
+    progress = Quality.level_progress(floor)
+    near = math.log10(1+1e-5)/math.log10(1+target)
+    assert progress == pytest.approx(LEVEL_REACH_SHARE+(1-LEVEL_REACH_SHARE)*near/2)
+
+
+def test_linked_faint_reward_enters_the_render_score(
+    profile: JSONReport, measure: JSONReport,
+) -> None:
+    """Ouvrir la faible émission reliée augmente le score du seul bonus publié."""
+    from lib.ghs_render_quality import (
+        LINKED_FAINT_FULL_SIGNIFICANCE, LINKED_FAINT_TARGET, LINKED_FAINT_WEIGHT,
+    )
+    from lib.ghs_weak_structure import WeakStructureQuality as Weak
+
+    def weak(linked: float) -> JSONReport:
+        """Construit une structure faible suffisante, seule la zone reliée variant."""
+        return dict(available=True, reference_sha256='same', candidate=dict(
+            sky_median=.03, sky_upper_median=.03, object_median=.3, faint_median=.2,
+            contrast=.6, cnr=10., noise=.003, linked_faint_median=linked,
+            linked_faint_count=60))
+
+    first = dict(measure, weak_structure=weak(.035))
+    flat, opened = (Quality.attach(profile, first, dict(measure, weak_structure=weak(value)),
+                                   profile, bright_retention=.45)['render_quality']
+                    for value in (.035, .045))
+    rewards = []
+    for value in (.035, .045):
+        linked = Weak.linked_faint_visibility(first, dict(measure, weak_structure=weak(value)),
+                                              LINKED_FAINT_TARGET, LINKED_FAINT_FULL_SIGNIFICANCE)
+        rewards.append(LINKED_FAINT_WEIGHT*linked['reliability']*linked['progress'])
+    assert [flat['linked_faint_reward'], opened['linked_faint_reward']] == pytest.approx(rewards)
+    assert rewards[1] > rewards[0] > 0
+    assert 0 < opened['linked_faint_visibility']['reliability'] < 1
+    assert opened['score']-flat['score'] == pytest.approx(rewards[1]-rewards[0])

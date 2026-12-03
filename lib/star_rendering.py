@@ -59,6 +59,9 @@ ASINH_BACKGROUND_LEVEL = .003
 WIDENING_GROUP_QUANTILES = (.5, .9)
 WIDENING_EXCLUDED_BRIGHTEST = 16
 WIDENING_MIN_GROUP_COUNT = 5
+# Un rayon de mi-hauteur d'au moins cette fraction de PROFILE_RADIUS signale un
+# profil tronqué : l'étoile est remesurée avant et après sur EXPANDED_PROFILE_RADIUS.
+WIDENING_EXPANSION_FRACTION = .5
 
 
 def stellar_noise_estimate(light: np.ndarray) -> tuple[float, float]:
@@ -198,6 +201,12 @@ class VisibleStarWidening:
     visibles (pic rendu au-dessus de VISIBILITY_LEVEL), s'il en compte au
     moins WIDENING_MIN_GROUP_COUNT. La valeur de garde est le maximum de ces
     médianes, ou None si aucun groupe n'est mesurable.
+
+    Une étoile visible dont le rayon avant ou après atteint
+    WIDENING_EXPANSION_FRACTION × PROFILE_RADIUS, ou dont le profil rendu ne
+    redescend pas à mi-hauteur, est remesurée avant et après dans la même
+    fenêtre EXPANDED_PROFILE_RADIUS : la fenêtre de base sous-estimerait son
+    élargissement. Sans marge suffisante dans l'image, elle est écartée.
     """
 
     def __init__(self, data: np.ndarray, positions: tuple[np.ndarray, np.ndarray]) -> None:
@@ -210,8 +219,13 @@ class VisibleStarWidening:
         order = np.argsort(light[rows, columns], kind='stable')
         kept = order[:max(0, len(order)-WIDENING_EXCLUDED_BRIGHTEST)]
         self.rows, self.columns = rows[kept], columns[kept]
+        self.light = light
         peaks = light[self.rows, self.columns]
         self.reference = radial_half_widths(light, self.rows, self.columns)
+        margin = EXPANDED_PROFILE_RADIUS
+        self.expandable = ((self.rows >= margin) & (self.columns >= margin)
+                           & (self.rows < light.shape[0]-margin)
+                           & (self.columns < light.shape[1]-margin))
         self.limits = (np.quantile(peaks, WIDENING_GROUP_QUANTILES).tolist()
                        if peaks.size else [])
         self.groups = (np.digitize(peaks, self.limits) if peaks.size
@@ -221,9 +235,20 @@ class VisibleStarWidening:
         """Mesure un rendu aux mêmes positions, sans modifier les pixels."""
         light = rendered.max(axis=0)
         widths = radial_half_widths(light, self.rows, self.columns)
+        reference = self.reference.copy()
         visible = light[self.rows, self.columns] >= VISIBILITY_LEVEL
+        limit = WIDENING_EXPANSION_FRACTION*PROFILE_RADIUS
+        truncated = visible & np.isfinite(reference) & (
+            ~np.isfinite(widths) | (np.nan_to_num(widths) >= limit) | (reference >= limit))
+        expanded = truncated & self.expandable
+        if expanded.any():
+            rows, columns = self.rows[expanded], self.columns[expanded]
+            reference[expanded] = radial_half_widths(self.light, rows, columns,
+                                                     EXPANDED_PROFILE_RADIUS)
+            widths[expanded] = radial_half_widths(light, rows, columns, EXPANDED_PROFILE_RADIUS)
+        widths[truncated & ~self.expandable] = np.nan
         with np.errstate(divide='ignore', invalid='ignore'):
-            ratios = widths/self.reference
+            ratios = widths/reference
         groups = []
         for group in range(len(WIDENING_GROUP_QUANTILES)+1):
             member = (self.groups == group) & visible & np.isfinite(ratios)
@@ -234,7 +259,9 @@ class VisibleStarWidening:
         return dict(maximum_group_median_ratio=max(measured) if measured else None,
                     groups=groups, candidate_count=int(self.rows.size),
                     excluded_brightest=WIDENING_EXCLUDED_BRIGHTEST,
-                    group_limits=self.limits, minimum_group_count=WIDENING_MIN_GROUP_COUNT)
+                    group_limits=self.limits, minimum_group_count=WIDENING_MIN_GROUP_COUNT,
+                    expanded_count=int(np.count_nonzero(expanded)),
+                    truncated_dropped=int(np.count_nonzero(truncated & ~self.expandable)))
 
 
 def profile_widths(
@@ -383,7 +410,8 @@ class ConservativeStarRenderer(processor):
         )
         parser.add_argument(
             '--star-asinh-max-widening', type=float, default=cls.default_asinh_max_widening,
-            help='Élargissement maximal des médianes FWHM par groupe de luminosité (défaut 1,3)',
+            help=('Élargissement maximal du rayon de mi-hauteur des étoiles visibles, '
+                  'médiane par groupe de luminosité (défaut 1,3)'),
         )
         parser.add_argument(
             "--star-faint-boost", type=float, default=cls.default_faint_boost,
@@ -765,10 +793,12 @@ class ConservativeStarRenderer(processor):
         reste sous max_widening, et si le quantile
         ASINH_BACKGROUND_QUANTILE du maximum RGB rendu, sur les pixels dont
         l'entrée est sous le seuil de bruit des pics, reste sous
-        ASINH_BACKGROUND_LEVEL. Une largeur non mesurable n'est pas refusée
-        mais reste signalée. Si la première force est refusée, elle est
-        divisée par deux jusqu'à 1 ; sans essai admis, la plus faible est
-        retenue avec limit_met=False. Le nombre de pics au-dessus de 0,03 est
+        ASINH_BACKGROUND_LEVEL. Sans groupe mesurable parmi les étoiles
+        visibles, la garde utilise la médiane des rapports FWHM axiaux de
+        profile_widths (widening_source='axial_fwhm'). Une largeur que ni l'une
+        ni l'autre ne mesure n'est pas refusée, mais limit_met vaut alors False.
+        Si la première force est refusée, elle est divisée par deux jusqu'à 1 ;
+        sans essai admis, la plus faible est retenue avec limit_met=False. Le nombre de pics au-dessus de 0,03 est
         publié pour chaque essai, sans piloter le choix.
         """
         validate_rgb(data)
@@ -799,7 +829,11 @@ class ConservativeStarRenderer(processor):
             """Rend et contrôle une force, sans conserver l'image si elle est refusée."""
             candidate = asinh_rgb(data, strength, ceiling, 1., color_mode).astype(np.float32)
             groups = widening_guard.measure(candidate)
-            widening = groups['maximum_group_median_ratio']
+            widening, source = groups['maximum_group_median_ratio'], 'visible_stars'
+            if widening is None:
+                widening, source = profile_widths(data, candidate)['median_ratio'], 'axial_fwhm'
+            if widening is None:
+                source = None
             level = (float(np.quantile(candidate.max(axis=0)[background],
                                        ASINH_BACKGROUND_QUANTILE))
                      if background.any() else 0.)
@@ -807,7 +841,7 @@ class ConservativeStarRenderer(processor):
             accepted = (widening is None or widening <= max_widening) and level <= ASINH_BACKGROUND_LEVEL
             item = dict(strength=float(strength), widening=widening, background_level=level,
                         visible_count=visible, accepted=bool(accepted),
-                        width_measurable=widening is not None,
+                        width_measurable=widening is not None, widening_source=source,
                         widening_groups=[group['median_ratio'] for group in groups['groups']])
             trials.append(item)
             if diagnostics is not None:
@@ -859,7 +893,8 @@ class ConservativeStarRenderer(processor):
                                       floor=floor, sigma=sigma, threshold=0.),
             'asinh_search': dict(
                 trials=trials, selected_strength=chosen['strength'],
-                max_widening=max_widening, limit_met=chosen['accepted'],
+                max_widening=max_widening,
+                limit_met=chosen['accepted'] and chosen['width_measurable'],
                 background_quantile=ASINH_BACKGROUND_QUANTILE,
                 background_level_limit=ASINH_BACKGROUND_LEVEL,
                 background_threshold=threshold,
@@ -1394,6 +1429,9 @@ class ConservativeStarRenderer(processor):
             color_mode=getattr(args, "ghs_color_mode", "human"),
             contrast_mode=getattr(args, "star_contrast_mode", self.default_contrast_mode),
             visible_fraction=getattr(args, "star_visible_fraction", self.default_visible_fraction),
+            curve=getattr(args, "star_curve", self.default_curve),
+            asinh_max_widening=getattr(args, "star_asinh_max_widening",
+                                       self.default_asinh_max_widening),
         )
         report.parent.mkdir(parents=True, exist_ok=True)
         write_rgb(source, destination, data, nonlinear=True, role="STARS")

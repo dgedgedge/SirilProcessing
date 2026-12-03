@@ -9,6 +9,9 @@ Dans la recherche finale `piecewise`, les déficits de contraste brillant et de
 forme deviennent des pénalités progressives ; le cœur et les gardes de sécurité
 restent obligatoires. Les niveaux lumineux sont des bonus bornés du score de
 rendu ; les critères stricts décrits ci-dessous concernent le mode `line`.
+En `piecewise`, le niveau à 0,8 est mesuré sur le canal le plus lumineux de
+chaque pixel, max(R,V,B), et non sur Y ; voir [Niveau à 0,8 et
+limites](ghs-histogram-shape.md#niveau-a-08).
 La [série des essais](ghs-histogram-shape.md#15-série-de-graphiques-exclusivement-logarithmiques)
 est exportée dans les deux modes, uniquement en échelle logarithmique.
 

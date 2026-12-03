@@ -244,6 +244,7 @@ astronomique.
 |---|---|---|
 | `--compute-backend` | `auto` | Politique commune de postProcess ; NumPy/CuPy pour le GHS |
 | `--ghs-quality-reference-weight` | `1` | Poids du niveau à 0,8 dans le score, de 0 à 10 |
+| `--ghs-quality-object-target` | `0.1` | Séparation visée entre l'objet détecté et le ciel, en intensité, de 0 à 1 ; 0 mesure le diffus global ; [score](ghs-histogram-shape.md#score-de-rendu) |
 | `--ghs-shape-shoulder-advance` | `0.15` | Avance maximale de l’épaulement sur [0,1] |
 | `--ghs-shape-ratio-tolerance` | `0.5` | Facteur toléré 1+t entre les ratios de pentes voisins |
 | `--ghs-shape-terminal-weight` | `0.2` | Poids réduit du raidissement du dernier segment |
@@ -282,14 +283,16 @@ astronomique.
 | `--starnet-max-star-diameter` | `96` | Diamètre équivalent maximal à mi-contraste, pixels de l’entrée du modèle, dans ]0 ; 192[ |
 | `--starnet-target-background` | `auto` | Cible médiane MTF imposée dans ]0 ; 0,5[, prioritaire sur l’adaptation ; `auto` rétablit le choix par image |
 | `--star-render` | `conservative` | Rendu asinh commun des étoiles |
+| `--star-curve` | `asinh` | `asinh` : asinh simple à la force la plus haute sous les gardes ; `quantile` : courbe précédente ; [méthode](star-rendering.md#courbe-asinh-simple) |
+| `--star-asinh-max-widening` | `1.3` | Élargissement maximal, au moins 1, de la médiane des rayons de mi-hauteur par groupe de luminosité (courbe `asinh`) |
 | `--star-contrast-mode` | `pointwise` | Courbe globale uniquement ; `profiles` est un alias de compatibilité sans effet local |
-| `--star-strength` | `2.0` | Force asinh, dans `]0,20]` |
-| `--star-faint-boost` | `5.0` | Renforcement demandé des étoiles faibles, de 1 à 10 ; réduit par pas de 1 jusqu'au premier rendu respectant la garde de largeur |
-| `--star-boost-fraction` | `0.25` | Quantile de calibration de la courbe globale, `[0,1]` ; 0 : base seule, 1 : adaptation globale historique ; [méthode](stellar-selection.md) |
-| `--star-histogram-strength` | `1` | Force de la courbe globale, de 0 (base seule) à 1 ; réduite sous garde de profils |
+| `--star-strength` | `2.0` | Force asinh de la courbe `quantile`, dans `]0,20]` |
+| `--star-faint-boost` | `5.0` | Courbe `quantile` : renforcement demandé des étoiles faibles, de 1 à 10 ; réduit par pas de 1 jusqu'au premier rendu respectant la garde de largeur |
+| `--star-boost-fraction` | `0.25` | Courbe `quantile` : quantile de calibration de la courbe globale, `[0,1]` ; 0 : base seule, 1 : adaptation globale historique ; [méthode](stellar-selection.md) |
+| `--star-histogram-strength` | `1` | Courbe `quantile` : force de la calibration globale, de 0 (base seule) à 1 ; réduite sous garde de profils |
 | `--star-noise-sigma` | `0` | Ancien paramètre accepté dans `[0,20]`, sans effet : aucun débruitage dans cette branche |
 | `--star-ceiling` | `0.85` | Plafond du maximum RGB des étoiles seules |
-| `--star-stretch-max-width-ratio` | `None` | Hérite de `--star-max-width-ratio` ; une valeur explicite ≥ 1 limite les étoiles seules |
+| `--star-stretch-max-width-ratio` | `None` | Courbe `quantile` : hérite de `--star-max-width-ratio` ; une valeur explicite ≥ 1 limite les étoiles seules |
 | `--star-max-width-ratio` | `2.0` | Rapport FWHM médian maximal après recomposition, si mesurable |
 | `--star-max-color-drift` | `0.08` | Dérive moyenne maximale de chromaticité RGB après fusion |
 | `--star-max-chroma-excess` | `0.10` | Hausse moyenne maximale de chroma RGB après fusion |
@@ -419,9 +422,12 @@ Pour relever davantage les structures diffuses et les étoiles faibles, les rég
 `--ghs-histogram-strength` (défaut 0,7) et `--star-faint-boost` (défaut 5)
 sont indépendants et persistants avec `--save-config`. Le premier égalise
 partiellement les intensités du fond, sous plafond de contraste ; le second
-renforce uniquement la couche stellaire extraite. Les valeurs 0 et 1,
-respectivement, désactivent ces deux ajouts. L'adaptation stellaire est pilotée
-séparément par `--star-histogram-strength` (défaut 1 : active).
+renforce uniquement la couche stellaire extraite, avec `--star-curve quantile`.
+Les valeurs 0 et 1, respectivement, désactivent ces deux ajouts. L'adaptation
+stellaire de cette courbe est pilotée séparément par `--star-histogram-strength`
+(défaut 1 : active). La courbe par défaut `--star-curve asinh` n'a pas de
+renforcement des faibles : elle cherche la force asinh la plus haute sous
+`--star-asinh-max-widening` (1,3) et la garde du fond.
 Les réglages stellaires n’interviennent pas dans le choix de l’étirement du
 fond sans étoiles ; la fusion est effectuée après ce choix.
 Le diagnostic dédié et les exports des étoiles se trouvent dans `03_ghs_stars/`.
