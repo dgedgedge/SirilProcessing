@@ -60,6 +60,11 @@ class ResourceCache:
 
     def find_spcc(self) -> Path | None:
         """Vérifie hors ligne la sélection déclarée avant de proposer SPCC local."""
+        found = self.find_spcc_selection()
+        return found[0] if found is not None else None
+
+    def find_spcc_selection(self) -> tuple[Path, str] | None:
+        """Comme find_spcc, avec le nom de la sélection vérifiée (north, all…)."""
         from lib.gaia_spcc import GaiaSPCCInstaller
 
         candidates = [(self.gaia_spcc_directory, 'all')]
@@ -80,7 +85,7 @@ class ResourceCache:
             installer.coverage = coverage
             try:
                 if installer.valid_directory(candidate):
-                    return candidate.resolve()
+                    return candidate.resolve(), coverage
             except (OSError, ValueError, TypeError):
                 continue
         return None

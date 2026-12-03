@@ -1052,6 +1052,22 @@ class PhotometricColorCalibrator(processor):
             )
         return f'"{value}"'
 
+    @staticmethod
+    def _field_cone(wcs: WCS, shape: tuple[int, ...]) -> tuple[float, float, float] | None:
+        """Centre ICRS et demi-diagonale (degrés) du champ, ou None si incalculable."""
+        ny, nx = shape
+        x = np.array([(nx - 1) / 2, 0, nx - 1, 0, nx - 1], dtype=float)
+        y = np.array([(ny - 1) / 2, 0, 0, ny - 1, ny - 1], dtype=float)
+        try:
+            sky = wcs.pixel_to_world(x, y).icrs
+            radius = float(np.max(sky[0].separation(sky[1:]).deg))
+            center = float(sky[0].ra.deg), float(sky[0].dec.deg)
+        except (ValueError, TypeError, AttributeError):
+            return None
+        if not all(np.isfinite((*center, radius))):
+            return None
+        return center[0], center[1], radius
+
     def post_process(
         self,
         input_path: Path,
@@ -1116,11 +1132,13 @@ class PhotometricColorCalibrator(processor):
             shape = hdul[0].shape
             input_row_order = hdul[0].header.get("ROWORDER")
             fits_filter = hdul[0].header.get("FILTER")
-            input_has_wcs = WCS(hdul[0].header, naxis=2).has_celestial
+            celestial = WCS(hdul[0].header, naxis=2)
+            input_has_wcs = celestial.has_celestial
             if len(shape) != 3 or shape[0] != 3:
                 raise ValueError(
                     "SPCC/PCC nécessite une image FITS RGB linéaire à trois canaux, déjà dématricée"
                 )
+            field = self._field_cone(celestial, shape[1:]) if input_has_wcs else None
 
         filter_source = None
         if method == "spcc" and not any(
@@ -1193,7 +1211,14 @@ class PhotometricColorCalibrator(processor):
         if gaia_path is not None:
             solve_catalog = 'localgaia'
             logging.info('Astrométrie : catalogue Gaia local vérifié : %s', gaia_path)
-        spcc_path = resources.gaia_spcc() if method == 'spcc' else None
+        spcc_regions = None
+        if method == 'spcc':
+            from lib.gaia_spcc import GaiaSPCCInstaller
+            # Siril interroge SPCC sur environ deux demi-diagonales (1,35° pour
+            # 0,67° sur M30) ; marge de 0,5°. Champ inconnu : ciel entier exigé.
+            spcc_regions = (GaiaSPCCInstaller.field_regions(field[0], field[1], 2 * field[2] + .5)
+                            if field is not None else GaiaSPCCInstaller.regions('all'))
+        spcc_path = resources.gaia_spcc(regions=spcc_regions) if method == 'spcc' else None
         if spcc_path is not None:
             color_catalog = 'localgaia'
             logging.info('SPCC : couverture spectrale locale vérifiée : %s', spcc_path)
@@ -1295,6 +1320,7 @@ class PhotometricColorCalibrator(processor):
         results = {
             "local_gaia_catalogue": str(gaia_path) if gaia_path is not None else None,
             "local_spcc_catalogue": str(spcc_path) if spcc_path is not None else None,
+            "spcc_field_regions": sorted(spcc_regions) if spcc_regions is not None else None,
             "image_path": str(input_path),
             "output_image": str(output_image),
             "object": object_name,

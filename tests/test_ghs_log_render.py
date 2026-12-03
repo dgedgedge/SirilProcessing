@@ -222,3 +222,71 @@ def test_length_engine_diffuse_override_accepts_common_search_signature(preserve
     assert processor.diffuse_rejections(before, after) == []
     # La garde commune, elle, refuse toujours cette baisse du diffus.
     assert QuartileGHSProcessor.diffuse_rejections(before, after)
+
+
+def entry_profile(measurable: bool, **changes: object) -> JSONReport:
+    """Profil minimal de référence de forme."""
+    return dict(dict(measurable=measurable, peak=.03, shape=dict(drop_dex=2.) if measurable else None,
+                     low_light_modes=dict(measurable=True, prominence_fraction=.2),
+                     initial_peak=dict(secondary_rise_fraction=.2), prepeak_valley_dex=.2), **changes)
+
+
+def test_unmeasurable_shape_falls_back_to_the_search_entry_with_fixed_dark_guards() -> None:
+    """La forme vient de l'entrée, les gardes sombres restent antérieures à l'égalisation."""
+    dark = dict(low_light_modes=dict(measurable=True, prominence_fraction=0.),
+                initial_peak=dict(secondary_rise_fraction=0.), prepeak_valley_dex=0.)
+    before, entry = entry_profile(False, **dark), entry_profile(True)
+    reference, role = LogHistogramRenderer.usable_shape_reference(before, entry)
+    assert role == 'search_entry_fallback'
+    assert reference['shape'] == entry['shape'] and reference['measurable']
+    assert {key: reference[key] for key in dark} == dark
+    assert entry == entry_profile(True) and before == entry_profile(False, **dark)
+    # Mesure sombre absente : celle de l'entrée, jamais un zéro inventé.
+    missing = entry_profile(False, initial_peak=None)
+    assert (LogHistogramRenderer.usable_shape_reference(missing, entry)[0]['initial_peak']
+            == entry['initial_peak'])
+
+
+@pytest.mark.parametrize('before,entry,role', [
+    (True, True, 'pre_equalization'), (True, False, 'pre_equalization'),
+    (False, False, 'pre_equalization'), (None, True, 'search_entry'),
+])
+def test_shape_reference_is_unchanged_outside_the_fallback(
+    before: bool | None, entry: bool, role: str,
+) -> None:
+    """Une référence mesurable, ou sans remplaçante mesurable, est conservée."""
+    first = None if before is None else entry_profile(before, peak=.01)
+    last = entry_profile(entry)
+    reference, observed = LogHistogramRenderer.usable_shape_reference(first, last)
+    assert observed == role
+    assert reference is (last if first is None else first)
+
+
+def test_fallback_reference_lets_the_final_search_examine_candidates() -> None:
+    """Régression M_101 et NGC_7380 : une référence non mesurable bloquait tout examen."""
+    rng = np.random.default_rng(101)
+    light = np.clip(.05+rng.exponential(.06, (128, 128)), 0, .95)
+    image = np.repeat(light[None], 3, axis=0).astype('f4')
+    args = GHSOptimizer.options(argparse.Namespace(ghs_quartile_iterations=1,
+                                                  ghs_quartile_validations=2))
+    _, report = LogHistogramRenderer().search(
+        image, HistogramAnalyzer(), ComputeBackend('cpu'), args,
+        reference_shape=entry_profile(False),
+    )
+    assert report['shape_reference_role'] == 'search_entry_fallback'
+    audit = report['searches']['shape']['report']['iterations'][0]
+    assert audit['before']['shape_preservation']['measurable']
+    assert report['before']['render_quality']['score'] is not None
+    assert report['before']['shape_preservation']['measurable']
+    # Le repli modère le niveau à 0,8 par une mesure, sans modifier les options.
+    after = report['after']['render_quality']
+    assert report['effective_reference_weight'] == after['reference_damping']
+    expected = 1-after['object_overshoot'] if after['object_visibility']['available'] else 0.
+    assert after['reference_damping'] == pytest.approx(expected)
+    assert after['reference_weight'] == args.ghs_quality_reference_weight == 1.
+    assert audit['before']['render_quality']['reference_damping'] <= 1.
+    _, regular = LogHistogramRenderer().search(
+        image, HistogramAnalyzer(), ComputeBackend('cpu'), args,
+    )
+    assert regular['shape_reference_role'] == 'search_entry'
+    assert regular['effective_reference_weight'] == 1.

@@ -20,10 +20,17 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from lib.diagnostic_style import DIAGNOSTIC_COLORS, apply_dark_diagnostic_style
+from lib.ghs_render_quality import SATURATION_LEVEL, SATURATION_LIMIT
 from lib.processor import processor
 from lib.type_defs import JSONReport
 
+# Panneaux de couleur : classes affichées, et classe de référence du seuil à 0,8.
+CHANNEL_BINS = 512
+REFERENCE_CLASS_BINS = 4096
+
 if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+
     from lib.auto_ghs import ComputeBackend
 
 
@@ -296,6 +303,15 @@ class HistogramDiagnostics(processor):
                                     source_trial = trial
                             elif verdict == 'accepted':
                                 source_trial = trial
+        # Les pentes, le déplacement et la largeur affichés se rapportent à cette
+        # forme, pas à l'entrée de phase tracée avec l'essai.
+        balance_shape = report.get('histogram_balance', {}).get('shape_reference')
+        search_shape = quartiles.get('shape_reference') or balance_shape
+        for trial in trials:
+            if trial.get('search_name') is not None:
+                trial['shape_reference'] = search_shape
+            elif trial.get('series_label') in ('Égalisation', 'Présentation protégée'):
+                trial['shape_reference'] = balance_shape
         selected_index = next((index for index, trial in enumerate(trials, 1)
                                if trial is source_trial), None)
         selection = dict(selected_trial_index=selected_index,
@@ -303,6 +319,7 @@ class HistogramDiagnostics(processor):
         trials.append(dict(stage='Étoiles retenues' if subject == 'stars' else 'Fond retenu', series_label='Résultat retenu',
                            status='selected', histogram=states[-1], reference=entry, **selection,
                            profile=report.get('quartile_stretch', {}).get('after', {}),
+                           shape_reference=search_shape,
                            trial_image_id=report.get('trial_image_id')))
         if report.get('recomposed_histogram'):
             trials.append(dict(stage='Rendu avec étoiles', series_label='Résultat retenu',
@@ -533,12 +550,33 @@ def _render_quality_annotation(profile: JSONReport) -> list[str]:
              f"Bonus contraste/bruit : {quality['cnr_reward']:.3f} (plafond 1)",
              f"Bonus visibilité : {quality['visibility_reward']:.3f}",
              f"Bonus niveaux : {quality['light_reward']:.3f}"]
+    visibility = quality.get('object_visibility', {})
+    if visibility.get('available'):
+        lines.append(f"Objet − ciel : {visibility['separation']:.3f} "
+                     f"(cible {visibility['target']:.3f})")
+    extended = quality.get('extended_visibility', {})
+    if extended.get('available'):
+        lines.append(f"Partie étendue − ciel : {extended['separation']:.3f} "
+                     f"(cible {extended['target']:.3f}, bonus {quality['extended_reward']:.3f})")
+    if quality.get('dark_fraction') is not None and quality.get('reference_dark_fraction') is not None:
+        lines.append(f"Pixels quasi noirs : {100*quality['dark_fraction']:.1f} % "
+                     f"(entrée {100*quality['reference_dark_fraction']:.1f} %, "
+                     f"pénalité {quality.get('dark_penalty', 0.):.3f})")
+    linked = quality.get('linked_faint_visibility', {})
+    if linked.get('available'):
+        lines.append(f"Faible reliée − ciel : {linked['separation']:.3f} "
+                     f"(cible {linked['target']:.3f}, C/B {linked['cnr_retention']:.2f}, "
+                     f"bonus {quality.get('linked_faint_reward', 0.):.3f})")
     for key, label in (('cnr_penalty', 'Perte contraste/bruit'),
                        ('sky_compression_penalty', 'Compression du ciel'),
+                       ('overshoot_noise_penalty', 'Bruit au-delà de la cible'),
                        ('shape_penalty', 'Déformation'), ('rise_penalty', 'Bosse intermédiaire'),
                        ('initial_peak_penalty', 'Bosse du pic initial'),
+                       ('peak_width_penalty', 'Élargissement du pic initial'),
                        ('prepeak_valley_penalty', 'Creux avant le pic'),
-                       ('bright_penalty', 'Compression brillante')):
+                       ('bright_penalty', 'Compression brillante'),
+                       ('saturation_penalty', 'Saturation du canal le plus lumineux'),
+                       ('background_discount', 'Fond sombre par compression du ciel')):
         if key in quality:
             lines.append(f"Pénalité {label.lower()} : {quality[key]:.3f}")
     lines.extend(_weak_structure_annotation(quality.get('weak_structure', {})))
@@ -660,6 +698,7 @@ def ghs_annotation(report: JSONReport) -> str:
             'histogram slope order inversion': 'Ordre signé des pentes inversé',
             'histogram slope ratio distortion': 'Rapport de pentes excessivement modifié',
             'histogram slope ratio break': 'Rupture isolée des rapports de pentes',
+            'initial peak widened': 'Pic initial trop élargi',
         })
         for reason in trial.get('rejections', []):
             label = reasons.get(reason, reason)
@@ -829,6 +868,136 @@ def ghs_annotation(report: JSONReport) -> str:
     return "\n".join(lines)
 
 
+def _channel_panels(
+    report: JSONReport, state: JSONReport,
+) -> list[tuple[str, str, str, int | None]]:
+    """Liste les panneaux de couleur disponibles : clé, titre, couleur, indice RGB.
+
+    Retourne une liste vide sans rgb_counts : un ancien rapport garde alors sa
+    figure de luminance seule, sans canal reconstitué.
+    """
+    if not state.get('rgb_counts'):
+        return []
+    trial = report.get('diagnostic_trial') or {}
+    profile = trial.get('profile') or report.get('quartile_stretch', {}).get('after', {})
+    tail = (profile.get('tail') or {}).get('channel')
+    panels = [
+        (name, f'{label} : ' + ('queue à 0,875 (décision)' if tail == name else 'information'),
+         color, index)
+        for index, (name, label, color) in enumerate((
+            ('red', 'Rouge', '#ff6b6b'), ('green', 'Vert', '#70d68b'), ('blue', 'Bleu', '#66a3ff')))
+    ]
+    if state.get('max_counts'):
+        decided = (profile.get('regression_floor') or {}).get('channel') == 'max_rgb'
+        panels.append(('max', 'Canal le plus lumineux par pixel : '
+                       + ('niveau à 0,8 et saturation (décision)' if decided else 'information'),
+                       '#ffd166', None))
+    return panels
+
+
+def _scaled_counts(counts: list[float]) -> tuple[np.ndarray, np.ndarray]:
+    """Regroupe en 512 classes au plus, en pixels par 1/4096 d'intensité.
+
+    Cette unité est celle du seuil à 0,8, quelle que soit la résolution reçue.
+    Retourne les centres et les effectifs moyens, éventuellement inférieurs à 1.
+    """
+    values = np.asarray(counts, dtype=np.float64)
+    factor = values.size//CHANNEL_BINS
+    if factor > 1 and values.size % CHANNEL_BINS == 0:
+        values = values.reshape(CHANNEL_BINS, factor).sum(axis=1)
+    centers = (np.arange(values.size)+.5)/values.size
+    return centers, values*values.size/REFERENCE_CLASS_BINS
+
+
+def _draw_shape_decision(
+    axis: Axes, report: JSONReport, profile: JSONReport, bins: int,
+    legend_handles: dict[str, object],
+) -> None:
+    """Trace la vraie référence de forme et les mesures du pic sur le panneau Y.
+
+    La référence est celle des pentes, du déplacement et de la largeur de
+    l'encart ; elle diffère en général de l'entrée de phase. Sans référence
+    enregistrée, rien n'est ajouté. bins est le nombre de classes tracées.
+    """
+    trial = report.get('diagnostic_trial') or {}
+    reference = trial.get('shape_reference') or {}
+    shape = reference.get('shape') or {}
+    if shape.get('x') and shape.get('log_density'):
+        values = 10**np.asarray(shape['log_density'])*reference['support']/bins
+        line, = axis.plot(shape['x'], values, color='#ff9ff3', linestyle=':', linewidth=1.8)
+        legend_handles['Référence des pentes et du pic (avant égalisation)'
+                       if not reference.get('search_entry_fallback')
+                       else 'Référence des pentes (entrée de recherche, repli)'] = line
+    for item, color, label in ((reference, '#ff9ff3', 'Pic de référence'),
+                               (profile, '#ffffff', 'Pic mesuré et largeur à 10 %')):
+        peak = item.get('initial_peak') or {}
+        start, width = peak.get('start'), peak.get('fall_width')
+        if start is None:
+            continue
+        line = axis.axvline(start, color=color, linestyle=':', linewidth=1)
+        legend_handles[label] = line
+        if width is not None:
+            # La largeur est posée en bas du graphe, lisible quelle que soit l'échelle.
+            level = 1.6 if item is profile else 1.25
+            axis.plot([start, start+width], [level, level], color=color, linewidth=3,
+                      solid_capstyle='butt')
+
+
+def _draw_channel(
+    axis: Axes, panel: tuple[str, str, str, int | None], states: list[JSONReport],
+    profile: JSONReport, maximum: float, *, with_stars: bool = False,
+) -> None:
+    """Trace un canal avec son entrée, son état final et l'objectif qui s'y mesure."""
+    name, title, color, index = panel
+
+    def counts(state: JSONReport) -> list[float] | None:
+        """Lit les effectifs du canal, ou None si cet état ne les a pas."""
+        return state.get('max_counts') if index is None else (
+            state['rgb_counts'][index] if state.get('rgb_counts') else None)
+
+    drawn = [] if with_stars or len(states) < 2 else [(states[0], '#8c8c8c', 'Entrée')]
+    drawn.append((states[-1], color, 'Image finale' if with_stars else 'Essai'))
+    top = 10.
+    for state, line_color, label in drawn:
+        values = counts(state)
+        if not values:
+            continue
+        x, y = _scaled_counts(values)
+        top = max(top, float(y.max()))
+        axis.plot(x, np.ma.masked_less_equal(y, 0), color=line_color, linewidth=1.2, label=label)
+    axis.set_yscale('log')
+    axis.set_xlim(0, 1)
+    axis.set_ylim(.1, max(top*1.2, maximum))
+    axis.set_title(title, fontsize=10)
+    axis.set_xlabel('Intensité')
+    axis.set_ylabel('Pixels par 1/4096')
+    tail, floor = profile.get('tail') or {}, profile.get('regression_floor') or {}
+    final = counts(states[-1])
+    if final and not with_stars and tail.get('channel') == name and tail.get('target', 0) > 0:
+        # La hauteur est log(effectif)/log(maximum) sur 512 classes, zéros inclus.
+        values = np.asarray(final, dtype=np.float64)
+        if values.size % CHANNEL_BINS == 0:
+            values = values.reshape(CHANNEL_BINS, -1).sum(axis=1)
+        goal = max(float(values.max()), 1.)**tail['target']*values.size/REFERENCE_CLASS_BINS
+        axis.plot([.875], [goal], marker='x', color='white', linestyle='none', label='Seuil à 0,875')
+    if name == 'max' and not with_stars and floor.get('channel') == 'max_rgb':
+        if floor.get('minimum_count', 0) > 0:
+            axis.plot([.8], [floor['minimum_count']*floor['reference_bins']/REFERENCE_CLASS_BINS],
+                      marker='x', color='white', linestyle='none', label='Seuil à 0,8')
+        prediction = floor.get('predicted_log10_count')
+        if prediction is not None:
+            axis.plot([.8], [10**prediction*floor['reference_bins']/REFERENCE_CLASS_BINS],
+                      marker='o', color='#ff9ff3', linestyle='none', label='Niveau mesuré à 0,8')
+        saturated = floor.get('saturated_fraction')
+        if saturated is not None:
+            axis.axvspan(SATURATION_LEVEL, 1, color='#ff4444', alpha=.5)
+            axis.text(.98, .96, f'Saturé : {100*saturated:.3f} % (libre sous '
+                      f'{100*SATURATION_LIMIT:g} %)', transform=axis.transAxes,
+                      ha='right', va='top', fontsize=8)
+    if axis.get_legend_handles_labels()[1]:
+        axis.legend(fontsize=8, loc='upper center')
+
+
 def histogram_figure(
     report: JSONReport, destination: Path, *, with_stars: bool = False
 ) -> None:
@@ -838,8 +1007,11 @@ def histogram_figure(
     de pseudo-effectif. Le log1p utilisé par l'analyse GHS reste indépendant
     de cette présentation. Une distribution entièrement vide garde un axe
     log valide de 1 à 10 pixels.
-    Un seul panneau d'effectifs logarithmiques est tracé. L'abscisse conserve
-    les intensités linéaires ; aucun panneau d'effectifs linéaires n'est produit.
+    Le panneau principal porte la luminance, avec la référence de forme réelle
+    si l'essai la connaît. Si l'état final contient rgb_counts, des panneaux
+    séparés montrent R, V, B et max(R,V,B), en indiquant lequel porte une
+    décision. L'abscisse conserve les intensités linéaires ; aucun panneau
+    d'effectifs linéaires n'est produit.
     Avec ``with_stars=True``, seuls les histogrammes finaux recomposés sont
     tracés ; sinon, la figure contient uniquement les états sans étoiles.
     Si cumulative_transfer est fourni, un panneau ajoute F(x)/x en ordonnée
@@ -857,9 +1029,11 @@ def histogram_figure(
     from matplotlib.figure import Figure
 
     annotation_text = ghs_annotation(report)
+    states = [report['recomposed_histogram']] if with_stars else report['histograms']
     # 9 points, interligne 1,2 et marge pour titre/légende : aucun encart tronqué.
     annotation_height = len(annotation_text.splitlines()) * 9 * 1.2 / 72 + 1.4
-    figure = Figure(figsize=(12, max(9 if report.get('cumulative_transfer') is not None else 6.5,
+    channel_panels = _channel_panels(report, states[-1])
+    figure = Figure(figsize=(20 if channel_panels else 12, max(17 if channel_panels else 9 if report.get('cumulative_transfer') is not None else 6.5,
                                      annotation_height)), constrained_layout=True)
     figure.suptitle(
         "Images finales avec étoiles recomposées"
@@ -868,10 +1042,14 @@ def histogram_figure(
     )
     FigureCanvasAgg(figure)
     transfer = report.get('cumulative_transfer')
-    grid = figure.add_gridspec(2 if transfer is not None else 1, 2, width_ratios=(2, 1))
-    axis = figure.add_subplot(grid[0, 0])
+    if channel_panels:
+        grid = figure.add_gridspec(1, 2, width_ratios=(3, 1))
+        panels = grid[0, 0].subgridspec(3, 6, height_ratios=(1.5, 1, 1))
+        axis = figure.add_subplot(panels[0, :])
+    else:
+        grid = figure.add_gridspec(2 if transfer is not None else 1, 2, width_ratios=(2, 1))
+        axis = figure.add_subplot(grid[0, 0])
     legend_handles = {}
-    states = report["histograms"]
     selection = sorted({0, len(states) // 2, len(states) - 1})
     curves = []
     population_label = 'Étoiles seules' if report.get('diagnostic_subject') == 'stars' else 'Sans étoiles'
@@ -889,7 +1067,7 @@ def histogram_figure(
             label = population_label + " — étape intermédiaire"
             color = DIAGNOSTIC_COLORS[1]
         if report.get('diagnostic_trial'):
-            label = 'Référence de la phase' if index == 0 else 'Essai évalué'
+            label = 'Entrée de la phase' if index == 0 else 'Essai évalué'
         curves.append((states[index]["counts"], label, color))
     if with_stars:
         curves.append((
@@ -910,7 +1088,8 @@ def histogram_figure(
     axis.set_ylim(.8 if report.get('diagnostic_subject') == 'stars' else 1,
                   max(10, maximum * 1.2, report.get('histogram_ymax', 0)))
     axis.set_yscale("log")
-    axis.set_title('Effectifs en échelle logarithmique')
+    axis.set_title('Luminance Y : pic, pentes et forme (décision)' if channel_panels
+                   else 'Effectifs en échelle logarithmique')
     axis.set_xlabel('Intensité Y')
     axis.set_xlim(0, 1)
     axis.set_ylabel('Nombre de pixels par classe')
@@ -943,8 +1122,9 @@ def histogram_figure(
                 yy = 10**(intercept+slope*xx)*profile['support']/len(curves[-1][0])
                 line, = axis.plot(xx, yy, color=colors[i], linewidth=2, marker='|')
                 legend_handles[f'Pente contrôlée {i+1} ({slope:.3g})'] = line
+        _draw_shape_decision(axis, report, profile, len(curves[-1][0]), legend_handles)
         floor = profile.get('regression_floor', {})
-        if floor.get('minimum_count', 0) > 0:
+        if floor.get('minimum_count', 0) > 0 and floor.get('channel') != 'max_rgb':
             target = floor['minimum_count']*floor['reference_bins']/len(curves[-1][0])
             line, = axis.plot([.8], [target], marker='x', color='white', linestyle='none', markersize=8)
             legend_handles['Seuil à 0,8'] = line
@@ -956,7 +1136,7 @@ def histogram_figure(
         x, y = transfer['x'], transfer['y']
         gain = CumulativeStretchTransform.multiplicative_gain(np.asarray(x), np.asarray(y))
         low, high = report['transfer_domain']
-        curve_axis = figure.add_subplot(grid[1, 0])
+        curve_axis = figure.add_subplot(panels[2, 3:] if channel_panels else grid[1, 0])
         stellar_envelope = transfer.get('scalar_role') == 'selected_star_neutral_envelope'
         curve_axis.plot(x, np.ma.array(gain, mask=~np.isfinite(gain)),
                         color='#ffd166', linewidth=1.3,
@@ -992,13 +1172,17 @@ def histogram_figure(
             note += ('\nEnveloppe maximale ; reproduction exacte : '
                      'recette et géométrie natives')
         curve_axis.text(.02, .96, note, transform=curve_axis.transAxes, va='top', fontsize=8)
-    annotation = figure.add_subplot(grid[:, 1] if transfer is not None else grid[0, 1])
+    annotation = figure.add_subplot(grid[:, 1] if transfer is not None and not channel_panels else grid[0, 1])
     annotation.set_axis_off()
     annotation.text(
         0.03, 0.98, annotation_text,
         transform=annotation.transAxes, va="top", fontsize=9,
         bbox={"boxstyle": "round,pad=0.7"},
     )
+    for index, panel in enumerate(channel_panels):
+        place = panels[1, 2*index:2*index+2] if index < 3 else panels[2, :3]
+        _draw_channel(figure.add_subplot(place), panel, states, profile,
+                      report.get('histogram_ymax', 0), with_stars=with_stars)
     figure.legend(
         handles=list(legend_handles.values()),
         labels=list(legend_handles),

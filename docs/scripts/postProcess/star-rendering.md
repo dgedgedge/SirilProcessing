@@ -187,8 +187,8 @@ compatibilité : elle produit la même courbe globale et ne réactive aucun
 traitement local. `--star-noise-sigma` vaut zéro par défaut ; les anciennes
 valeurs valides sont acceptées mais n'ont plus d'effet sur les pixels.
 
-Le rendu `conservative` utilise l'asinh lié à la luminosité, puis une
-transformation rationnelle des faibles intensités :
+Le rendu `conservative` utilise l'asinh lié à la luminosité, éventuellement
+suivi d'une transformation rationnelle des faibles intensités :
 
 ```text
 Yhuman = 0,2126 R + 0,7152 G + 0,0722 B
@@ -200,15 +200,123 @@ target(Y) = faint_boost * base(Y) / (1 + (faint_boost-1)*base(Y)/ceiling)
 Le mode couleur suit `--ghs-color-mode human|even`. Le gain lié est commun aux
 trois canaux. RGBBlend protège le plafond en mélangeant des courbes RGB
 ponctuelles lorsque nécessaire ; son calcul dépend uniquement du triplet RGB,
-jamais de sa position. Le plafond est 0,85, la force asinh 2 et le renforcement
-des faibles niveaux 5 par défaut. Ce rendu est un étirement asinh et une courbe
-d'intensité, même si la branche est rangée dans `03_ghs_stars`.
+jamais de sa position. Le plafond `--star-ceiling` vaut 0,85. Ce rendu est un
+étirement asinh et une courbe d'intensité, même si la branche est rangée dans
+`03_ghs_stars`.
+
+<a id="seuil-par-canal"></a>
+
+La courbe `asinh` emploie deux seuils distincts. La luminosité rendue vise
+toujours au plus `--star-ceiling` (0,85) : les cœurs blancs ne dépassent pas
+ce plafond. RGBBlend n'intervient que si un canal dépasse
+`--star-channel-ceiling` (**1** par défaut, compris entre `--star-ceiling` et
+1) et ne ramène ce canal qu'à ce seuil. Une étoile colorée peut donc avoir un
+canal entre 0,85 et 1 sans perdre sa saturation. Avec
+`--star-channel-ceiling` égal à `--star-ceiling`, RGBBlend reprend le seuil
+unique. Une valeur hors de `[--star-ceiling, 1]` arrête le rendu par une
+erreur. Le seuil est enregistré comme `channel_ceiling` dans le rapport et
+dans la recette rejouable. `--star-channel-ceiling`, comme
+`--star-asinh-max-widening` et `--star-asinh-bright-max-widening`, ne
+s'applique qu'à la courbe `asinh` et est ignoré avec `--star-curve quantile`,
+dont les canaux restent sous `--star-ceiling`.
+
+`--star-curve` choisit entre deux familles de courbes globales :
+
+- `asinh` (**défaut**) : asinh simple, sans renforcement des faibles niveaux
+  (`faint_boost = 1`, donc `target = base`), à la force la plus haute admise
+  par les gardes décrites ci-dessous ;
+- `quantile` : courbe précédente, à force `--star-strength` (2 par défaut),
+  renforcement `--star-faint-boost` (5 par défaut) et calibration sur la
+  répartition des pics (section suivante). Elle reste disponible sur demande.
+
+La branche AutoGHS (`StarStretchProcessor`) et le processeur stellaire
+autonome transmettent `--star-curve`, donc `asinh` par défaut. Un appel direct
+de `ConservativeStarRenderer.render` sans argument `curve` garde en revanche
+`curve='quantile'`. Les deux familles restent une seule courbe RGB globale,
+identique pour tous les pixels.
+
+<a id="courbe-asinh-simple"></a>
+
+### Courbe asinh simple (défaut)
+
+La force asinh est cherchée image par image, sans nom d'objet ni valeur par
+cible. Les forces `10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000,
+50000` sont essayées dans l'ordre jusqu'au premier refus. Deux moyennes
+géométriques affinent ensuite la limite entre la dernière force admise et la
+première refusée. Si la force 10 est déjà refusée, elle est divisée par deux
+jusqu'à 1 ; sans essai admis, la force 1 est retenue avec `limit_met: false`.
+
+Un essai est admis si les deux gardes suivantes sont respectées :
+
+1. **Élargissement des étoiles visibles** (`VisibleStarWidening`). Les pics
+   stellaires de l'entrée, à au moins 7 pixels du bord, sont triés par
+   maximum RGB linéaire ; les **16 plus brillants** sont exclus, car leur cœur
+   s'aplatit sous le plafond. Les autres sont répartis en trois groupes par
+   les quantiles 0,5 et 0,9 de ce pic linéaire, fixés une fois sur l'entrée.
+   Pour chaque étoile, le rayon de mi-hauteur du profil radial moyen (anneaux
+   entiers jusqu'à 7 pixels, fond pris sur l'anneau extérieur, interpolation
+   linéaire) est mesuré avant et après rendu. Seules les étoiles **visibles**
+   après rendu, de maximum RGB au moins 0,03 au pic, comptent. Un groupe publie
+   la médiane de ses rapports s'il compte au moins **5** étoiles visibles. Une
+   étoile visible dont le rayon avant ou après atteint la moitié de la fenêtre
+   (3,5 pixels), ou dont le profil rendu ne redescend pas à mi-hauteur, est
+   remesurée avant et après sur 15 pixels, la fenêtre de 7 pixels sous-estimant
+   son élargissement ; sans marge de 15 pixels dans l'image, elle est écartée
+   (`expanded_count`, `truncated_dropped`). La garde a deux limites. Le
+   maximum des médianes des groupes faible et moyen (champ `widening` de
+   l'essai) doit rester sous `--star-asinh-max-widening` (**1,3** par défaut,
+   au moins 1). La médiane du groupe le plus brillant, au-dessus du quantile
+   0,9 (champ `bright_widening`), doit rester sous
+   `--star-asinh-bright-max-widening` (**2** par défaut, au moins 1) : le cœur
+   de ces étoiles s'aplatit le premier sous le plafond ; sans médiane pour ce
+   groupe, cette limite n'est pas contrôlée. Si ni le groupe faible ni le
+   groupe moyen n'a de médiane (trop peu d'étoiles visibles), leur garde se
+   rabat sur la médiane des rapports FWHM axiaux de `profile_widths`, publiée
+   dans `widening` et comparée à `--star-asinh-max-widening`, même si le
+   groupe brillant est mesuré ; celui-ci garde sa propre limite. Le champ
+   `widening_source` de l'essai décrit cette mesure des faibles et moyennes :
+   `visible_stars`, `axial_fwhm`, ou null si aucune des deux n'existe.
+   L'essai n'est alors pas refusé pour ce motif, `width_measurable: false`
+   est consigné et `limit_met` vaut false si cet essai est retenu : la mesure
+   du seul groupe brillant ne suffit pas. La source peut changer d'un essai à l'autre d'une
+   même recherche, quand le nombre d'étoiles visibles franchit le minimum de
+   groupe ; chaque essai publie la sienne.
+2. **Fond de la couche**. Sur les pixels dont le maximum RGB d'entrée est sous
+   le seuil de bruit des pics (`max(10⁻⁵, plancher + 12 σ)`), le percentile 99
+   du maximum RGB rendu doit rester **≤ 0,003**. Au-delà, le résidu StarNet
+   devient un voile visible.
+
+Le nombre de pics au-dessus de 0,03 est publié pour chaque essai, sans piloter
+le choix. `--star-strength`, `--star-faint-boost`, `--star-histogram-strength`,
+`--star-boost-fraction`, `--star-stretch-max-width-ratio` et
+`--star-visible-fraction` n'interviennent pas dans cette courbe ; les
+[indicateurs d'apparence](stellar-appearance.md) restent calculés à titre
+indicatif.
+
+Le rapport `stars.json` expose `curve: asinh`, la force retenue,
+`channel_ceiling` et `asinh_search` : essais (force, élargissement
+`widening` des groupes faible et moyen, `bright_widening` du groupe brillant,
+médianes par groupe, niveau du fond, pics visibles, verdict), force retenue,
+limites `max_widening` et `bright_max_widening`, seuil et nombre de
+pixels de fond, `limit_met` et `stop_reason` (`strongest strength admissible`,
+`guard limit`, `reduced below grid` ou `weakest strength`). `visible_widening`
+détaille les groupes de la force retenue. Les largeurs axiales `fwhm`, `wings`
+et `skirt` sont publiées ; seule la médiane FWHM axiale pilote la garde, et
+seulement quand ni le groupe faible ni le groupe moyen ne compte 5 étoiles
+visibles. Le journal
+résume force, élargissement, niveau du fond et pics visibles. Les essais sont
+aussi enregistrés dans `histogram_trials/`. La recette est rejouable sans
+géométrie stellaire ; elle conserve `channel_ceiling`. Les seuils 1,3, 2 et
+0,003 sont des heuristiques de rendu,
+non une mesure de FWHM optique.
 
 <a id="adaptation-a-la-repartition-des-pics"></a>
 <a id="adaptation-à-la-répartition-des-pics"></a>
+<a id="calibration-de-la-courbe-globale"></a>
 
-### Calibration de la courbe globale
+### Calibration de la courbe globale (`--star-curve quantile`)
 
+Cette section ne concerne que la courbe `quantile`.
 `--star-histogram-strength 1` autorise une courbe monotone de quantiles,
 calibrée sur la distribution des amplitudes des pics. Le quantile
 `--star-boost-fraction 0.25` fixe son raccord entre intensités faibles et
@@ -249,7 +357,12 @@ Dans `06_autoghs/03_ghs_stars/` (ou `03_ghs_stars/` à côté du rapport autonom
 - l'histogramme de tous les pixels positifs en maximum RGB, axes X et Y log ;
 - l'histogramme des amplitudes des pics aux mêmes positions, axes X et Y log ;
 - un encart : objectif, effectif candidat, dépassements du seuil 0,03 pour le
-  linéaire/le gain fixe/le rendu adapté, essais, force retenue et FWHM.
+  linéaire/le gain fixe/le rendu adapté, essais, force retenue et FWHM. Avec
+  la courbe `asinh`, une ligne résume la force retenue, les limites
+  d'élargissement des groupes faible et moyen puis des brillantes, et celle du
+  fond, puis chaque essai : force, pics ≥ 0,03, élargissement des faibles et
+  moyennes (`?` s'il n'est pas mesurable), élargissement des brillantes s'il
+  est mesuré, et refus éventuel.
   Ce diagnostic ne dépend pas du fond ni de la recomposition.
 
 Les zéros sont exclus des axes logarithmiques et leur fraction est affichée.
@@ -326,7 +439,14 @@ Références : [StarNet Siril](https://siril.readthedocs.io/en/stable/processing
 Les tests de `test_stellar_contrast.py` vérifient un fond non nul laissé
 inchangé, les profils gaussiens faibles et brillants, la couleur RGB, les
 recouvrements, les exclusions et la reproduction exacte de la recette.
-Les rendus réels sont comparés sur les mêmes couches StarNet et les mêmes
+`test_star_asinh.py` vérifie que la courbe `asinh` retient la force la plus
+haute sous la garde d'élargissement, qu'une limite plus souple autorise une
+force supérieure, que le voile du fond borne la force, le refus des réglages
+invalides et l'exclusion des étoiles les plus brillantes ou invisibles par
+la garde. Ils vérifient aussi la limite propre au groupe brillant, le repli axial
+quand seul ce groupe est mesuré, que les
+cœurs blancs restent sous la luminosité plafond avec un seuil par canal de 1,
+et l'enregistrement puis le rejeu de `channel_ceiling`. Les rendus réels sont comparés sur les mêmes couches StarNet et les mêmes
 fonds GHS ; cette vérification ne valide pas une nouvelle séparation StarNet.
 Les sources et les FITS scientifiques restent inchangés.
 
@@ -335,8 +455,9 @@ Les sources et les FITS scientifiques restent inchangés.
 Les [indicateurs d'apparence stellaire](stellar-appearance.md) mesurent un objectif
 non bloquant d'au moins 30 % de candidats visibles par contraste local,
 le diamètre apparent, la pente de transition et l'étendue de la jupe. Ils
-figurent dans `appearance_quality` et dans le diagnostic PNG. La visibilité
-guide désormais le choix de la courbe globale via `--star-visible-fraction` ;
+figurent dans `appearance_quality` et dans le diagnostic PNG. Avec la courbe
+`quantile`, la visibilité guide le choix de la courbe globale via
+`--star-visible-fraction` ; avec `asinh`, elle reste indicative. Pour `quantile`,
 les nouvelles courbes sont contrôlées en finesse et ailes par groupes de
 luminosité. La FWHM reste protégée par un plancher dur de 0,90 ; pour les ailes
 et la jupe, les rapports entre 0,60 et 0,90 coûtent une pénalité progressive,

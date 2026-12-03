@@ -9,12 +9,13 @@ pendant la recherche. Voir docs/scripts/postProcess/ghs-histogram-shape.md.
 from __future__ import annotations
 
 import argparse
+import math
 from copy import deepcopy
 from functools import lru_cache
 
 import numpy as np
 
-from lib.ghs_linear_histogram import linear_histogram_profile
+from lib.ghs_linear_histogram import add_regression_floor_objective, linear_histogram_profile
 from lib.ghs_log_histogram import HISTOGRAM_BINS, MIN_BIN_COUNT
 from lib.type_defs import JSONReport
 from lib.ghs_render_quality import HistogramRenderQuality, QUALITY_SELECTION_POLICY
@@ -195,6 +196,108 @@ def low_light_mode_profile(counts: np.ndarray) -> JSONReport:
     return report
 
 
+def _density_nodes(
+    values: np.ndarray, start: int, support: float,
+) -> tuple[list[tuple[float, float, float]], int]:
+    """Regroupe les classes rares après start jusqu'à la première lacune du support.
+
+    Retourne les nœuds (intensité, log10 densité, population) et la classe qui
+    suit le dernier. Aucun effectif n'est ajouté : moins de MIN_BIN_COUNT pixels
+    sur MAX_GROUP_BINS classes termine le support.
+    """
+    index, stop = start, int(.875*HISTOGRAM_BINS)
+    nodes = []
+    while index < stop:
+        end = index+1
+        while values[index:end].sum() < GROUP_POPULATION and end < min(index+MAX_GROUP_BINS, stop):
+            end += 1
+        population = float(values[index:end].sum())
+        if population < MIN_BIN_COUNT:
+            break
+        density = population*HISTOGRAM_BINS/((end-index)*support)
+        nodes.append(((index+end)/(2*HISTOGRAM_BINS), np.log10(density), population))
+        index = end
+    return nodes, index
+
+
+def reference_level_profile(
+    counts: np.ndarray, smoothing: float = DEFAULT_SMOOTHING,
+) -> JSONReport:
+    """Mesure seulement le niveau lissé à 0,8, sans découpage de forme.
+
+    counts contient 128 effectifs finis, positifs ou nuls, sur [0,1]. Même
+    regroupement et même spline que piecewise_histogram_profile, depuis la
+    sortie du pic dominant. Le résultat alimente add_regression_floor_objective ;
+    measurable vaut False sans support suffisant, jamais un niveau inventé.
+    """
+    values = np.asarray(counts, dtype=np.float64)
+    if values.shape != (HISTOGRAM_BINS,) or not np.isfinite(values).all() or np.any(values < 0):
+        raise ValueError('Effectifs invalides pour le niveau GHS')
+    if not np.isfinite(smoothing) or not 1e-8 <= smoothing <= .1:
+        raise ValueError('ghs-shape-smoothing doit être dans [1e-8,0.1]')
+    support = float(values.sum())
+    result: JSONReport = dict(model='piecewise', measurable=False, support=support,
+                              reference_covered=False, reference_log_density=None,
+                              line_start=None, line_end=None, score=-1., objective='level')
+    if not support:
+        return result
+    start = int(np.argmax(np.convolve(values, [.25, .5, .25], mode='same')))+1
+    nodes, _ = _density_nodes(values, start, support)
+    if nodes:
+        result.update(line_start=nodes[0][0], line_end=nodes[-1][0])
+    if len(nodes) < 8:
+        return result
+    from scipy.interpolate import make_smoothing_spline
+    x, y, populations = np.asarray(nodes).T
+    spline = make_smoothing_spline(x, y, w=populations/(populations+16), lam=smoothing)
+    covered = bool(x[0] <= .8 <= x[-1])
+    result.update(measurable=True, reference_covered=covered, score=0.,
+                  reference_log_density=float(spline(.8)) if covered else None)
+    return result
+
+
+def with_brightest_channel_level(
+    profile: JSONReport, counts: np.ndarray, saturated_fraction: float,
+    *, reference_bins: int, population_scale: float = 1., minimum_count: float,
+    smoothing: float = DEFAULT_SMOOTHING,
+) -> JSONReport:
+    """Remplace le niveau à 0,8 de Y par celui du canal le plus lumineux.
+
+    Parameters
+    ----------
+    profile : JSONReport
+        Profil de luminance avec son regression_floor, non modifié.
+    counts : numpy.ndarray
+        128 effectifs de max(R,G,B) par pixel actif, sur [0,1].
+    saturated_fraction : float
+        Part des pixels actifs dont max(R,G,B) atteint SATURATION_LEVEL, dans [0,1].
+    reference_bins, population_scale, minimum_count, smoothing
+        Mêmes unités que add_regression_floor_objective.
+
+    Returns
+    -------
+    JSONReport
+        Copie dont regression_floor porte channel='max_rgb', support_end et
+        saturated_fraction ; luminance_regression_floor garde la mesure sur Y.
+        Une nébuleuse presque monochrome ne peut pas atteindre 0,8 en Y : ce
+        canal mesure l'étalement réellement disponible avant saturation.
+
+    Raises
+    ------
+    ValueError
+        Effectifs ou fraction saturée invalides.
+    """
+    if not math.isfinite(saturated_fraction) or not 0 <= saturated_fraction <= 1:
+        raise ValueError('Fraction saturée GHS invalide')
+    level = reference_level_profile(counts, smoothing)
+    floor = add_regression_floor_objective(
+        level, reference_bins, population_scale, minimum_count)['regression_floor']
+    floor.update(channel='max_rgb', support_end=level['line_end'],
+                 saturated_fraction=float(saturated_fraction))
+    return dict(profile, regression_floor=floor,
+                luminance_regression_floor=profile.get('regression_floor'))
+
+
 def piecewise_histogram_profile(
     counts: np.ndarray, tolerance: float = .05,
     smoothing: float = DEFAULT_SMOOTHING,
@@ -223,6 +326,8 @@ def piecewise_histogram_profile(
         le pic dominant, pour détecter un nouveau mode masquant ce creux.
         initial_peak mesure la remontée locale en fraction du sommet, avant
         la première classe sous 10 % de celui-ci, indépendamment de la spline.
+        Son champ fall_width est la distance en intensité du sommet à ce seuil,
+        interpolée en log ; None si les effectifs ne passent jamais dessous.
         low_light_modes couvre tout le premier quart, même après un creux profond.
     """
     if not np.isfinite(smoothing) or not 1e-8 <= smoothing <= .1:
@@ -254,26 +359,23 @@ def piecewise_histogram_profile(
     below = np.flatnonzero(local_counts[start:] < INITIAL_PEAK_FRACTION*peak_height)
     peak_end = start+int(below[0]) if below.size else HISTOGRAM_BINS
     peak_values = local_counts[mode:peak_end]
+    fall_width = None
+    if below.size:
+        # Le dernier effectif est au moins au seuil, le suivant strictement dessous.
+        # Un effectif nul est ramené à 1e-12 du sommet : la pente reste finie.
+        levels = np.log10(np.maximum(local_counts[peak_end-1:peak_end+1]/peak_height, 1e-12))
+        crossing = (levels[0]-math.log10(INITIAL_PEAK_FRACTION))/(levels[0]-levels[1])
+        fall_width = float((peak_end-1-mode+crossing)/HISTOGRAM_BINS)
     result['initial_peak'] = dict(
         method='local_smoothed_counts', start=(mode+.5)/HISTOGRAM_BINS,
         end=peak_end/HISTOGRAM_BINS, minimum_peak_fraction=INITIAL_PEAK_FRACTION,
+        fall_width=fall_width,
         secondary_rise_fraction=float(
             np.max(peak_values-np.minimum.accumulate(peak_values))/peak_height,
         ),
     )
     result.update(peak_exit=start/HISTOGRAM_BINS, peak_exit_method='after_peak')
-    index, stop = start, int(.875*HISTOGRAM_BINS)
-    nodes = []
-    while index < stop:
-        end = index+1
-        while values[index:end].sum() < GROUP_POPULATION and end < min(index+MAX_GROUP_BINS, stop):
-            end += 1
-        population = float(values[index:end].sum())
-        if population < MIN_BIN_COUNT:
-            break
-        density = population*HISTOGRAM_BINS/((end-index)*support)
-        nodes.append(((index+end)/(2*HISTOGRAM_BINS), np.log10(density), population))
-        index = end
+    nodes, index = _density_nodes(values, start, support)
     result.update(support_span=(index-start)/HISTOGRAM_BINS,
                   score=-1+(index-start)/HISTOGRAM_BINS)
     if len(nodes) < 8 or index-start < 20:

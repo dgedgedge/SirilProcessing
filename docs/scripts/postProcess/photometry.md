@@ -39,13 +39,35 @@ catalogue distant et la première installation des données SPCC nécessitent le
 
 L'[installateur de ressources](../install_dependances/resources.md#31-catalogue-spectral-spcc-complet)
 prépare par défaut le catalogue spectral régional, sauf `--disable-gaia` ou
-`--disable-gaia-spcc`. Une fois les fichiers de la couverture choisie vérifiés, le programme sélectionne
-automatiquement `spcc -catalog=localgaia` et fournit son dossier dans des
-préférences temporaires, sans modifier Siril. Un cache d'index HTTP seul ne
-suffit pas. Le rapport indique `local_spcc_catalogue` et la commande réellement
-utilisée. La vérification locale n'effectue aucune demande de mise à jour réseau.
-Le nord céleste est installé par défaut ; pour un champ hors de la couverture
-locale, compléter les régions avec `--gaia-spcc-coverage south` ou `all`.
+`--disable-gaia-spcc`. Le programme sélectionne automatiquement
+`spcc -catalog=localgaia` et fournit son dossier dans des préférences
+temporaires, sans modifier Siril, seulement si deux conditions sont réunies :
+
+- les fichiers de la sélection installée (`north`, `south`, `remaining` ou
+  `all`) sont vérifiés ;
+- chaque région HEALpix (NSIDE=2, NESTED) que SPCC interrogera pour ce champ
+  appartient à cette sélection, ou son fichier est présent dans le même
+  dossier et vérifié (taille et SHA-256).
+
+Le champ est un cône centré sur l'image, de rayon égal à deux fois la
+demi-diagonale lue dans le WCS de l'image d'entrée, plus 0,5°. Sans WCS
+exploitable dans l'en-tête d'entrée, le ciel entier (`all`) est exigé. Si une
+région manque, le journal indique la sélection et les régions absentes, et la
+commande garde le catalogue demandé, `spcc -catalog=gaia` par défaut : le
+catalogue Gaia en ligne est utilisé, ce qui demande le réseau. Un cache d'index HTTP seul ne suffit pas. Le rapport
+indique `local_spcc_catalogue`, les régions du champ `spcc_field_regions` et la
+commande réellement utilisée. La vérification locale n'effectue aucune demande
+de mise à jour réseau.
+
+L'installation retient le nord céleste (`north`) par défaut, avec les huit
+régions qui traversent l'équateur. Une cible plus australe ne trouve alors pas
+sa région localement et passe par Gaia en ligne :
+M30 (déclinaison −23°) demande ainsi la région 47, absente de `north`. Pour
+traiter ces champs hors ligne, étendre la couverture avec
+`--gaia-spcc-coverage remaining`, `south` ou `all`. Les régions du nord déjà
+vérifiées restent utilisables après une extension, même si seule la dernière
+sélection installée est enregistrée. Voir [la couverture
+spectrale](../install_dependances/resources.md#31-catalogue-spectral-spcc-complet).
 L'[installateur commun](../install_dependances/README.md) propose
 `--assets-only --no-models --with-gaia` pour acquérir les deux catalogues,
 avec réutilisation des fichiers Siril conformes et des téléchargements partiels.

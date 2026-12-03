@@ -25,6 +25,7 @@ def rgb(tmp_path):
 def fake_siril(monkeypatch, rgb):
     monkeypatch.setattr('lib.resource_cache.ResourceCache.find_gaia', lambda self: None)
     monkeypatch.setattr('lib.resource_cache.ResourceCache.find_spcc', lambda self: None)
+    monkeypatch.setattr('lib.resource_cache.ResourceCache.find_spcc_selection', lambda self: None)
     runner = Mock()
 
     def run(script, working_dir, name, **kwargs):
@@ -151,6 +152,20 @@ def test_invalid_options(rgb, tmp_path, options, fake_siril):
 def test_monochrome_rejected(tmp_path, fake_siril):
     image = tmp_path / 'mono.fit'
     fits.writeto(image, np.zeros((20, 20)))
+    with pytest.raises(ValueError, match='RGB'):
+        PhotometricColorCalibrator().post_process(image, tmp_path / 'report.json')
+    fake_siril[0].assert_not_called()
+
+
+def test_monochrome_with_wcs_rejected_explicitly(tmp_path, fake_siril):
+    """Une image mono résolue reçoit le message RGB, pas une erreur de géométrie."""
+    wcs = WCS(naxis=2)
+    wcs.wcs.crpix = [10, 10]
+    wcs.wcs.crval = [325.08, -23.2]
+    wcs.wcs.cdelt = [-0.001, 0.001]
+    wcs.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+    image = tmp_path / 'mono_wcs.fit'
+    fits.writeto(image, np.zeros((20, 20)), wcs.to_header())
     with pytest.raises(ValueError, match='RGB'):
         PhotometricColorCalibrator().post_process(image, tmp_path / 'report.json')
     fake_siril[0].assert_not_called()
@@ -495,7 +510,8 @@ def test_complete_spcc_cache_selects_local_without_altering_user_preferences(
     from lib.star_separation import StarNetSeparator
 
     cached = tmp_path / 'spectral'
-    monkeypatch.setattr(ResourceCache, 'find_spcc', lambda self: cached)
+    # Image sans WCS : le champ est inconnu, seule une couverture complète sert.
+    monkeypatch.setattr(ResourceCache, 'find_spcc_selection', lambda self: (cached, 'all'))
     preferences = configparser.ConfigParser()
     preferences['core'] = {'catalogue_gaia_photo': 'old', 'other_setting': 'kept'}
     original = tmp_path / 'preferences.ini'
@@ -510,6 +526,32 @@ def test_complete_spcc_cache_selects_local_without_altering_user_preferences(
     assert saved['core']['catalogue_gaia_photo'] == str(cached)
     assert saved['core']['other_setting'] == 'kept'
     assert original.read_text() == 'untouched'
+    assert result['spcc_field_regions'] == list(range(48))
+
+
+@pytest.mark.parametrize(('dec', 'coverage', 'catalogue'), [
+    (-23.2, 'north', 'gaia'), (-23.2, 'all', 'localgaia'), (47.2, 'north', 'localgaia'),
+])
+def test_partial_spcc_cache_is_used_only_inside_its_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_siril,
+    dec: float, coverage: str, catalogue: str,
+) -> None:
+    """Le champ lu dans le WCS décide : une cible australe quitte le cache nord."""
+    from lib.resource_cache import ResourceCache
+
+    wcs = WCS(naxis=2)
+    wcs.wcs.crpix = [10.5, 10.5]
+    wcs.wcs.crval = [325.08 if dec < 0 else 202.47, dec]
+    wcs.wcs.cdelt = [-0.03, 0.03]
+    wcs.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+    image = tmp_path / 'solved.fit'
+    fits.writeto(image, np.ones((3, 20, 20), dtype=np.float32), wcs.to_header())
+    cached = tmp_path / 'spectral'
+    monkeypatch.setattr(ResourceCache, 'find_spcc_selection', lambda self: (cached, coverage))
+    result = PhotometricColorCalibrator().post_process(image, tmp_path / 'report.json', arguments())
+    assert result['spcc_command'].startswith(f'spcc -catalog={catalogue} ')
+    assert result['spcc_field_regions'] == ([47] if dec < 0 else [10])
+    assert result['local_spcc_catalogue'] == (str(cached) if catalogue == 'localgaia' else None)
 
 
 @pytest.mark.parametrize('directory_name', ['', '.', '..', '../source', '/tmp/source', 'nested/work'])

@@ -659,7 +659,8 @@ Le [classement final par morceaux](ghs-histogram-shape.md#13-conservation-de-la-
 plafonne le bonus contraste/bruit à 100 % et pénalise progressivement les bosses,
 les déformations et la compression brillante. Les objectifs lumineux restent
 secondaires ; le déplacement du pic départage les scores égaux. Les réglages
-`--ghs-quality-cnr-floor` (0,9) et `--ghs-quality-tail-bonus` (0,1) respectent la
+`--ghs-quality-cnr-floor` (0,9), `--ghs-quality-tail-bonus` (0,1) et
+`--ghs-quality-object-target` (0,1, séparation objet-ciel visée) respectent la
 priorité CLI > configuration > défauts. Les encarts détaillent le score, y compris les bosses du pic mesurées
 indépendamment de la spline globale. Le recalage BP précède les évaluations ;
 son budget compte la perte d'un canal RGB par pixel, tandis que le graphique

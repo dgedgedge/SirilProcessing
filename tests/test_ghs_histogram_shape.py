@@ -470,6 +470,10 @@ def test_branch_search_can_continue_a_lesser_ranked_parent_towards_complete_targ
                        line_end=base['line_end']+shift, test_stage=stage)
         return profile
 
+    def keep_level(profile: JSONReport, *args: object, **kwargs: object) -> JSONReport:
+        """Conserve le niveau simulé, au lieu de mesurer le canal le plus lumineux."""
+        return profile
+
     def floor(profile: JSONReport, *args: object) -> JSONReport:
         """Le niveau cible n'est atteint qu'après le parent initialement second."""
         result = dict(profile)
@@ -504,6 +508,7 @@ def test_branch_search_can_continue_a_lesser_ranked_parent_towards_complete_targ
     monkeypatch.setattr(module.HistogramRenderQuality, 'attach', staticmethod(controlled_grade))
     monkeypatch.setattr(module, 'piecewise_histogram_profile', profiles)
     monkeypatch.setattr(module, 'add_regression_floor_objective', floor)
+    monkeypatch.setattr(module, 'with_brightest_channel_level', keep_level)
     monkeypatch.setattr(ShapeGHSProcessor, 'candidate_parameters', staticmethod(parameters))
     monkeypatch.setattr(ShapeGHSProcessor, 'transform_candidate', staticmethod(transform))
     monkeypatch.setattr(ShapeGHSProcessor, 'peak_gap_parameters', staticmethod(lambda records: []))
@@ -540,6 +545,20 @@ def test_profile_measures_the_valley_before_a_displaced_dominant_peak() -> None:
     displaced = piecewise_histogram_profile(counts)
     assert displaced['peak'] > clean['peak']
     assert displaced['prepeak_valley_dex'] > clean['prepeak_valley_dex']+1
+
+
+def test_initial_peak_width_is_interpolated_at_a_tenth_of_the_summit() -> None:
+    """Une chute log-linéaire connue donne une largeur à mieux qu'une classe."""
+    for decades_per_bin in (.1, .13, .3):
+        bins = np.arange(128)
+        counts = np.where(bins >= 4, 1e6*10.**(-decades_per_bin*(bins-4)), 0.)
+        peak = piecewise_histogram_profile(counts)['initial_peak']
+        # Le noyau [1,2,1]/4 garde la pente, et peut déplacer le sommet tronqué.
+        smooth = np.convolve(counts, [.25, .5, .25], mode='same')
+        mode = round(peak['start']*128-.5)
+        last = mode+1
+        expected = (1+(1+np.log10(smooth[last]/smooth[mode]))/decades_per_bin)/128
+        assert peak['fall_width'] == pytest.approx(expected, rel=1e-9)
 
 
 def test_local_initial_peak_detects_a_second_bump() -> None:
@@ -768,3 +787,33 @@ def test_controlled_slopes_are_drawn(
                                                 profile=profile, shape_preservation=audit)), path)
     assert path.is_file()
     assert len([label for label in captured if label.startswith('Pente contrôlée')]) == 5
+
+
+def test_reference_level_profile_matches_the_full_profile() -> None:
+    """Le niveau rapide reprend exactement la spline du profil complet."""
+    from lib.ghs_histogram_shape import reference_level_profile
+
+    counts = curved_counts()
+    full, level = piecewise_histogram_profile(counts), reference_level_profile(counts)
+    assert level['reference_covered'] == full['reference_covered']
+    assert level['reference_log_density'] == pytest.approx(full['reference_log_density'])
+    assert level['line_end'] == pytest.approx(full['line_end'])
+    assert not reference_level_profile(np.zeros(128))['measurable']
+    with pytest.raises(ValueError, match='niveau'):
+        reference_level_profile(np.full(128, np.nan))
+
+
+def test_brightest_channel_level_replaces_luminance_without_losing_it() -> None:
+    """Le niveau décidé porte sur max(R,G,B) ; celui de Y reste consigné."""
+    from lib.ghs_histogram_shape import with_brightest_channel_level
+
+    profile = dict(regression_floor=dict(achieved=False))
+    result = with_brightest_channel_level(
+        profile, curved_counts(), .001, reference_bins=4096, minimum_count=10.)
+    assert result['regression_floor']['channel'] == 'max_rgb'
+    assert result['regression_floor']['saturated_fraction'] == .001
+    assert result['luminance_regression_floor'] == dict(achieved=False)
+    assert 'channel' not in profile['regression_floor']
+    with pytest.raises(ValueError, match='saturée'):
+        with_brightest_channel_level(profile, curved_counts(), 2., reference_bins=4096,
+                                     minimum_count=10.)

@@ -38,7 +38,7 @@ photométrie utilisent ce même gestionnaire.
 | `graxpert_model(provider=None)` | Préparer le modèle vérifié, éventuellement avec le fournisseur déjà configuré du calcul |
 | `find_graxpert()` | Détecter un modèle local pour l'activation automatique, sans téléchargement |
 | `gaia_astrometry(directory=None, acquire=False)` | Trouver le catalogue vérifié ou autoriser son installation |
-| `gaia_spcc(directory=None, acquire=False, coverage=None)` | Trouver les régions vérifiées ou installer la couverture choisie |
+| `gaia_spcc(directory=None, acquire=False, coverage=None, regions=None)` | Trouver les régions vérifiées ou installer la couverture choisie ; avec `regions`, ne retenir le cache que si chacune est dans sa sélection ou présente et vérifiée |
 | `file_checksum` / `matches` | Contrôler empreinte, taille en octets et présence par blocs de 1 Mio |
 
 Les adaptateurs `cosmic_clarity.models`, `GraXpertModels`,
@@ -154,6 +154,13 @@ sud céleste et nécessitent d'étendre les données. Voir la
 ./bin/install_dependances.sh --assets-only --disable-models --gaia-spcc-coverage all
 ```
 
+`spcc-location.json` n'enregistre que la dernière sélection installée. Après
+`remaining` (ou `south`) sur un nord existant, les fichiers du nord restent
+dans le dossier et servent encore : le choix du catalogue local accepte une
+région hors de la sélection enregistrée si son fichier est présent et vérifié
+(taille et SHA-256). `all` réutilise de même les fichiers déjà vérifiés et
+n'acquiert que les régions manquantes.
+
 Les intersections nord/sud ont été vérifiées indépendamment avec les centres
 et contours de `astropy_healpix` installé dans l'environnement Siril. Aucune
 nouvelle dépendance n'est nécessaire à l'installateur pour ces ensembles fixes.
@@ -196,15 +203,31 @@ contrôle toutes les régions de cette couverture avant de proposer le catalogue
 local, sans requête HTTP. Cette vérification relit les fichiers par blocs
 (environ 10,49 Go pour le nord, 20,87 Go pour all) ; sa durée dépend du stockage. Le pointeur seul
 ne vaut pas certificat et une sélection incomplète ou altérée n'est pas choisie.
-Le catalogue local n'est utilisable que pour les zones effectivement installées ;
-Siril peut refuser un champ nécessitant une région absente.
+`ResourceCache.find_spcc_selection` retourne en plus le nom de la sélection
+vérifiée.
 
-La photométrie sélectionne alors automatiquement `spcc -catalog=localgaia` et
+Le catalogue local ne sert qu'aux zones effectivement installées : Siril
+échoue sur un champ qui demande une région absente. La photométrie calcule donc
+les régions du champ (`GaiaSPCCInstaller.field_regions`, cône de deux
+demi-diagonales du WCS plus 0,5° ; ciel entier sans WCS) et les transmet à
+`ResourceManager.gaia_spcc(regions=...)`. Une région hors de la sélection
+vérifiée est acceptée si son fichier est présent dans le même dossier et
+vérifié (taille et SHA-256) ; cette relecture ne porte que sur les régions
+concernées. S'il reste une région manquante, le gestionnaire la journalise et
+ne propose pas le cache : la photométrie garde le catalogue Gaia en ligne. Avec la sélection `north`
+installée par défaut, une cible du sud céleste passe ainsi par le réseau ;
+`--gaia-spcc-coverage remaining`, `south` ou `all` étendent la couverture.
+`GaiaSPCCInstaller.region_of` calcule la région HEALpix sans dépendance
+`healpy` ; pour M30 (ascension droite 325,09°, déclinaison −23,18°), le champ
+donne la seule région 47, qui appartient à `south` et non à `north`.
+
+Si le champ est couvert, la photométrie sélectionne automatiquement
+`spcc -catalog=localgaia` et
 transmet `core.catalogue_gaia_photo` dans une copie temporaire des préférences,
 indépendamment du catalogue astrométrique. Le fichier utilisateur reste intact.
 Le cache d'index HTTP de Siril n'est pas assimilé aux 48 fichiers de spectres.
-Sans couverture locale vérifiée dans le cache du projet, le comportement précédent est
-conservé. Les recherches de noms et les profils instrumentaux Siril restent
+Sans couverture locale vérifiée du champ dans le cache du projet, le
+catalogue Gaia en ligne est conservé. Les recherches de noms et les profils instrumentaux Siril restent
 des ressources distinctes ; installer les catalogues ne garantit pas à lui seul
 qu'un pipeline entier fonctionne sans réseau.
 
@@ -252,8 +275,11 @@ des manifestes des moteurs, sans téléchargement réseau si leur cache est vali
 Les tests `test_gaia_spcc.py` vérifient sur de vraies archives miniatures la
 réutilisation sans réseau, les importations, la reprise HTTP, le redémarrage
 si Range est ignoré, les réponses incohérentes, les empreintes et le manque
-d'espace. Les tests photométriques vérifient la sélection SPCC locale et les
-préférences isolées. Un fichier réel déjà installé (région 0) a été comparé avec
+d'espace, ainsi que le calcul des régions HEALpix d'un champ. Les tests
+photométriques vérifient la sélection SPCC locale, le recours à Gaia en ligne
+pour un champ hors de la sélection et les préférences isolées.
+`test_resource_manager.py` vérifie aussi qu'après `north` puis `remaining`, les
+régions du nord présentes et vérifiées restent servies. Un fichier réel déjà installé (région 0) a été comparé avec
 succès au SHA-256 du manifeste. Le téléchargement complet des 48 régions et
 une calibration SPCC réelle hors ligne ne sont pas validés par ces seuls essais.
 

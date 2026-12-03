@@ -27,13 +27,15 @@ MONOTONE_BRIGHT_PROTECTION = 'monotone_cap_v1'
 
 def asinh_rgb(
     data: np.ndarray, strength: float, ceiling: float, faint_boost: float,
-    color_mode: str = 'human',
+    color_mode: str = 'human', channel_ceiling: float | None = None,
 ) -> np.ndarray:
     """Applique un asinh lié à la luminance avec RGBBlend sous le plafond.
 
     ``human`` emploie le proxy Rec.709 déjà utilisé par GHS ; ``even`` emploie
-    la moyenne RGB. Le gain lié préserve les rapports des canaux tant qu'aucun
-    ne dépasse ``ceiling``. Dans ce cas seulement, RGBBlend mélange avec les
+    la moyenne RGB. La luminance rendue ne dépasse pas ``ceiling``. Le gain
+    lié préserve les rapports des canaux tant qu'aucun ne dépasse
+    ``channel_ceiling`` (``ceiling`` par défaut). Dans ce cas seulement,
+    RGBBlend ramène le canal le plus fort à ce seuil en mélangeant avec les
     trois courbes indépendantes, selon la même construction que ``ghs_rgb``.
     La balance SPCC/PCC doit donc être appliquée aux pixels avant cet appel.
 
@@ -49,12 +51,24 @@ def asinh_rgb(
         Renforcement rationnel des faibles intensités, au moins égal à un.
     color_mode : str, optional
         ``human`` ou ``even``.
+    channel_ceiling : float or None, optional
+        Seuil par canal de RGBBlend, dans ``[ceiling, 1]`` ; None vaut
+        ``ceiling``. Un seuil supérieur garde la saturation des étoiles
+        colorées sans relever les étoiles blanches au-delà de ``ceiling``.
 
     Returns
     -------
     np.ndarray
-        RGB de même dtype, fini et borné dans ``[0, ceiling]``.
+        RGB de même dtype, fini et borné dans ``[0, channel_ceiling]``.
+
+    Raises
+    ------
+    ValueError
+        Seuil par canal hors de ``[ceiling, 1]``.
     """
+    limit = ceiling if channel_ceiling is None else float(channel_ceiling)
+    if not np.isfinite(limit) or not ceiling <= limit <= 1:
+        raise ValueError('Plafond stellaire par canal hors de [plafond, 1]')
     values = np.asarray(data)
     light = stellar_luminance(values, color_mode)
 
@@ -73,14 +87,14 @@ def asinh_rgb(
     independent = transfer(values)
     difference = linked - independent
     ratios = np.where(
-        linked > ceiling,
-        (ceiling - independent) / np.maximum(difference, 1e-30),
+        linked > limit,
+        (limit - independent) / np.maximum(difference, 1e-30),
         1,
     )
     weight = np.clip(ratios.min(axis=0), 0, 1)
     result = weight[None] * linked + (1 - weight[None]) * independent
     result = np.where((values > 0) & (result == 0), values, result)
-    return np.clip(result, 0, ceiling).astype(values.dtype, copy=False)
+    return np.clip(result, 0, limit).astype(values.dtype, copy=False)
 
 
 def stellar_luminance(data: np.ndarray, color_mode: str = 'human') -> np.ndarray:
@@ -202,16 +216,20 @@ def stellar_operation(parameters: JSONReport, balance: JSONReport | None = None)
     selection = deepcopy(parameters.get('boost_selection', {'mode': 'all'}))
     if selection.get('mode') == 'contrast_profiles':
         selection.pop('profile_checks', None)  # Audit sans effet sur le rejeu.
-    return dict(kind='stars', strength=float(parameters['strength']),
-                ceiling=float(parameters['ceiling']), faint_boost=float(parameters['faint_boost']),
-                noise_threshold=float(
-                    parameters.get('noise_suppression', {}).get('threshold', 0.)),
-                histogram_strength=float(parameters.get('histogram_strength',
-                    balance.get('accepted_strength', 0.))),
-                color_mode=parameters.get('color_mode'),
-                knots=deepcopy(balance.get('input_knots', [])),
-                levels=deepcopy(balance.get('target_knots', [])),
-                boost_selection=selection)
+    operation = dict(kind='stars', strength=float(parameters['strength']),
+                     ceiling=float(parameters['ceiling']),
+                     faint_boost=float(parameters['faint_boost']),
+                     noise_threshold=float(
+                         parameters.get('noise_suppression', {}).get('threshold', 0.)),
+                     histogram_strength=float(parameters.get(
+                         'histogram_strength', balance.get('accepted_strength', 0.))),
+                     color_mode=parameters.get('color_mode'),
+                     knots=deepcopy(balance.get('input_knots', [])),
+                     levels=deepcopy(balance.get('target_knots', [])),
+                     boost_selection=selection)
+    if parameters.get('channel_ceiling') is not None:
+        operation['channel_ceiling'] = float(parameters['channel_ceiling'])
+    return operation
 
 
 class CumulativeStretchTransform:
@@ -292,7 +310,8 @@ class CumulativeStretchTransform:
                     target = boost*target/(1+(boost-1)*target/ceiling)
                     base = None
                 else:
-                    base = asinh_rgb(output, strength, ceiling, boost, color_mode)
+                    base = asinh_rgb(output, strength, ceiling, boost, color_mode,
+                                     operation.get('channel_ceiling'))
                     target = base.max(axis=0)
                 fraction = operation.get('histogram_strength', 0.)
                 knots = np.asarray(operation.get('knots', []), dtype=np.float64)

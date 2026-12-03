@@ -99,7 +99,10 @@ Le calcul float32 de la couleur peut cependant produire un résidu infime juste
 sous zéro ou au-dessus de un. Pour un écart maximal de huit epsilon float32
 (environ `9,54 × 10⁻⁷`) et au plus **0,01 % des pixels spatiaux** (minimum un),
 la passe conserve le **pixel RGB GHS original** à ces positions et fixe son
-gain couleur à un. Les trois canaux sont repris ensemble : aucun canal n'est
+gain couleur à un. Si aucun écart ne dépasse deux epsilon (environ
+`2,38 × 10⁻⁷`), simple arrondi, la limite passe à **0,1 % des pixels** : une
+nébuleuse peu bruitée dont un canal est proche de zéro ou de un peut en
+compter davantage. Les trois canaux sont repris ensemble : aucun canal n'est
 écrêté, la luminosité et les rapports RGB de ce pixel restent ceux du fond GHS.
 Les sources ne sont pas modifiées.
 

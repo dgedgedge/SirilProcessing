@@ -246,6 +246,21 @@ def test_bright_seed_support_is_required_but_not_imposed_on_extensions() -> None
     assert not masks['objects'][45, 45]
 
 
+def test_seed_peaking_at_the_active_border_is_rejected() -> None:
+    """Un signal qui monte vers le cadre ou une zone inactive n'amorce pas d'objet."""
+    signal = np.zeros((64, 64))
+    rows, columns = np.indices(signal.shape)
+    signal[:12, :12] = 12.-rows[:12, :12]/2     # pic sur le cadre : artefact
+    signal[:12, 40:52] = 12.-abs(rows[:12, 40:52]-6)  # coupé par le cadre, pic intérieur
+    active = np.ones(signal.shape, dtype=bool)
+    active[30:, :] = False
+    signal[20:30, 20:30] = 6.+rows[20:30, 20:30]-20  # pic contre la zone inactive
+    masks = Weak.connected_regions(signal, active)
+    assert not masks['objects'][:12, :12].any()
+    assert not masks['objects'][20:30, 20:30].any()
+    assert masks['seeds'][6, 46] and masks['objects'][0, 46]
+
+
 def test_insufficient_weak_extension_uses_the_lowest_retained_percentile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -288,6 +303,49 @@ def test_faint_centile_selection_is_exact_stable_and_fixed() -> None:
     kept, audit = Weak.faint_reference_regions(light, objects, detected)
     np.testing.assert_array_equal(kept, detected)
     assert audit['mode'] == 'detected_weak'
+
+
+def test_fallback_widens_when_the_lowest_centile_is_darker_than_the_sky() -> None:
+    """M_51 : des minima de bruit triés ne servent pas de référence faible."""
+    generator = np.random.default_rng(51)
+    light = generator.normal(.015, .003, (80, 80)).clip(1e-3, 1)
+    objects = np.zeros(light.shape, dtype=bool)
+    objects[30:50, 30:50] = True
+    light[objects] = generator.normal(.02, .004, objects.sum()).clip(1e-3, 1)
+    light[38:42, 38:42] = .2
+    sky = ~objects
+    detected = np.zeros_like(objects)
+    raw, audit = Weak.faint_reference_regions(light, objects, detected)
+    assert audit['usable'] is None
+    assert np.median(light[raw]) < np.median(light[sky])
+    widened, audit = Weak.faint_reference_regions(light, objects, detected, sky)
+    assert audit['usable'] is True
+    assert audit['fraction'] in Weak.FALLBACK_WIDENED_FRACTIONS
+    assert widened.sum() == audit['selected_count'] == np.ceil(objects.sum()*audit['fraction'])
+    noise = Weak._noise(light, sky)
+    assert np.median(light[widened])-np.median(light[sky]) >= Weak.MIN_FALLBACK_CNR*noise
+    assert not (widened & ~objects).any()
+
+
+def test_fallback_without_any_usable_fraction_stays_uncertified() -> None:
+    """Un objet partout plus sombre que le ciel n'est pas déclaré utilisable."""
+    light = np.random.default_rng(5).normal(.05, .002, (60, 60))
+    objects = np.zeros(light.shape, dtype=bool)
+    objects[20:40, 20:40] = True
+    light[objects] -= .02
+    selected, audit = Weak.faint_reference_regions(
+        light, objects, np.zeros_like(objects), ~objects)
+    assert audit['usable'] is False and audit['fraction'] == Weak.FALLBACK_FAINT_FRACTION
+    assert selected.sum() == 4
+    with pytest.raises(ValueError, match='ciel'):
+        Weak.faint_reference_regions(light, objects, np.zeros_like(objects), ~objects[:2])
+
+
+def test_object_visibility_refuses_an_invalid_target() -> None:
+    """La cible de séparation doit être finie et strictement positive."""
+    for target in (0., -.1, True, float('nan')):
+        with pytest.raises(ValueError, match='Cible'):
+            Weak.object_visibility({}, {}, target)
 
 
 def test_each_initial_object_contains_a_bright_seed() -> None:
@@ -475,3 +533,47 @@ def test_histogram_bonus_cannot_reward_wasted_sky_lift() -> None:
     assert result['unnecessary_sky_lift']
     assert result['unnecessary_sky_penalty'] == pytest.approx(2.)
     assert result['score_adjustment'] < -2
+
+
+def test_large_disc_absorbed_by_the_local_trend_is_detected_as_extended() -> None:
+    """M_33 : un disque large est retenu par le plan de ciel et quitte le ciel."""
+    yy, xx = np.mgrid[:180, :180]
+    radius = np.hypot(yy-90, xx-90)
+    rng = np.random.default_rng(4)
+    image = .02+.0001*xx/180+.12*np.exp(-(radius/12)**2)+.03*np.exp(-(radius/45)**4)
+    image = np.clip(image+rng.normal(0, .002, image.shape), 1e-4, 1)
+    audit, masks = Weak.classify_grid(image)
+    disc = radius < 38
+    assert audit['extended_regions']['available']
+    assert (masks['middle'] | masks['extended'])[disc].mean() > .95
+    assert masks['extended'].any() and not (masks['extended'] & masks['middle']).any()
+    assert not (masks['sky'] & masks['extended']).any()
+    assert masks['extended'][radius > 70].mean() < .02
+
+
+def test_extended_plane_is_unavailable_without_enough_sky() -> None:
+    """Une grille constante ne certifie aucun plan de ciel ni partie étendue."""
+    active = np.ones((64, 64), dtype=bool)
+    assert Weak.extended_significance(np.full((64, 64), .2), active) is None
+
+
+def test_linked_faint_growth_is_limited_and_excludes_detected_parts() -> None:
+    """La faible émission reliée s'arrête à la portée ; la suite reste distinguée."""
+    significance = np.zeros((40, 80))
+    significance[10:31, :] = 2.
+    active = np.ones(significance.shape, dtype=bool)
+    core = np.zeros(significance.shape, dtype=bool)
+    core[15:26, :5] = True
+    objects = np.zeros_like(core)
+    objects[20, 8] = True
+    sky = np.zeros_like(core)
+    sky[30, 10] = True
+    reach = Weak.EXTENDED_FAINT_REACH
+    faint, unbounded, report = Weak.extended_faint_regions(significance, active, core, objects, sky)
+    assert faint[20, 4+reach] and not faint[20, 5+reach] and unbounded[20, 5+reach]
+    assert not faint[20, 8] and not (faint & core).any() and not (unbounded & faint).any()
+    assert not (faint | unbounded)[35].any()
+    assert report['count'] == int(faint.sum()) and report['sky_overlap'] == 1
+    empty, rest, nothing = Weak.extended_faint_regions(
+        significance, active, np.zeros_like(core), objects, sky)
+    assert not empty.any() and not rest.any() and nothing['count'] == 0

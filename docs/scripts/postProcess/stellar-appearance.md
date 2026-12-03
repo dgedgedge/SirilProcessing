@@ -8,9 +8,11 @@
 
 `lib.stellar_appearance.StellarAppearanceQuality` mesure le résultat de la
 courbe globale sur la couche étoiles. Il ne modifie aucun pixel, ne produit
-aucun masque ou gain spatial et ne choisit lui-même aucun essai. Le moteur
-stellaire utilise sa mesure de visibilité pour choisir une courbe globale,
-sous les gardes de profils décrites ci-dessous.
+aucun masque ou gain spatial et ne choisit lui-même aucun essai. Avec
+`--star-curve quantile`, le moteur stellaire utilise sa mesure de visibilité
+pour choisir une courbe globale, sous les gardes de profils décrites
+ci-dessous. Avec la courbe [`asinh` par défaut](star-rendering.md#courbe-asinh-simple),
+ces indicateurs sont calculés sans piloter le choix.
 Ses indicateurs figurent dans `stars.json`, sous `appearance_quality`, et dans
 le PNG de diagnostic stellaire. La restauration et le fond restent indépendants.
 

@@ -21,6 +21,9 @@ from types import ModuleType
 import numpy as np
 
 from lib.compute_config import ComputeConfig
+from lib.ghs_render_quality import (
+    EQUALIZATION_PEAK_LIMIT, HistogramRenderQuality, PEAK_WIDTH_REJECTION,
+)
 from lib.ghs_final_stretch import ProtectedGHSFinalizer
 from lib.ghs_quartiles import MAX_TRANSFORM_BLOCK_PIXELS, QuartileGHSProcessor
 from lib.ghs_log_render import LogHistogramRenderer
@@ -271,14 +274,18 @@ class HistogramState:
     counts: np.ndarray
     metrics: JSONReport
     rgb_counts: list[list[int]]
+    max_counts: list[int] | None = None
 
     def report(self) -> JSONReport:
         """Sérialise les effectifs réels pour reproduire les diagnostics lin/log."""
-        return {
+        result = {
             "counts": self.counts.astype(int).tolist(),
             "rgb_counts": self.rgb_counts,
             **self.metrics,
         }
+        if self.max_counts is not None:
+            result["max_counts"] = self.max_counts
+        return result
 
 
 class HistogramAnalyzer:
@@ -404,7 +411,10 @@ class HistogramAnalyzer:
                 "noise_sample_count": noise_samples,
             }
         )
-        return HistogramState(counts, metrics, rgb)
+        brightest = backend.numpy(
+            xp.histogram(xp.max(data, axis=0), bins=self.bins, range=(0, 1))[0]
+        ).tolist()
+        return HistogramState(counts, metrics, rgb, brightest)
 
     def blackpoint(
         self, data: np.ndarray, backend: ComputeBackend,
@@ -670,7 +680,9 @@ class GHSOptimizer(processor):
         blackpoint_reference désigne le masque positif de l'entrée linéaire ;
         None limite le budget à l'entrée de cette étape. La préparation CDF
         conserve au moins 65 % des pentes locales et borne leur déformation
-        à 0,35, avant la recherche finale plus souple.
+        à 0,35, avant la recherche finale plus souple. Elle n'élargit pas le
+        pic initial de plus de EQUALIZATION_PEAK_LIMIT : aucune phase suivante
+        ne sait le resserrer.
         """
         state = analyzer.analyze(data, backend)
         before = state.metrics
@@ -736,6 +748,9 @@ class GHSOptimizer(processor):
                 )
                 profile['shape_preservation'] = audit
                 rejections = list(audit['rejections'])
+                widening = HistogramRenderQuality.initial_peak_ratio(reference, profile)
+                if widening is not None and widening > EQUALIZATION_PEAK_LIMIT:
+                    rejections.append(PEAK_WIDTH_REJECTION)
                 if (align_blackpoint and
                         post['loss_fraction'] > shape_options.ghs_blackpoint_loss+1e-12):
                     rejections.append('cumulative blackpoint loss')

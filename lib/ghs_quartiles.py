@@ -36,12 +36,14 @@ from lib.processor import processor
 from lib.parameterized_component import ParameterizedComponent
 from lib.ghs_diagnostics import HistogramDiagnostics
 from lib.ghs_blackpoint import HistogramBlackpointNormalizer
-from lib.ghs_render_quality import HistogramRenderQuality
+from lib.ghs_render_quality import (
+    DEFAULT_OBJECT_TARGET, HistogramRenderQuality, SATURATION_LEVEL,
+)
 from lib.ghs_weak_structure import WeakStructureEvaluator
 from lib.ghs_histogram_shape import (
     piecewise_histogram_profile, protect_histogram_shape,
     DEFAULT_SMOOTHING, DEFAULT_PEAK_SHIFT,
-    histogram_selection_key,
+    histogram_selection_key, with_brightest_channel_level,
     PIECEWISE_SELECTION_POLICY, shape_comparison_options,
     DEFAULT_RATIO_TOLERANCE, DEFAULT_SHOULDER_ADVANCE, TERMINAL_RATIO_WEIGHT,
 )
@@ -984,6 +986,33 @@ class QuartileGHSProcessor(processor):
                                       weights=weights[active] if weights is not None else None)[0]
             return counts if engine is np else backend.numpy(counts)
 
+        def brightest_channel(
+            image: np.ndarray, engine: ModuleType, weights: np.ndarray | None = None,
+        ) -> tuple[np.ndarray, float]:
+            """Compte max(R,G,B) et sa part saturée, avec poids de population optionnels.
+
+            Mêmes classes et même convention de poids que histogram. La part
+            saturée est rapportée aux pixels actifs ; elle vaut 0 sans pixel actif.
+            """
+            brightest = engine.max(image, axis=0)
+            active = brightest > 1e-6
+            selected = weights[active] if weights is not None else None
+            values = brightest[active]
+            counts = engine.histogram(values, bins=HISTOGRAM_BINS, range=(0, 1), weights=selected)[0]
+            high = values >= SATURATION_LEVEL
+            total = float(values.size if selected is None else selected.sum())
+            part = float(high.sum() if selected is None else selected[high].sum())
+            return (counts if engine is np else backend.numpy(counts),
+                    part/total if total > 0 else 0.)
+
+        def channel_counts(image: np.ndarray, engine: ModuleType) -> JSONReport:
+            """Compte R, G, B et max(R,G,B) pour les seules figures d'essai."""
+            planes = [*image, engine.max(image, axis=0)]
+            counts = [engine.histogram(plane, bins=TAIL_HISTOGRAM_BINS, range=(0, 1))[0]
+                      for plane in planes]
+            counts = [(item if engine is np else backend.numpy(item)).tolist() for item in counts]
+            return dict(rgb_counts=counts[:3], max_counts=counts[3])
+
         def tail_profile(
             image: np.ndarray, engine: ModuleType, channel: str,
             weights: np.ndarray | None = None, sampled_stars: np.ndarray | None = None,
@@ -1034,6 +1063,13 @@ class QuartileGHSProcessor(processor):
             result = add_regression_floor_objective(
                 combined, analyzer.bins, scale, args.ghs_regression_min_count,
             )
+            if self.preserve_shape:
+                active_counts, saturated = brightest_channel(image, engine, weights)
+                result = with_brightest_channel_level(
+                    result, active_counts, saturated, reference_bins=analyzer.bins,
+                    population_scale=scale, minimum_count=args.ghs_regression_min_count,
+                    smoothing=args.ghs_shape_smoothing,
+                )
             result['regression_floor']['estimated'] = bool(weights is not None or scale != 1)
             return result
 
@@ -1066,6 +1102,7 @@ class QuartileGHSProcessor(processor):
                 shape_reference, bright_retention=effective_retention,
                 cnr_floor=args.ghs_quality_cnr_floor, tail_bonus=args.ghs_quality_tail_bonus,
                 reference_weight=getattr(args, 'ghs_quality_reference_weight', 1.),
+                object_target=getattr(args, 'ghs_quality_object_target', DEFAULT_OBJECT_TARGET),
                 composite_before=sample_fused_before if estimated else fused_before,
                 composite_after=composite, estimated=estimated,
             )
@@ -1340,7 +1377,8 @@ class QuartileGHSProcessor(processor):
                 if not rejected:
                     light = luminance(candidate, analyzer.color_mode, xp=xp)
                     audit['histogram'] = {'counts': backend.numpy(
-                        xp.histogram(light, bins=analyzer.bins, range=(0, 1))[0]).tolist()}
+                        xp.histogram(light, bins=analyzer.bins, range=(0, 1))[0]).tolist(),
+                        **channel_counts(candidate, xp)}
                     del light
                     verified.append(audit)
                     if self.preserve_shape and trial_images is not None:
@@ -1352,7 +1390,9 @@ class QuartileGHSProcessor(processor):
                     entry['major_rejected'] = dict(parameters=record['parameters'], BP=point,
                                                     post_BP=full_post['BP'], post_blackpoint=full_post,
                                                     full_gain=gain, rejections=rejected.copy(),
-                                                    profile=after, histogram={'counts': counts.tolist()})
+                                                    profile=after, histogram={
+                                                        'counts': counts.tolist(),
+                                                        **channel_counts(candidate, xp)})
                     del light
                 entry['validations'].append(audit)
                 LOGGER.info(

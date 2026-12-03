@@ -124,7 +124,24 @@ def write_star_diagnostic(
             annotation += "\n" + ' ; '.join(measures) + ' — mesures indicatives.'
     recomposed = report.get("recomposed_visibility", {})
     selection = report.get('boost_selection')
-    if selection is not None and selection.get('curve_family') == 'smooth_power':
+    search = report.get('asinh_search')
+    if search:
+        steps = ' ; '.join(
+            f"{item['strength']:.4g} → {item['visible_count']} pics, ×"
+            + ('?' if item['widening'] is None else f"{item['widening']:.2f}")
+            + ('' if item.get('bright_widening') is None
+               else f", brillantes ×{item['bright_widening']:.2f}")
+            + ('' if item['accepted'] else ' refusé')
+            for item in search['trials'])
+        bright_limit = search.get('bright_max_widening')
+        annotation += (
+            f"\nAsinh simple : force retenue {search['selected_strength']:.4g} "
+            f"(élargissement ≤ ×{search['max_widening']:g}"
+            + ('' if bright_limit is None else f", brillantes ≤ ×{bright_limit:g}")
+            + f", fond P{100*search['background_quantile']:g} "
+            f"≤ {search['background_level_limit']:g}) ; essais : {steps}."
+        )
+    elif selection is not None and selection.get('curve_family') == 'smooth_power':
         annotation += (
             f"\nCourbe globale de puissance : exposant {selection['exponent']:g} ; "
             "même transformation pour tous les pixels."

@@ -153,6 +153,22 @@ def test_histogram_bonus_cannot_admit_a_curve_without_diffuse_gain() -> None:
     assert 'no useful diffuse gain' in rejected
 
 
+def test_measure_counts_black_pixels_on_the_active_field() -> None:
+    """La part noire ignore les pixels inactifs de la référence."""
+    from lib.ghs_final_stretch import DARK_LEVEL
+
+    engine = ProtectedGHSFinalizer()
+    data = synthetic_field('galaxy')
+    thresholds = engine.thresholds(data, 'human')
+    candidate = data.copy()
+    candidate[:, :, :10] = DARK_LEVEL/2
+    reference = data.copy()
+    reference[:, :, -10:] = 0
+    result = engine.measure(reference, candidate, thresholds, 'human')
+    width = data.shape[2]
+    assert result['dark_fraction'] == pytest.approx(10/(width-10), rel=.05)
+
+
 def test_measure_cuda_parity_when_available() -> None:
     """Les contrôles et la régression depuis 128 effectifs concordent sur CPU/CUDA."""
     try:
@@ -194,3 +210,31 @@ def test_standalone_engine_preserves_source(tmp_path: Path) -> None:
     assert source.read_bytes() == original
     assert Path(result['output_image']).is_file() and report.is_file()
     assert result['status'] == 'applied'
+
+
+def test_presentation_peak_rejection_reaches_every_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La borne de largeur du pic est appliquée à chaque essai, avec la référence fournie."""
+    from lib.ghs_render_quality import PEAK_WIDTH_REJECTION, HistogramRenderQuality
+
+    source = synthetic_field('galaxy')
+    calls: list[tuple[JSONReport, JSONReport, JSONReport]] = []
+
+    def widened(reference: JSONReport, entry: JSONReport, candidate: JSONReport) -> list[str]:
+        """Refuse tout candidat, en gardant les profils reçus."""
+        calls.append((reference, entry, candidate))
+        return [PEAK_WIDTH_REJECTION]
+
+    monkeypatch.setattr(HistogramRenderQuality, 'presentation_peak_rejections',
+                        staticmethod(widened))
+    marker = dict(initial_peak=dict(fall_width=.02), marker=True)
+    args = GHSOptimizer.options(argparse.Namespace())
+    output, report = GHSOptimizer().final_stretch(
+        source, HistogramAnalyzer(256), ComputeBackend('cpu'), 1.25,
+        shape_options=args, reference_shape=marker,
+    )
+    assert calls and all(reference is marker for reference, _, _ in calls)
+    assert report['status'] == 'no admissible improvement'
+    assert all(PEAK_WIDTH_REJECTION in record['rejections'] for record in report['candidates'])
+    np.testing.assert_array_equal(output, source)

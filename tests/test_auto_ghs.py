@@ -786,3 +786,44 @@ def test_background_optimization_is_independent_of_rendered_stars(
     np.testing.assert_array_equal(source, reference)
     assert report == again
     assert calls == {"presentation": 2, "histogram": 2}
+
+
+@pytest.mark.parametrize('widening,rejected', [(1.5, False), (1.51, True)])
+def test_equalization_rejects_a_widened_initial_peak(
+    monkeypatch: pytest.MonkeyPatch, widening: float, rejected: bool,
+) -> None:
+    """La validation pleine résolution refuse un pic initial élargi au-delà de 1,5 fois."""
+    import lib.auto_ghs as module
+    from lib.ghs_blackpoint import HistogramBlackpointNormalizer
+    from lib.ghs_render_quality import EQUALIZATION_PEAK_LIMIT, PEAK_WIDTH_REJECTION
+
+    assert EQUALIZATION_PEAK_LIMIT == 1.5
+    source = np.repeat(np.linspace(.01, .8, 1024, dtype='f4').reshape(1, 32, 32), 3, axis=0)
+
+    def unchanged(
+        image: np.ndarray, *args: object, **kwargs: object,
+    ) -> tuple[np.ndarray, JSONReport]:
+        """Isole la garde de largeur du budget de point noir."""
+        return image, dict(BP=0., loss_fraction=0., status='unchanged')
+
+    profiles: list[JSONReport] = []
+
+    def profile(*args: object) -> JSONReport:
+        """Référence d'abord, à pic de 0,02, puis candidats élargis du facteur choisi."""
+        width = .02 if not profiles else .02*widening
+        profiles.append(dict(measurable=True, initial_peak=dict(fall_width=width)))
+        return profiles[-1]
+
+    monkeypatch.setattr(HistogramBlackpointNormalizer, 'apply', staticmethod(unchanged))
+    monkeypatch.setattr(module, 'piecewise_histogram_profile', profile)
+    monkeypatch.setattr(module, 'compare_histogram_shapes',
+                        lambda *args, **kwargs: dict(achieved=True, rejections=[]))
+    args = GHSOptimizer.options(argparse.Namespace())
+    _, report = GHSOptimizer().balance_histogram(
+        source, HistogramAnalyzer(), ComputeBackend('cpu'), .35, 4., shape_options=args,
+    )
+    assert report['shape_reference'] is profiles[0] and report['full_validation']
+    flagged = [PEAK_WIDTH_REJECTION in item['rejections'] for item in report['full_validation']]
+    assert all(flagged) if rejected else not any(flagged)
+    if rejected:
+        assert report['status'] == 'no admissible improvement'

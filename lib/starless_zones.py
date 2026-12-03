@@ -21,7 +21,7 @@ class StarlessZoneMap:
     """Dessine les masques de référence de la branche starless, à leur résolution réelle."""
 
     COLORS = ('#080b12', '#3d9bff', '#777777', '#ffad32', '#ec67c8', '#51e397', '#b49bff',
-              '#aaaaaa', '#fff29a', '#ffffff')
+              '#aaaaaa', '#fff29a', '#ffffff', '#2f9e8f', '#9fe9ff', '#b5653a')
     PREVIEW_ASINH = 20.
     GLOBAL_LABELS = ((0, 'Inactif'), (1, 'Fond ≤ P25'), (2, 'Autres niveaux'),
                      (3, 'Diffus global P75–P95'), (4, 'Lumineux > P95'),
@@ -30,7 +30,10 @@ class StarlessZoneMap:
                       (4, 'Graines > P95 grille et ≥ 6 σ'), (3, 'Signal retenu ≥ 3 σ, hors graines'),
                       (5, 'Faible émission retenue : 1,1–3 σ'),
                       (7, 'Non classé : 1 < S < 1,1'), (8, 'Non classé : 1,1 < S'),
-                      (9, 'Limite : S = 1 ou S = seuil'))
+                      (9, 'Limite : S = 1 ou S = seuil'),
+                      (10, 'Partie étendue ≥ 3 σ (plan de ciel)'),
+                      (11, 'Faible émission reliée : 1,1–3 σ plan, ≤ 12 cellules'),
+                      (12, 'Faible émission reliée au-delà de 12 cellules'))
 
     @classmethod
     def classify(
@@ -48,7 +51,10 @@ class StarlessZoneMap:
         les recouvrements entre méthodes. Les cellules hors ciel et objets sont
         réparties en gris sombre (2) pour S<1, gris moyen (7) pour 1<S<weak_sigma
         et jaune clair (8) pour
-        weak_sigma<S. Les égalités sont repérées en blanc (classe 9). Ces diagnostics ne
+        weak_sigma<S. La partie étendue hors corps est en vert foncé (10). La faible émission
+        reliée au corps ou à la partie étendue (plan de ciel, ≥weak_sigma) est
+        en bleu pâle (11) jusqu'à EXTENDED_FAINT_REACH cellules, en brun (12)
+        au-delà ; diagnostic seulement, elle peut recouvrir le ciel retenu. Les égalités sont repérées en blanc (classe 9). Ces diagnostics ne
         modifient aucun masque de mesure. Sans S mesurable, la classe 2 est
         explicitement présentée comme indisponible.
         Aucune carte n'est une segmentation
@@ -79,6 +85,9 @@ class StarlessZoneMap:
             weak_map[unclassified & masks['above_threshold']] = 8
             weak_map[unclassified & masks['on_threshold']] = 9
             weak_map[masks['sky']] = 1
+            weak_map[masks['extended_faint_unbounded']] = 12
+            weak_map[masks['extended_faint']] = 11
+            weak_map[masks['extended']] = 10
             weak_map[masks['objects']] = 3
             weak_map[masks['faint']] = 5
             weak_map[masks['seeds']] = 4
@@ -91,6 +100,8 @@ class StarlessZoneMap:
                  f'Non classé : 1 < S < {weak_sigma:g}' if i == 7 else
                  f'Non classé : {weak_sigma:g} < S' if i == 8 else
                  f'Limite : S = 1 ou S = {weak_sigma:g}' if i == 9 else
+                 f'Faible émission reliée : {weak_sigma:g}–3 σ plan, ≤ {WeakStructureQuality.EXTENDED_FAINT_REACH} cellules' if i == 11 else
+                 f'Faible émission reliée au-delà de {WeakStructureQuality.EXTENDED_FAINT_REACH} cellules' if i == 12 else
                  'Non classé : S indisponible' if i == 2 and not masks else label).replace('.', ','))
             for i, label in cls.SPATIAL_LABELS
         )

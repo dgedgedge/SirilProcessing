@@ -48,6 +48,7 @@ def test_standalone_branch_publishes_its_own_subject(
     if subject == 'stars':
         expected, _ = ConservativeStarRenderer.render(
             data, faint_boost=1, noise_sigma=8, max_width_ratio=1.4, boost_fraction=.5,
+            curve=ConservativeStarRenderer.default_curve,
         )
     else:
         expected, _ = GHSOptimizer().optimize(data, 'range', args, ComputeBackend('cpu'))

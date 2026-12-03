@@ -48,6 +48,8 @@ MAX_FINAL_BACKGROUND = 0.25
 MAX_COLOR_DRIFT = 0.01
 MAX_CHROMA_LOSS = 0.02
 NEAR_WHITE = 0.98
+# Luminosité Y sous laquelle un pixel actif paraît noir (ciel écrasé).
+DARK_LEVEL = 0.01
 MAX_NEW_NEAR_WHITE = 0.001
 MIN_SCORE = 0.01
 # En dessous du milieu de l'échelle, P98 peut encore désigner du signal diffus.
@@ -129,7 +131,8 @@ class ProtectedGHSFinalizer(processor):
         original reste la référence des proportions de couleur.
         weak_evaluator réutilise les zones fixes préparées pour cette référence.
         La visibilité diffuse est sa séparation du ciel divisée par celle du
-        brillant. La queue d'histogramme utilise le champ actif, aux mêmes classes
+        brillant. dark_fraction est la part des pixels actifs de luminosité
+        Y sous DARK_LEVEL. La queue d'histogramme utilise le champ actif, aux mêmes classes
         de [0,1] sur CPU et CUDA ; seuls les 128 effectifs sont transférés sur CPU.
         tail_endpoint fixe la borne haute de la régression pour garder la même
         borne entre la référence et les candidats, échantillon et champ entier.
@@ -193,7 +196,10 @@ class ProtectedGHSFinalizer(processor):
             result['diffuse_visibility'] = separation / span if span > 1e-7 else None
         else:
             result['diffuse_visibility'] = None
-        counts = xp.histogram(light[reference > 1e-6], bins=HISTOGRAM_BINS, range=(0, 1))[0]
+        active_light = light[reference > 1e-6]
+        result['dark_fraction'] = (float(xp.mean(active_light < DARK_LEVEL).item())
+                                   if active_light.size else None)
+        counts = xp.histogram(active_light, bins=HISTOGRAM_BINS, range=(0, 1))[0]
         result['histogram_counts'] = (counts if xp is np else xp.asnumpy(counts)).tolist()
         result['log_histogram'] = fit_log_tail_counts(
             counts if xp is np else xp.asnumpy(counts),
@@ -433,6 +439,9 @@ class ProtectedGHSFinalizer(processor):
                 candidate['weak_structure_comparison'] = weak
                 last['histogram_shape'] = candidate
                 last['shape_preservation'] = audit
+                if not composite:
+                    reasons.extend(HistogramRenderQuality.presentation_peak_rejections(
+                        reference, shape_cache[id(first)], candidate))
                 slopes = audit.get('candidate_geometry', {}).get('slopes', [])
                 soft_curvature = (weak.get('available') and weak.get('sufficient')
                                   and slopes and all(slope < 0 for slope in slopes))
