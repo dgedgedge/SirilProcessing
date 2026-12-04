@@ -51,7 +51,7 @@ def reset_autoghs_work_dir(report_path: Path | str, input_path: Path | str) -> P
     work = report.parent
     products = [work / name for name in (
         "01_separation", "02_stars", "03_ghs", "03_ghs_stars",
-        "03_ghs_starless", "04_recomposition",
+        "03_ghs_starless", "03_star_field", "04_recomposition",
         "05_diagnostics", f"{report.stem}_work",
     )]
     if any(source.is_relative_to(path.resolve()) for path in products):

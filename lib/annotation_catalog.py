@@ -34,6 +34,7 @@ class SkyObject:
 
     position_angle_deg est mesuré du nord vers l'est. outline conserve les
     points projetés en pixels écran, sans modifier les dimensions du catalogue.
+    object_type reprend le type OpenNGC (GCl, OCl, G, HII…), vide s'il manque.
     """
 
     name: str
@@ -47,6 +48,7 @@ class SkyObject:
     outline: tuple[tuple[float, float], ...] = ()
     common_names: tuple[str, ...] = ()
     common_name_fr: str = ''
+    object_type: str = ''
 
     @property
     def label(self) -> str:
@@ -88,7 +90,8 @@ class AnnotationCatalog:
                                          *dimensions,
                                          common_names=tuple(name.strip() for name in
                                              row.get('common_names', '').split(',') if name.strip()),
-                                         common_name_fr=row.get('common_name_fr', '').strip()))
+                                         common_name_fr=row.get('common_name_fr', '').strip(),
+                                         object_type=row.get('type', '').strip()))
         return objects
 
     @staticmethod

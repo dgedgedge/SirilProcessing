@@ -35,6 +35,9 @@ from lib.star_rendering import (
     recompose,
     stellar_peak_positions,
 )
+from lib.star_field import (
+    StarFieldRenderer, detect_star_field, write_star_field_diagnostic,
+)
 from lib.stretch_branches import StarStretchProcessor, StarlessStretchProcessor
 from lib.star_separation import (
     StarNetSeparator,
@@ -68,7 +71,8 @@ class AutoGHSFinalRenderer(processor):
     @classmethod
     def parameter_children(cls) -> tuple[type[processor], ...]:
         """Déclare les moteurs de séparation, d'étoiles et de GHS indépendants."""
-        return (StarNetSeparator, StarStretchProcessor, StarlessStretchProcessor, HistogramDiagnostics)
+        return (StarNetSeparator, StarStretchProcessor, StarlessStretchProcessor,
+                HistogramDiagnostics, StarFieldRenderer)
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -203,6 +207,93 @@ class AutoGHSFinalRenderer(processor):
             output_minimum=float(prepared.min()), output_maximum=float(prepared.max()),
         )
 
+    @staticmethod
+    def sha256(path: Path) -> str:
+        """Empreinte SHA-256 du fichier, lue par blocs de 1 Mio."""
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    @staticmethod
+    def select_star_field(
+        header: fits.Header, background: np.ndarray, positive: np.ndarray,
+        args: argparse.Namespace,
+    ) -> JSONReport:
+        """Décide du rendu champ stellaire selon --star-field (expérimental).
+
+        off : jamais ; force : toujours, détection publiée pour information ;
+        auto : si detect_star_field retient le champ. En mode auto, une mesure
+        qui échoue (ValueError, RuntimeError, OSError) garde le rendu en
+        couches et consigne le motif.
+        """
+        options = StarFieldRenderer.options(args)
+        mode = options.star_field
+        if mode == "off":
+            report: JSONReport = dict(eligible=False, reasons=["--star-field off"])
+        else:
+            try:
+                report = detect_star_field(
+                    header, background, positive,
+                    max_tail=options.star_field_max_tail,
+                    min_concentration=options.star_field_min_concentration,
+                )
+            except (ValueError, RuntimeError, OSError) as error:
+                if mode == "force":
+                    raise
+                report = dict(eligible=False, reasons=[f"détection en échec : {error}"])
+        report.update(mode=mode, selected=mode == "force" or (
+            mode == "auto" and report["eligible"]))
+        LOGGER.info(
+            "Champ stellaire (%s) : %s%s", mode,
+            "rendu global sans séparation" if report["selected"] else "rendu en couches",
+            "" if not report["reasons"] else " — " + " ; ".join(report["reasons"]),
+        )
+        return report
+
+    @staticmethod
+    def render_star_field(
+        data: np.ndarray, source: Path, directory: Path, field: JSONReport,
+        args: argparse.Namespace,
+    ) -> JSONReport:
+        """Rend l'image entière par StarFieldRenderer et publie FITS, JPEG, diagnostic.
+
+        Les gardes d'élargissement, le plafond et le seuil par canal sont
+        ceux de la couche étoiles ; les gardes de ciel et de cœur sont propres
+        au champ stellaire. Le rapport est aussi écrit dans star_field.json.
+        """
+        options = StarFieldRenderer.options(args)
+        rendered, report = StarFieldRenderer.render(
+            data, field.get("principal"),
+            ceiling=getattr(args, "star_ceiling", 0.85),
+            channel_ceiling=getattr(args, "star_channel_ceiling",
+                                    ConservativeStarRenderer.default_channel_ceiling),
+            max_widening=getattr(args, "star_asinh_max_widening",
+                                 ConservativeStarRenderer.default_asinh_max_widening),
+            bright_max_widening=getattr(
+                args, "star_asinh_bright_max_widening",
+                ConservativeStarRenderer.default_asinh_bright_max_widening),
+            sky_level=options.star_field_sky_level,
+            core_contrast=options.star_field_core_contrast,
+            core_saturation=options.star_field_core_saturation,
+            color_mode=getattr(args, "ghs_color_mode", "human"),
+        )
+        path = directory / f"{source.stem}_render_star_field.fits"
+        write_rgb(source, path, rendered, nonlinear=True, role="WITHSTARS")
+        disk = normalized_planes(path)
+        validate_rgb(disk)
+        if disk.shape != data.shape or not fits.getheader(path).get("SPNLIN"):
+            raise RuntimeError("FITS champ stellaire invalide après écriture")
+        jpeg = path.with_suffix(".jpg")
+        write_render_jpeg(path, jpeg)
+        diagnostic = directory / f"{source.stem}_star_field_diagnostic.png"
+        write_star_field_diagnostic(data, rendered, report, diagnostic)
+        report.update(output_image=str(path), output_jpeg=str(jpeg),
+                      diagnostic_path=str(diagnostic))
+        atomic_report(directory / "star_field.json", report)
+        return report
+
     def post_process(
         self,
         input_path: Path,
@@ -311,6 +402,47 @@ class AutoGHSFinalRenderer(processor):
                 raise ValueError(
                     "StarNet n’a extrait aucune contribution stellaire positive"
                 )
+            field = self.select_star_field(header, background, positive, args)
+            if field["selected"]:
+                for directory in (stars_dir, ghs_dir, recomposition_dir):
+                    directory.rmdir()
+                field_dir = work_root / "03_star_field"
+                field_dir.mkdir()
+                render = self.render_star_field(data, source, field_dir, field, args)
+                atomic_report(separation_dir / "separation.json", separation)
+                status = "SUCCESS" if render["limit_met"] else "TARGETS_NOT_REACHED"
+                branch = dict(status=status, render_mode="star_field",
+                              output_image=render["output_image"],
+                              output_jpeg=render["output_jpeg"])
+                result = {
+                    "status": status, "render_mode": "star_field",
+                    "targets_achieved": render["limit_met"],
+                    "unmet_targets": [] if render["limit_met"] else ["star_field_guards"],
+                    "algorithm": "AutoGHS v1; experimental star-field global asinh",
+                    "image_path": str(source), "source_sha256": self.sha256(source),
+                    "input_preparation": input_preparation,
+                    "input_linear": True, "output_linear": False,
+                    "shape": list(data.shape), "input_statistics": clipping_metrics(data),
+                    "separation": separation, "residual_compensation": compensation,
+                    "star_field": {**field, "render": render},
+                    "stars": {}, "strategies": {"range": branch},
+                    "output_images": {"range": render["output_image"]},
+                    "output_jpegs": {"range": render["output_jpeg"]},
+                    "output_image": render["output_image"],
+                    "output_jpeg": render["output_jpeg"],
+                    "histogram_path": render["diagnostic_path"],
+                    "histogram_paths": {"star_field": render["diagnostic_path"]},
+                    "parameters": {
+                        **vars(StarFieldRenderer.options(args)),
+                        "starnet_path": separation["executable"],
+                        "ghs_color_mode": getattr(args, "ghs_color_mode", "human"),
+                        "ghs_headroom": headroom,
+                    },
+                    "duration_seconds": time.monotonic() - started,
+                }
+                atomic_report(report_path, result)
+                LOGGER.info("AutoGHS : champ stellaire écrit dans %s", field_dir)
+                return result
             stars, star_report = StarStretchProcessor().process(
                 positive, source, stars_dir / 'stars.json', backend, args,
             )
@@ -377,13 +509,11 @@ class AutoGHSFinalRenderer(processor):
                 recomposition_dir / f"{source.stem}_ghs_histograms_with_stars.png"
             )
             histogram_figure(branch, recomposed_histogram_path, with_stars=True)
-            digest = hashlib.sha256()
-            with source.open("rb") as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(block)
-            fingerprint = digest.hexdigest()
+            fingerprint = self.sha256(source)
             result = {
                 "status": branch["status"],
+                "render_mode": "layers",
+                "star_field": field,
                 "targets_achieved": branch.get('quartile_stretch', {}).get('targets_achieved'),
                 "unmet_targets": branch.get('quartile_stretch', {}).get('unmet_targets', []),
                 "algorithm": "AutoGHS v1; experimental histogram heuristics",
@@ -410,6 +540,7 @@ class AutoGHSFinalRenderer(processor):
                         "stellar_selection.py",
                         "stellar_profiles.py",
                         "star_separation.py",
+                        "star_field.py",
                     )
                 },
                 "image_path": str(source),
