@@ -253,3 +253,29 @@ def test_only_bright_group_measured_keeps_the_axial_guard(monkeypatch: pytest.Mo
     assert all(item['widening_source'] == 'axial_fwhm' and item['bright_widening'] == 1.01
                for item in trials)
     assert any(not item['accepted'] and item['widening'] > 1.3 for item in trials)
+
+
+@pytest.mark.parametrize(('limit', 'reason', 'expected'), [
+    (np.inf, 'strongest strength admissible', star_rendering.ASINH_STRENGTHS[-1]),
+    (300., 'guard limit', None),
+    (3., 'reduced below grid', 2.5),
+    (.5, 'weakest strength', 1.),
+])
+def test_asinh_strength_search_paths(limit: float, reason: str, expected: float | None) -> None:
+    """La recherche commune parcourt la grille, affine la limite ou divise par deux."""
+    tried: list[float] = []
+
+    def attempt(strength: float) -> tuple[str, dict]:
+        tried.append(strength)
+        return f'rendu {strength}', dict(strength=strength, accepted=strength <= limit)
+
+    product, chosen, stop = star_rendering.search_asinh_strength(attempt)
+    assert stop == reason and product == f"rendu {chosen['strength']}"
+    if expected is not None:
+        assert chosen['strength'] == expected
+    else:
+        grid = star_rendering.ASINH_STRENGTHS
+        assert grid[:6] == tuple(tried[:6]) and 200. < chosen['strength'] <= limit
+        assert len(tried) == 6 + star_rendering.ASINH_REFINEMENTS
+    if reason == 'weakest strength':
+        assert not chosen['accepted'] and tried[-1] == 1.

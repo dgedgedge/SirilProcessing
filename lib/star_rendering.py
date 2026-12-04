@@ -12,6 +12,7 @@ from copy import deepcopy
 import json
 import logging
 from pathlib import Path
+from typing import Callable, TypeVar
 
 import numpy as np
 from scipy.ndimage import label, maximum_filter
@@ -62,6 +63,52 @@ WIDENING_MIN_GROUP_COUNT = 5
 # Un rayon de mi-hauteur d'au moins cette fraction de PROFILE_RADIUS signale un
 # profil tronqué : l'étoile est remesurée avant et après sur EXPANDED_PROFILE_RADIUS.
 WIDENING_EXPANSION_FRACTION = .5
+
+
+Product = TypeVar('Product')
+
+
+def search_asinh_strength(
+    attempt: Callable[[float], tuple[Product, JSONReport]],
+) -> tuple[Product, JSONReport, str]:
+    """Retient la plus forte force asinh admise par attempt.
+
+    attempt(force) rend (produit, essai), où essai['accepted'] dit si la force
+    passe les gardes de l'appelant. Les forces ASINH_STRENGTHS sont essayées
+    dans l'ordre jusqu'au premier refus, puis ASINH_REFINEMENTS moyennes
+    géométriques entre la dernière admise et la première refusée affinent la
+    limite. Si la première force est refusée, elle est divisée par deux jusqu'à
+    1 : la première force admise est retenue, sinon la force 1, refusée. Rend
+    (produit, essai, motif d'arrêt), le motif valant 'strongest strength
+    admissible', 'guard limit', 'reduced below grid' ou 'weakest strength'.
+    """
+    best: tuple[Product, JSONReport] | None = None
+    admitted = refused = None
+    for strength in ASINH_STRENGTHS:
+        result = attempt(strength)
+        if not result[1]['accepted']:
+            refused = strength
+            break
+        best, admitted = result, strength
+    if best is None:
+        strength = ASINH_STRENGTHS[0]
+        while best is None:
+            strength = max(1., strength/2)
+            result = attempt(strength)
+            if result[1]['accepted'] or strength == 1:
+                best = result
+        return (*best, 'reduced below grid' if best[1]['accepted'] else 'weakest strength')
+    if refused is None:
+        return (*best, 'strongest strength admissible')
+    low, high = admitted, refused
+    for _ in range(ASINH_REFINEMENTS):
+        middle = float(np.sqrt(low*high))
+        result = attempt(middle)
+        if result[1]['accepted']:
+            best, low = result, middle
+        else:
+            high = middle
+    return (*best, 'guard limit')
 
 
 def stellar_noise_estimate(light: np.ndarray) -> tuple[float, float]:
@@ -858,7 +905,7 @@ class ConservativeStarRenderer(processor):
                                           histogram_strength=0., color_mode=color_mode,
                                           channel_ceiling=channel_ceiling))
 
-        def attempt(strength: float) -> tuple[np.ndarray, JSONReport, JSONReport]:
+        def attempt(strength: float) -> tuple[tuple[np.ndarray, JSONReport], JSONReport]:
             """Rend et contrôle une force, sans conserver l'image si elle est refusée."""
             candidate = asinh_rgb(data, strength, ceiling, 1., color_mode,
                                   channel_ceiling).astype(np.float32)
@@ -894,35 +941,9 @@ class ConservativeStarRenderer(processor):
                         ('background_level', level)) if value is not None},
                     transform_operations=[operation(strength)],
                 )
-            return candidate, groups, item
+            return (candidate, groups), item
 
-        best: tuple[np.ndarray, JSONReport, JSONReport] | None = None
-        refused: float | None = None
-        for strength in ASINH_STRENGTHS:
-            result = attempt(strength)
-            if not result[2]['accepted']:
-                refused = strength
-                break
-            best = result
-        stop_reason = 'strongest strength admissible' if refused is None else 'guard limit'
-        if best is None:
-            strength = ASINH_STRENGTHS[0]
-            while best is None and strength > 1:
-                strength = max(1., strength/2)
-                result = attempt(strength)
-                if result[2]['accepted'] or strength == 1:
-                    best = result
-            stop_reason = 'weakest strength' if not best[2]['accepted'] else 'reduced below grid'
-        elif refused is not None:
-            low, high = best[2]['strength'], refused
-            for _ in range(ASINH_REFINEMENTS):
-                middle = float(np.sqrt(low*high))
-                result = attempt(middle)
-                if result[2]['accepted']:
-                    best, low = result, middle
-                else:
-                    high = middle
-        rendered, guard_widths, chosen = best
+        (rendered, guard_widths), chosen, stop_reason = search_asinh_strength(attempt)
         validate_rgb(rendered)
         visibility = peak_visibility(rendered, positions)
         report: JSONReport = {

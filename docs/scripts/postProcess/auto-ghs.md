@@ -300,6 +300,7 @@ astronomique.
 | `--star-max-chroma-excess` | `0.10` | Hausse moyenne maximale de chroma RGB après fusion |
 | `--ghs-negative-tolerance` | `0.005` | Seuil d’alerte des résidus négatifs, dans `[0,0.05]` ; compensation conservant la somme linéaire |
 | `--ghs-headroom` | `0.95` | Facteur commun du fond avant fusion screen |
+| `--star-field` | `auto` | Expérimental : amas sans nébulosité rendu sans séparation ; options `--star-field-*` et défauts dans [champ stellaire](star-field.md#options) |
 
 Les plages `[0,1]` s'expriment en unités Siril normalisées, les fractions ne
 sont pas des pourcentages. Les mesures de couleur ne prétendent pas décrire
@@ -390,6 +391,7 @@ aucun produit PEAK ni comparatif, et production finale de l'image annotée.
 
 - [Moteur GHS, histogrammes, optimisation et backends](auto-ghs-algorithm.md).
 - [StarNet, rendu stellaire et recomposition](star-rendering.md).
+- [Champ stellaire expérimental : amas rendu sans séparation](star-field.md).
 - [Tests et procédure de validation réelle](../../../tests/README.md).
 
 Un encart rappelle l'objectif RANGE et résume la boucle GHS : recherches
