@@ -37,6 +37,60 @@ from lib.siril_api import SirilCommand, command
 
 # Fractions de chaque dimension : du tiers central au champ entier.
 ADAPTIVE_CROP_FRACTIONS = (1 / 3, 1 / 2, 2 / 3, 1.0)
+# Recherche adaptative : pas géométriques ADAPTIVE_MIN_STEP × ADAPTIVE_STEP_RATIO^k
+# jusqu'au pas maximal, puis ADAPTIVE_REFINEMENTS moyennes géométriques entre le
+# dernier pas accepté et le premier refusé pour artefacts.
+ADAPTIVE_MIN_STEP = 0.0004
+ADAPTIVE_STEP_RATIO = 2.
+ADAPTIVE_REFINEMENTS = 1
+# Régularisations TV essayées (alpha de Siril : plus faible = plus régularisé).
+DEFAULT_ALPHAS = (300., 1000.)
+# Amplitude maximale des étoiles PSF (fraction de la pleine échelle) : écarte
+# les cœurs proches de la saturation, non linéaires.
+PSF_MAX_AMPLITUDE = 0.7
+# Fenêtre findstar de la planche : chaque étoile y est normalisée à 0,3.
+SHEET_AMPLITUDE_WINDOW = (0.1, 0.7)
+
+
+def adaptive_steps(max_step: float) -> list[float]:
+    """Grille géométrique des pas, de ADAPTIVE_MIN_STEP au pas maximal inclus."""
+    steps = [ADAPTIVE_MIN_STEP]
+    while steps[-1] * ADAPTIVE_STEP_RATIO <= max_step * (1 + 1e-9):
+        steps.append(steps[-1] * ADAPTIVE_STEP_RATIO)
+    return steps
+
+
+def trial_label(prefix: str, alpha: float, step: float) -> str:
+    """Nom de fichier sans point : Siril lirait un point comme une extension."""
+    return f"{prefix}_a{alpha:g}_step_{step * 1e4:.2f}".replace('.', 'p')
+
+
+def psf_amplitude_window(
+    stars: Sequence[StarMeasurement], quantile: float, layer: int,
+) -> JSONReport:
+    """Fenêtre d'amplitude relative à la distribution des étoiles mesurées.
+
+    Le minimum est le quantile ``quantile`` des amplitudes finies et positives
+    du canal ``layer`` qui ne dépassent pas PSF_MAX_AMPLITUDE ; le maximum vaut
+    PSF_MAX_AMPLITUDE. Les amplitudes sont en fraction de la pleine échelle de
+    l'image linéaire : une fenêtre fixe exclurait toutes les étoiles d'un champ
+    peu lumineux (M51 : amplitude médiane 0,0004). Lève InsufficientPSFStars
+    sans étoile exploitable.
+    """
+    amplitudes = np.array([
+        star['amplitude'] for star in stars
+        if star['layer'] == layer and np.isfinite(star['amplitude'])
+        and 0 < star['amplitude'] <= PSF_MAX_AMPLITUDE
+    ])
+    if not amplitudes.size:
+        raise InsufficientPSFStars(
+            f"PSF : aucune étoile d'amplitude dans ]0, {PSF_MAX_AMPLITUDE}] sur le canal {layer}"
+        )
+    return dict(
+        method='quantile', quantile=quantile, star_count=int(amplitudes.size),
+        min_amplitude=float(np.quantile(amplitudes, quantile)),
+        max_amplitude=PSF_MAX_AMPLITUDE,
+    )
 
 
 def read_star_catalog(
@@ -193,16 +247,22 @@ class _DeconvolutionExecution:
         self.size = self._option("psf_size", 15)
         self.psf_method = self._option("psf_method", "blind")
         self.adaptive = self._option("adaptive", True)
-        self.alpha = self._option("alpha", 3000)
-        if self.psf_method not in ("blind", "stars") or not np.isfinite(self.alpha) or self.alpha <= 0:
+        alphas = self._option("alpha", list(DEFAULT_ALPHAS))
+        # Une ancienne configuration mémorise une seule valeur.
+        alphas = list(alphas) if isinstance(alphas, (list, tuple)) else [alphas]
+        if (self.psf_method not in ("blind", "stars") or not alphas or any(
+                isinstance(a, bool) or not isinstance(a, (int, float))
+                or not np.isfinite(a) or a <= 0 for a in alphas)):
             raise ValueError("Méthode PSF ou alpha invalide")
+        self.alphas = [float(a) for a in alphas]
         self.radius = self._option("match_radius", 1.0)
         self.minimum = self._option("min_stars", 10)
         self.fraction = self._option("min_match_fraction", 0.7)
         self.step = self._option("step", 0.0003)
-        self.max_step = self._option("max_step", 0.001)
+        self.max_step = self._option("max_step", 0.05)
         self.fine_quantile = self._option("fine_quantile", 0.35)
         self.roundness = self._option("psf_roundness", 0.8)
+        self.amplitude_quantile = self._option("psf_amplitude_quantile", 0.75)
         self.quality_settings = dict(
             min_gain=self._option("min_gain", 0.02),
             max_noise=self._option("max_noise", 1.15),
@@ -219,6 +279,7 @@ class _DeconvolutionExecution:
             self.max_step,
             self.fine_quantile,
             self.roundness,
+            self.amplitude_quantile,
             *self.quality_settings.values(),
         ]
         if (
@@ -227,9 +288,10 @@ class _DeconvolutionExecution:
             or self.minimum < 3
             or not 0 < self.fraction <= 1
             or not 0 < self.step <= 0.01
-            or not 0.0004 <= self.max_step <= 0.01
+            or not ADAPTIVE_MIN_STEP <= self.max_step <= 0.1
             or not 0 < self.fine_quantile <= 1
             or not 0 < self.roundness <= 0.95
+            or not 0 <= self.amplitude_quantile < 1
             or not 0 < self.quality_settings["min_gain"] < 1
             or self.quality_settings["max_noise"] < 1
             or not 0 <= self.quality_settings["max_rings"] <= 1
@@ -281,7 +343,7 @@ class _DeconvolutionExecution:
             psf_size=self.size,
             psf_method=self.psf_method,
             regularization="TV",
-            alpha=self.alpha,
+            alphas=self.alphas,
             adaptive=self.adaptive,
             status="evaluating",
             attempts=[],
@@ -327,7 +389,7 @@ class _DeconvolutionExecution:
         source: Path | str,
         label: str,
         profile: str = "Gaussian",
-        amplitude: bool = False,
+        psf_roundness: bool = False,
         *, catalog_path: Path | None = None,
     ) -> Path:
         """Délègue la détection au processeur Siril, avec audit et durée propres.
@@ -340,8 +402,10 @@ class _DeconvolutionExecution:
         """
         catalog = catalog_path or self.work / f"{self.tag}{label}_stars.tsv"
         settings = f"setfindstar -{profile.lower()}"
-        if amplitude:
-            settings += f" -minA=0.1 -maxA=0.7 -roundness={self.roundness}"
+        if psf_roundness:
+            # Sans fenêtre d'amplitude : elle est relative et calculée ensuite
+            # sur ce catalogue (psf_amplitude_window).
+            settings += f" -roundness={self.roundness}"
         from lib.quality_processors import QualityContext
         from lib.quality_star_processors import SirilStarDetectionProcessor
 
@@ -380,11 +444,21 @@ class _DeconvolutionExecution:
         catalog: Path | str,
         label: str,
         profile: str,
-        amplitude_min: float,
     ) -> Path:
-        """Sélectionne des étoiles isolées et écrit une PSF FITS avec son aperçu PNG."""
+        """Sélectionne des étoiles isolées et écrit une PSF FITS avec son aperçu PNG.
+
+        La fenêtre d'amplitude est relative au catalogue (psf_amplitude_window,
+        quantile --deconvolution-psf-amplitude-quantile) ; elle est publiée
+        dans l'audit de sélection.
+        """
         stars, rejected = read_star_catalog(catalog, profile=profile)
         sheet = self.work / f"{self.tag}{label}_selected_stars.fits"
+        window = psf_amplitude_window(stars, self.amplitude_quantile, self.layer)
+        logging.info(
+            "PSF %s : fenêtre d'amplitude [%.5f ; %.2f] (quantile %.2f de %d étoiles)",
+            label, window['min_amplitude'], window['max_amplitude'],
+            self.amplitude_quantile, window['star_count'],
+        )
         try:
             selection = select_psf_stars(
                 stars,
@@ -392,8 +466,8 @@ class _DeconvolutionExecution:
                 sheet,
                 quantile=self.fine_quantile,
                 roundness=self.roundness,
-                min_amplitude=amplitude_min,
-                max_amplitude=0.7,
+                min_amplitude=window['min_amplitude'],
+                max_amplitude=window['max_amplitude'],
                 layer=self.layer,
             )
         except ValueError:
@@ -404,12 +478,14 @@ class _DeconvolutionExecution:
                         profile=profile,
                         catalog_path=str(catalog),
                         stamp_audit_path=str(stamp_audit),
+                        amplitude_window=window,
                         status="insufficient_clean_stars",
                     )
                 )
                 self._save_report()
             raise
-        selection.update(profile=profile, catalog_path=str(catalog), rejected=rejected)
+        selection.update(profile=profile, catalog_path=str(catalog), rejected=rejected,
+                         amplitude_window=window)
         self.result["psf_selections"].append(selection)
         selection_path = self.work / f"{self.tag}{label}_selection.json"
         selection_path.write_text(json.dumps(selection, indent=2), encoding="utf-8")
@@ -420,7 +496,7 @@ class _DeconvolutionExecution:
                 f"load {_quote(sheet)}",
                 "setfindstar reset",
                 f"setfindstar -{profile.lower()} -roundness={self.roundness} "
-                f"-minA={amplitude_min} -maxA=0.7",
+                f"-minA={SHEET_AMPLITUDE_WINDOW[0]} -maxA={SHEET_AMPLITUDE_WINDOW[1]}",
                 f"findstar -layer=0 -out={self.tag}{label}_sheet_stars.tsv",
                 "makepsf clear",
                 f"makepsf stars -ks={self.size}",
@@ -472,15 +548,16 @@ class _DeconvolutionExecution:
         before_catalog: Path | str,
         psf: Path | str,
         step_value: float,
+        alpha: float,
         label: str,
     ) -> JSONReport:
         """Numérote l’essai et conserve ses erreurs comme diagnostics locaux."""
         logging.info(
-            "Déconvolution essai %d (%s), pas %.7f",
-            len(self.result["attempts"]) + 1, label, step_value,
+            "Déconvolution essai %d (%s), pas %.7f, alpha %g",
+            len(self.result["attempts"]) + 1, label, step_value, alpha,
         )
         try:
-            return self._evaluate_trial(source, before_catalog, psf, step_value, label)
+            return self._evaluate_trial(source, before_catalog, psf, step_value, alpha, label)
         except (ValueError, RuntimeError) as error:
             return self._record_failure(label, error)
 
@@ -490,6 +567,7 @@ class _DeconvolutionExecution:
         before_catalog: Path | str,
         psf: Path | str,
         step_value: float,
+        alpha: float,
         label: str,
     ) -> JSONReport:
         """Exécute un essai et mesure séparément Siril et les contrôles de qualité.
@@ -503,7 +581,7 @@ class _DeconvolutionExecution:
             [
                 f"load {_quote(source)}",
                 f'rl "-loadpsf={psf}" -iters={self.iterations} '
-                f'-gdstep={step_value:.7f} -tv -alpha={self.alpha:g}',
+                f'-gdstep={step_value:.7f} -tv -alpha={alpha:g}',
                 f"save {candidate.name}",
                 "close",
             ],
@@ -526,6 +604,7 @@ class _DeconvolutionExecution:
                 candidate_image_path=str(candidate),
                 psf_path=str(psf),
                 step=step_value,
+                alpha=alpha,
                 before_catalog_path=str(before_catalog),
                 after_catalog_path=str(after_catalog),
                 comparison=comparison,
@@ -620,8 +699,9 @@ class _DeconvolutionExecution:
                 )
                 self._save_report()
             else:
-                psf = self._build_psf(self.snapshot, before, "simple", "Gaussian", 0.01)
-            first = self._trial(self.snapshot, before, psf, self.step, "simple_trial")
+                psf = self._build_psf(self.snapshot, before, "simple", "Gaussian")
+            first = self._trial(self.snapshot, before, psf, self.step, self.alphas[0],
+                                "simple_trial")
             if first["quality"]["accepted"]:
                 return first
         except (ValueError, RuntimeError) as error:
@@ -658,8 +738,8 @@ class _DeconvolutionExecution:
                     crop_w, crop_h, 100 * crop_fraction,
                 )
                 try:
-                    psf_catalog = self._detect(crop, label + "_moffat", "Moffat", amplitude=True)
-                    psf = self._build_psf(crop, psf_catalog, label + "_moffat", "Moffat", 0.1)
+                    psf_catalog = self._detect(crop, label + "_moffat", "Moffat", psf_roundness=True)
+                    psf = self._build_psf(crop, psf_catalog, label + "_moffat", "Moffat")
                 except InsufficientPSFStars as error:
                     self.result["adaptive_crop_attempts"].append(
                         dict(**crop_info, status="insufficient_stars", error=str(error))
@@ -675,31 +755,73 @@ class _DeconvolutionExecution:
                 )
                 crop_before = self._detect(crop, label + "_before")
                 break
-            best = None
-            for step_number in range(4, int(round(self.max_step * 10000)) + 1):
-                attempt = self._trial(
-                    crop,
-                    crop_before,
-                    psf,
-                    step_number / 10000,
-                    f"central_step_{step_number:02d}",
-                )
-                if attempt["quality"]["artifact_failure"]:
-                    logging.info("Recherche adaptative arrêtée au pas %.7f : artefacts détectés",
-                                 step_number / 10000)
-                    self.result["search_stopped_at_step"] = step_number / 10000
-                    break
-                if attempt["quality"]["accepted"]:
-                    # Dernier pas efficace avant le premier essai excessif.
-                    best = attempt
-            if best is not None:
-                full = self._trial(self.snapshot, before, psf, best["step"], "full_trial")
+            searches = [self._search_steps(crop, crop_before, psf, alpha) for alpha in self.alphas]
+            self.result["adaptive_searches"] = [
+                {key: value for key, value in search.items() if key != "best"}
+                for search in searches
+            ]
+            # Meilleur gain médian d'abord ; chaque candidat est revérifié sur l'image entière.
+            candidates = sorted(
+                (search for search in searches if search["best"] is not None),
+                key=lambda search: search["best"]["comparison"]["paired_ratio"]["median"],
+            )
+            for rank, search in enumerate(candidates, start=1):
+                best = search["best"]
+                full = self._trial(self.snapshot, before, psf, best["step"], best["alpha"],
+                                   "full_trial" if rank == 1 else f"full_trial_{rank}")
                 if full["quality"]["accepted"]:
+                    self.result["search_stopped_at_step"] = search["stopped_at_step"]
                     accepted = full
+                    break
         except (ValueError, RuntimeError) as error:
             self.result["adaptive_psf_error"] = str(error)
             self._record_failure("central_moffat", error)
         return accepted
+
+    def _search_steps(
+        self, crop: Path, crop_before: Path, psf: Path, alpha: float,
+    ) -> JSONReport:
+        """Cherche sur la zone le plus fort pas accepté pour une régularisation.
+
+        Les pas adaptive_steps sont essayés dans l'ordre ; le premier défaut
+        d'artefact (bruit, anneaux, rondeur, appariement) arrête la grille. Un
+        refus pour gain insuffisant poursuit. ADAPTIVE_REFINEMENTS moyennes
+        géométriques entre le dernier pas accepté et le pas arrêté affinent la
+        limite. Rend le meilleur essai (ou None), le pas d'arrêt et les essais.
+        """
+        best, stopped, labels = None, None, []
+        for step in adaptive_steps(self.max_step):
+            attempt = self._trial(crop, crop_before, psf, step, alpha,
+                                  trial_label("central", alpha, step))
+            labels.append(attempt["label"])
+            if attempt["quality"]["artifact_failure"]:
+                stopped = step
+                logging.info("Recherche adaptative (alpha %g) arrêtée au pas %.7f : "
+                             "artefacts détectés", alpha, step)
+                break
+            if attempt["quality"]["accepted"]:
+                best = attempt
+        low = None if best is None else best["step"]
+        for _ in range(ADAPTIVE_REFINEMENTS if best is not None and stopped is not None else 0):
+            middle = float(np.sqrt(low * stopped))
+            attempt = self._trial(crop, crop_before, psf, middle, alpha,
+                                  trial_label("central", alpha, middle))
+            labels.append(attempt["label"])
+            if attempt["quality"]["accepted"]:
+                best, low = attempt, middle
+            else:
+                stopped = middle
+        return dict(alpha=alpha, best=best, stopped_at_step=stopped, trials=labels,
+                    selected_step=None if best is None else best["step"],
+                    selected_median_ratio=None if best is None
+                    else best["comparison"]["paired_ratio"]["median"])
+
+    @staticmethod
+    def _better(first: JSONReport | None, second: JSONReport | None) -> JSONReport | None:
+        """Garde l'essai accepté au plus fort gain médian de FWHM."""
+        candidates = [a for a in (first, second) if a is not None]
+        return min(candidates, key=lambda a: a["comparison"]["paired_ratio"]["median"],
+                   default=None)
 
     def _publish_accepted(self, accepted: JSONReport) -> JSONReport:
         """Copie le candidat validé, exporte les étoiles appariées et écrit l’audit."""
@@ -716,6 +838,7 @@ class _DeconvolutionExecution:
             status="accepted",
             output_image=str(self.destination),
             selected_step=accepted["step"],
+            selected_alpha=accepted["alpha"],
             psf_path=accepted["psf_path"],
             psf_preview_path=str(Path(accepted["psf_path"]).with_suffix(".png")),
             comparison=accepted["comparison"],
@@ -742,8 +865,9 @@ class _DeconvolutionExecution:
         try:
             before = self._detect(self.snapshot, "before")
             accepted = self._attempt_simple(before)
-            if accepted is None and self.adaptive:
-                accepted = self._attempt_adaptive(before)
+            if self.adaptive:
+                # L'essai simple, même accepté, ne masque pas une recherche plus efficace.
+                accepted = self._better(accepted, self._attempt_adaptive(before))
             if accepted is None:
                 self.result["status"] = "no_safe_improvement"
                 self._save_report()
@@ -816,8 +940,10 @@ class SirilDeconvolutionProcessor(processor):
         parser.add_argument(
             "--deconvolution-alpha",
             type=float,
-            default=3000,
-            help="Régularisation TV : valeur plus faible = régularisation plus forte",
+            nargs="+",
+            default=list(DEFAULT_ALPHAS),
+            help="Régularisations TV essayées (plus faible = plus régularisé) ; "
+                 "la première sert à l'essai simple",
         )
         parser.add_argument(
             "--deconvolution-step",
@@ -828,8 +954,8 @@ class SirilDeconvolutionProcessor(processor):
         parser.add_argument(
             "--deconvolution-max-step",
             type=float,
-            default=0.001,
-            help="Dernier pas testé sur le tiers central",
+            default=0.05,
+            help="Pas maximal de la recherche adaptative (grille géométrique depuis 0.0004)",
         )
         parser.add_argument(
             "--deconvolution-fine-quantile",
@@ -838,6 +964,13 @@ class SirilDeconvolutionProcessor(processor):
             help="Fraction des étoiles les plus fines admissibles à la PSF",
         )
         parser.add_argument("--deconvolution-psf-roundness", type=float, default=0.8)
+        parser.add_argument(
+            "--deconvolution-psf-amplitude-quantile",
+            type=float,
+            default=0.75,
+            help="Quantile des amplitudes stellaires fixant l'amplitude minimale des "
+                 "étoiles PSF (relative à l'image, maximum 0,7 ; défaut 0.75)",
+        )
         parser.add_argument(
             "--deconvolution-min-gain",
             type=float,
