@@ -334,6 +334,9 @@ class _DeconvolutionExecution:
 
         Le profil Gaussian/Moffat et les paramètres PSF restent ceux demandés
         par ce moteur ; le catalogue n'est pas recalculé par un autre contrôle.
+        Siril n'écrit aucun TSV quand findstar ne retient aucune étoile : ce cas
+        lève InsufficientPSFStars, que la recherche adaptative traite en
+        élargissant la zone, au lieu d'une erreur de fichier absent.
         """
         catalog = catalog_path or self.work / f"{self.tag}{label}_stars.tsv"
         settings = f"setfindstar -{profile.lower()}"
@@ -342,6 +345,9 @@ class _DeconvolutionExecution:
         from lib.quality_processors import QualityContext
         from lib.quality_star_processors import SirilStarDetectionProcessor
 
+        # Siril n'écrit pas le TSV quand findstar ne retient aucune étoile :
+        # un fichier antérieur de même nom ne doit pas passer pour ce résultat.
+        catalog.unlink(missing_ok=True)
         context = QualityContext.for_catalogs(source)
         detection = SirilStarDetectionProcessor(
             context, [(Path(source), catalog)], self.work, self.layer,
@@ -361,6 +367,11 @@ class _DeconvolutionExecution:
                 timings = self.result.setdefault('timings', {})
                 timings['siril_seconds'] = timings.get('siril_seconds', 0) + detection.last_processing['duration_seconds']
                 self._save_report()
+        if not catalog.is_file():
+            raise InsufficientPSFStars(
+                f"findstar n'a retenu aucune étoile ({settings.removeprefix('setfindstar ')}) ; "
+                f"catalogue non écrit : {catalog}"
+            )
         return catalog
 
     def _build_psf(
@@ -646,8 +657,8 @@ class _DeconvolutionExecution:
                     crop_index + 1, len(ADAPTIVE_CROP_FRACTIONS),
                     crop_w, crop_h, 100 * crop_fraction,
                 )
-                psf_catalog = self._detect(crop, label + "_moffat", "Moffat", amplitude=True)
                 try:
+                    psf_catalog = self._detect(crop, label + "_moffat", "Moffat", amplitude=True)
                     psf = self._build_psf(crop, psf_catalog, label + "_moffat", "Moffat", 0.1)
                 except InsufficientPSFStars as error:
                     self.result["adaptive_crop_attempts"].append(

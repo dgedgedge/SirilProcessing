@@ -468,6 +468,58 @@ def test_adaptive_psf_expands_until_enough_stars(
     assert image.read_bytes() == original
 
 
+@pytest.mark.parametrize('empty_labels,expected_fraction', [
+    (('central',), 0.5),
+    (('central', 'central_expand_1', 'central_expand_2', 'central_expand_3'), None),
+])
+def test_adaptive_psf_expands_when_findstar_writes_no_catalog(
+    tmp_path: Path,
+    simulated_siril: tuple[Path, Mock, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+    empty_labels: tuple[str, ...],
+    expected_fraction: float | None,
+) -> None:
+    """Sans étoile retenue, Siril n'écrit pas le TSV : la zone est élargie.
+
+    Cas M51 : findstar Moffat (amplitude 0,1–0,7) ne retient aucune étoile au
+    centre. L'absence de fichier ne doit pas devenir une erreur technique.
+    """
+    import lib.deconvolution as module
+
+    _, runner, _ = simulated_siril
+    simulate = runner.run_commands.side_effect
+
+    def run_without_catalog(script, working_dir, name):
+        """Exécute la simulation puis retire les catalogues Moffat sans étoile."""
+        result = simulate(script, working_dir, name)
+        for label in empty_labels:
+            (Path(working_dir) / f'{label}_moffat_stars.tsv').unlink(missing_ok=True)
+        return result
+
+    runner.run_commands.side_effect = run_without_catalog
+    verdicts = iter([
+        dict(accepted=False, artifact_failure=False, reasons=['insufficient_sharpening']),
+        *[dict(accepted=True, artifact_failure=False, reasons=[])] * 2,
+    ])
+    monkeypatch.setattr(module, 'assess_quality', lambda *a, **k: next(verdicts))
+    image, _, _ = simulated_siril
+    args = arguments('--deconvolution-max-step', '.0004')
+    if expected_fraction is None:
+        with pytest.raises(RuntimeError, match='Aucune déconvolution efficace'):
+            SirilDeconvolutionProcessor().post_process(image, tmp_path / 'report.json', args)
+        audit = json.loads((tmp_path / 'report.json').read_text())
+        assert audit['status'] == 'no_safe_improvement'
+        assert 'findstar n\'a retenu aucune étoile' in audit['adaptive_psf_error']
+        assert len(audit['adaptive_crop_attempts']) == 4
+        return
+    result = SirilDeconvolutionProcessor().post_process(image, tmp_path / 'report.json', args)
+    assert result['status'] == 'accepted'
+    assert result['crop']['dimension_fraction'] == expected_fraction
+    first = result['adaptive_crop_attempts'][0]
+    assert first['status'] == 'insufficient_stars'
+    assert 'catalogue non écrit' in first['error']
+
+
 def test_quality_logs_explain_borderline_gain(caplog: pytest.LogCaptureFixture) -> None:
     """Le journal distingue un gain moyen sous 2 % du gain médian conforme."""
     from lib.deconvolution_quality import assess_quality, log_quality_diagnostics
