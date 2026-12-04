@@ -12,12 +12,14 @@ import wave
 
 import pytest
 
-from lib.completion_sound import CompletionSound, DURATION, SAMPLE_RATE
+from lib.completion_sound import (
+    CHIME_NOTES, PEAK_LEVEL, CompletionSound, DURATION, SAMPLE_RATE,
+)
 from lib.config import Config
 
 
-def test_dong_is_finite_bounded_pcm_with_decay(tmp_path: Path) -> None:
-    """Le dong mono 16 bits a la durée prévue, une amplitude bornée et décroît."""
+def test_chime_is_finite_bounded_pcm_with_decay(tmp_path: Path) -> None:
+    """Le carillon mono 16 bits a la durée prévue, une crête forte bornée et décroît."""
     path = tmp_path / 'dong.wav'
     CompletionSound.write_dong(path)
     with wave.open(str(path), 'rb') as stream:
@@ -28,11 +30,34 @@ def test_dong_is_finite_bounded_pcm_with_decay(tmp_path: Path) -> None:
         samples = array('h', stream.readframes(stream.getnframes()))
     if sys.byteorder != 'little':
         samples.byteswap()
-    assert samples[0] == 0
-    assert 1000 < max(abs(value) for value in samples) <= 16383
-    first = sum(value * value for value in samples[:SAMPLE_RATE//4])
+    assert samples[0] == 0 and samples[-1] == 0
+    assert round(32767 * PEAK_LEVEL) - 1 <= max(abs(value) for value in samples) <= 32767
+    first = sum(value * value for value in samples[:SAMPLE_RATE//2])
     last = sum(value * value for value in samples[-SAMPLE_RATE//4:])
     assert last < first / 10
+
+
+def test_chime_notes_rise_in_order(tmp_path: Path) -> None:
+    """Chaque note ajoutée est plus aiguë : l'arpège est reconnaissable."""
+    import numpy as np
+
+    path = tmp_path / 'dong.wav'
+    CompletionSound.write_dong(path)
+    with wave.open(str(path), 'rb') as stream:
+        samples = np.frombuffer(stream.readframes(stream.getnframes()), dtype='<i2')
+    window = round(.1 * SAMPLE_RATE)
+    frequencies = np.fft.rfftfreq(window, 1 / SAMPLE_RATE)
+
+    def level(start: float, frequency: float) -> float:
+        """Amplitude spectrale près de frequency sur 100 ms dès start."""
+        first = max(0, round(start * SAMPLE_RATE))
+        segment = samples[first:first + window] * np.hanning(window)
+        return abs(np.fft.rfft(segment))[abs(frequencies - frequency) < 30].max()
+
+    assert [note[1] for note in CHIME_NOTES] == sorted(note[1] for note in CHIME_NOTES)
+    for start, frequency, _ in CHIME_NOTES[1:]:
+        # Absente juste avant son départ, la note domine nettement juste après.
+        assert level(start + .01, frequency) > 20 * level(start - .11, frequency)
 
 
 @pytest.mark.parametrize('options', [dict(completion_sound=False), dict(dry_run=True)])

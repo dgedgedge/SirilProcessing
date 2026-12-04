@@ -103,6 +103,10 @@ class ProcessingHtmlReport:
         '03_ghs_starless': ('Étirement du fond',
             'Optimisation GHS RANGE du fond sans étoiles, avec contrôles d’écrêtage et '
             'de préservation du signal. Le rapport indique les paramètres effectivement retenus.'),
+        '03_star_field': ('Rendu champ stellaire',
+            'Expérimental : amas sans nébulosité rendu sans séparation, par un point noir commun '
+            'et une seule courbe asinh globale. Le diagnostic montre le cœur avant et après '
+            'et les gardes de chaque essai.'),
         '04_recomposition': ('Recomposition du rendu',
             'Fusion du fond étiré et des étoiles rendues, avec contrôles de couleur et '
             'de profils stellaires. Les FITS et JPEG conservent le rendu obtenu.'),

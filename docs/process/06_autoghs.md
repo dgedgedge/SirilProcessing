@@ -14,9 +14,11 @@ séparés, car ils ne supportent pas le même étirement, puis réunis.
 | Siril et StarNet | `03_ghs_starless/…_starless_ghs_range.fits` : fond étiré |
 | | `03_ghs_stars/…_stars_render.fits` : étoiles étirées |
 | | `autoghs.json`, `autoghs.txt` : paramètres, essais et contrôles |
+| | `03_star_field/` : rendu sans séparation d’un amas, à la place de 03 et 04 (expérimental) |
 
 Quand la couleur finale est active, `render.fits` et `render.jpg` conservent à la
-racine de l’étape le rendu obtenu avant le renforcement des couleurs.
+racine de l’étape le rendu obtenu avant le renforcement des couleurs. Ils
+reprennent aussi le rendu champ stellaire, qui ne reçoit pas de couleur finale.
 
 ## 2. Déroulement
 
@@ -94,6 +96,18 @@ dans [0, 1]. Une petite marge est réservée sur le fond. La couleur et la large
 des étoiles sont contrôlées après la fusion.
 
 Référence : [recomposition](../scripts/postProcess/star-rendering.md#deux-recompositions-screen-contrôlées).
+
+### 2.5. 03_star_field — champ stellaire (expérimental)
+
+Un amas sans nébuleuse ni grande galaxie n’a pas de fond diffus à étirer à
+part. Si le catalogue et les mesures du fond le reconnaissent, ou si l’option
+l’impose, l’image entière est rendue **sans séparation** : un point noir commun
+aux trois couleurs, puis une seule courbe appliquée à tous les pixels. StarNet
+sert alors seulement à la détection ; `03_ghs_stars`, `03_ghs_starless` et
+`04_recomposition` ne sont pas produits et l’étape 07 n’applique pas de
+couleur. Ce mode est expérimental, réglé sur un seul lot de cibles.
+
+Référence : [champ stellaire](../scripts/postProcess/star-field.md).
 
 ## 3. Échecs et reprises
 

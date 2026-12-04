@@ -77,6 +77,7 @@ M31/
       starless.json
       histogram_trials/
     04_recomposition/
+    03_star_field/                # champ stellaire expérimental, à la place de 03_ghs_* et 04
     render.fits                   # rendu GHS conservé avec la passe couleur
   07_color/
     color.json

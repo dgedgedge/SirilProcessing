@@ -21,40 +21,51 @@ from lib.parameterized_component import ParameterizedComponent
 
 LOGGER = logging.getLogger(__name__)
 SAMPLE_RATE = 22050  # Hz, mono PCM signé 16 bits.
-DURATION = 1.2  # Secondes ; décroissance courte de type cloche.
+DURATION = 2.0  # Secondes ; arpège puis résonance de la dernière note.
+PEAK_LEVEL = .9  # Crête rapportée à la pleine échelle 16 bits.
+# Carillon ascendant do5–mi5–sol5–do6 : (départ s, fréquence Hz, amortissement 1/s).
+CHIME_NOTES = ((0., 523.25, 4.), (.14, 659.26, 4.), (.28, 783.99, 4.), (.42, 1046.5, 2.2))
+CHIME_PARTIALS = ((1., .6), (2., .25), (3., .15))  # Rang harmonique, poids.
 PLAYBACK_TIMEOUT = 5.0  # Secondes, pour ne pas retenir une commande terminée.
 
 
 class CompletionSound(ParameterizedComponent):
-    """Produit un dong après succès, indépendamment des moteurs d'image."""
+    """Produit un carillon après succès, indépendamment des moteurs d'image."""
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
         """Expose le signal de succès, mémorisable avec --save-config."""
         parser.add_argument(
             '--completion-sound', action=argparse.BooleanOptionalAction, default=True,
-            help='Jouer un dong à la fin réussie du traitement (activé par défaut)',
+            help='Jouer un carillon à la fin réussie du traitement (activé par défaut)',
         )
 
     @staticmethod
     def write_dong(path: Path) -> None:
-        """Écrit un WAV mono PCM 16 bits de 1,2 seconde à 22 050 Hz.
+        """Écrit le carillon de fin : WAV mono PCM 16 bits de 2 s à 22 050 Hz.
 
-        Le signal combine trois partiels amortis à 392, 588 et 784 Hz,
-        avec une attaque de 10 ms et une extinction de 50 ms. Son amplitude
-        reste sous 50 % de la pleine échelle. Les erreurs d'écriture remontent.
+        Quatre notes de cloche en arpège majeur ascendant (CHIME_NOTES,
+        do5, mi5, sol5, do6, espacées de 140 ms) ; chaque note additionne les
+        harmoniques CHIME_PARTIALS, plus amorties à mesure que le rang monte,
+        avec une attaque de 5 ms. La dernière note s'éteint plus lentement.
+        Le signal est normalisé à PEAK_LEVEL de la pleine échelle puis éteint
+        sur les 50 dernières millisecondes. Les erreurs d'écriture remontent.
         """
-        samples = array('h')
         count = round(SAMPLE_RATE * DURATION)
-        for index in range(count):
-            time = index / SAMPLE_RATE
-            envelope = min(1., time / .01, (DURATION - time) / .05)
-            tone = sum(weight * math.sin(2 * math.pi * frequency * time)
-                       * math.exp(-decay * time)
-                       for frequency, weight, decay in (
-                           (392., .6, 3.), (588., .25, 4.5), (784., .15, 6.),
-                       ))
-            samples.append(round(16383 * envelope * tone))
+        values = [0.] * count
+        for start, frequency, decay in CHIME_NOTES:
+            for index in range(round(start * SAMPLE_RATE), count):
+                time = index / SAMPLE_RATE - start
+                attack = min(1., time / .005)
+                values[index] += attack * sum(
+                    weight * math.exp(-decay * rank * time)
+                    * math.sin(2 * math.pi * rank * frequency * time)
+                    for rank, weight in CHIME_PARTIALS)
+        peak = max(abs(value) for value in values) or 1.
+        samples = array('h')
+        for index, value in enumerate(values):
+            release = min(1., (DURATION - index / SAMPLE_RATE) / .05)
+            samples.append(round(32767 * PEAK_LEVEL * release * value / peak))
         if sys.byteorder != 'little':
             samples.byteswap()
         with wave.open(str(path), 'wb') as stream:

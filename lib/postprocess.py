@@ -1785,7 +1785,8 @@ class PostProcessingProcessor(processor):
         """Copie les exports finaux et retourne leurs chemins avec les rapports.
 
         Dans l'arborescence numérotée, l'export est <objet>.fits et le GHS
-        conservé est sous 06_autoghs/render. Les appels autonomes historiques
+        conservé est sous 06_autoghs/render, y compris pour un rendu champ
+        stellaire sans passe couleur. Les appels autonomes historiques
         gardent _saturated pour la couleur et _ghs pour le rendu préalable.
         Toute erreur est propagée ; la source n’est jamais modifiée et le rapport
         historique garde ses clés par étape.
@@ -1810,7 +1811,12 @@ class PostProcessingProcessor(processor):
             "steps_dir": str(layout.root if layout else report.parent / report.stem), "treatments": results,
             "quality_preview_path": str(quality_preview) if quality_preview else None,
         }
-        if has_color:
+        ghs_result = results.get("autoghs")
+        star_field = (isinstance(ghs_result, dict)
+                      and ghs_result.get("render_mode") == "star_field")
+        # Champ stellaire : pas de passe couleur, mais la copie du rendu est
+        # rafraîchie pour ne pas laisser celle d'un traitement précédent.
+        if has_color or (layout and star_field):
             ghs = results.get("autoghs", {})
             if isinstance(ghs, dict):
                 for key, suffix, summary_key in (
@@ -1962,7 +1968,11 @@ class PostProcessingProcessor(processor):
                        if key not in ("autoghs", "final_color", "annotation")},
                     **results,
                 }
-            if color_options.enable_final_color:
+            star_field = results.get('autoghs', {}).get('render_mode') == 'star_field'
+            if color_options.enable_final_color and star_field:
+                # Champ stellaire : pas de couches à recomposer, rendu publié tel quel.
+                logging.info('Couleur finale non appliquée : rendu champ stellaire sans couches')
+            elif color_options.enable_final_color:
                 autoghs = results.get('autoghs', {})
                 branch = autoghs.get('strategies', {}).get('range', {})
                 stars = autoghs.get('stars', {})
