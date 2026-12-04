@@ -81,7 +81,8 @@ class RestorationChainProcessor(processor):
         précéder un débruitage, mais jamais être associé à une autre netteté.
         L'ordre inverse concerne uniquement les autres moteurs de netteté.
         Les moteurs seuls et l'identité sont planifiés sur la même référence.
-        post_process peut interrompre ce plan si le premier candidat suffit.
+        post_process peut réordonner puis interrompre ce plan après
+        GraXpert seul (RestorationEarlyStop).
         """
         from lib.denoising import NoiseReductionProcessor
         from lib.deconvolution import DeconvolutionProcessor
@@ -401,7 +402,7 @@ class RestorationChainProcessor(processor):
         écriture JSON ; cache_hits distingue les réutilisations sans nouveau coût.
         """
         args = copy(self._get_args(args))
-        RestorationEarlyStop.thresholds(args)
+        RestorationEarlyStop.threshold(args)
         if getattr(args, "quality_mode", "reliable") == "legacy":
             raise ValueError(
                 "La comparaison des chaînes exige quality-mode reliable ; "
@@ -465,18 +466,17 @@ class RestorationChainProcessor(processor):
         best = 0.0
         variants = self.variants(args)
         early_enabled = getattr(args, "restoration_early_stop", True)
-        preferred = next((chain for chain in variants if tuple(
-            f"{operation}:{name}" for operation, name, _ in chain
-        ) == RestorationEarlyStop.PREFERRED_CHAIN), None)
-        if early_enabled and preferred is not None:
-            # La référence ne lance aucun moteur ; le premier calcul est AR → GraXpert.
-            variants = [(), preferred] + [chain for chain in variants if chain and chain != preferred]
+        decision_index = follow_index = stop_index = None
+        if early_enabled:
+            variants, decision_index, follow_index = RestorationEarlyStop.plan(variants)
         result['early_stop'] = dict(
             enabled=early_enabled, triggered=False,
-            preferred_chain=list(RestorationEarlyStop.PREFERRED_CHAIN),
+            preferred_denoiser=RestorationEarlyStop.PREFERRED_DENOISER,
+            minimum_score=RestorationEarlyStop.threshold(args),
+            follow_up_chain=list(RestorationEarlyStop.FOLLOW_UP),
             planned_variant_count=len(variants), evaluated_variant_count=0,
             skipped_variant_count=0,
-            reason='pending' if early_enabled and preferred is not None else (
+            reason='pending' if decision_index is not None else (
                 'preferred_chain_unavailable' if early_enabled else 'disabled'
             ),
         )
@@ -740,29 +740,34 @@ class RestorationChainProcessor(processor):
             result["variants"].append(RestorationReportStorage.summary(variant))
             early_stop = result['early_stop']
             early_stop['evaluated_variant_count'] = len(result['variants'])
-            stop_now = False
-            if early_enabled and tuple(names) == RestorationEarlyStop.PREFERRED_CHAIN:
+            if index == decision_index:
                 verdict = RestorationEarlyStop.assess(variant, args)
                 early_stop['assessment'] = verdict
-                stop_now = verdict['eligible'] is True
-                early_stop['triggered'] = stop_now
-                early_stop['reason'] = 'sufficient_quality' if stop_now else 'full_search_required'
-                if stop_now:
-                    early_stop['skipped_variant_count'] = len(variants) - len(result['variants'])
+                score = verdict['preferred_score']
+                score_text = 'non mesuré' if score is None else f'{score:.4f}'
+                if verdict['eligible']:
+                    stop_index = follow_index if follow_index is not None else index
+                    early_stop['reason'] = 'graxpert_score_reached'
                     logging.info(
-                        "Restauration — arrêt anticipé : tous les critères PASS ; "
-                        "gain FWHM médiane=%.2f %% ; gain bruit utile=%.2f %% ; "
-                        "%d variantes non exécutées",
-                        100 * verdict['fwhm_gain'], 100 * verdict['useful_noise_gain'],
-                        early_stop['skipped_variant_count'],
+                        "Restauration — GraXpert seul atteint le seuil (%s ≥ %.4f) ; %s",
+                        score_text, verdict['minimum_score'],
+                        "essai GraXpert → déconvolution Siril puis arrêt"
+                        if follow_index is not None else "arrêt",
                     )
                 else:
+                    early_stop['reason'] = 'full_search_required'
                     logging.info(
-                        "Restauration — poursuite de tous les essais : "
-                        "conditions d’arrêt anticipé non satisfaites",
+                        "Restauration — poursuite de tous les essais : GraXpert seul "
+                        "(%s) sous le seuil %.4f", score_text, verdict['minimum_score'],
                     )
-                    for message in RestorationEarlyStop.continuation_messages(variant, verdict):
-                        logging.info("Restauration — motif de poursuite : %s", message)
+            stop_now = index == stop_index
+            if stop_now:
+                early_stop['triggered'] = True
+                early_stop['skipped_variant_count'] = len(variants) - len(result['variants'])
+                logging.info(
+                    "Restauration — arrêt anticipé : %d variantes non exécutées",
+                    early_stop['skipped_variant_count'],
+                )
             result["duration_seconds"] = time.monotonic() - started
             RestorationReportStorage.write(report, result)
             if stop_now:
