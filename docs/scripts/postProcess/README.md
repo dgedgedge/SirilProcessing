@@ -251,7 +251,9 @@ Les moteurs Siril organisent leur calcul en [phases d’exécution indépendante
 
 Le [rendu final AutoGHS](auto-ghs.md) termine cette séquence par défaut.
 Voir aussi son [moteur et ses histogrammes](auto-ghs-algorithm.md) et le
-[traitement séparé des étoiles](star-rendering.md). En mode `auto`, une
+[traitement séparé des étoiles](star-rendering.md). Le mode expérimental
+[champ stellaire](star-field.md) rend un amas sans nébulosité sans séparation.
+En mode `auto`, une
 saturation mémoire CUDA dans le moteur GHS autorise une reprise CPU unique,
 sans relancer StarNet. Les autres pannes restent fatales, sans substitution
 de rendu ; voir la [politique CPU/GPU](compute-backend.md).
@@ -841,6 +843,10 @@ configurations, mais ne se déclenche plus dans la séquence standard.
 
 [Apparence des étoiles](stellar-appearance.md) : objectif non bloquant de 30 %
 de candidats visibles, taille apparente, gradient et jupe mesurés sans traitement local.
+
+[Champ stellaire](star-field.md) (expérimental) : amas sans nébulosité rendu
+sans séparation, par un point noir commun et une seule courbe asinh globale ;
+critères de détection, gardes, sorties de `03_star_field/` et limites.
 
 [Structures faibles et sobriété du ciel starless](ghs-weak-structures.md) :
 mesures d'objets détectés, contraste au ciel régional et préférence de courbe

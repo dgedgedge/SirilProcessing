@@ -31,6 +31,7 @@
 | [auto_ghs.py](../../lib/auto_ghs.py) | Calculer les étirements et rechercher leurs paramètres sur histogrammes |
 | [star_separation.py](../../lib/star_separation.py) | Adapter StarNet V2 via le service Siril existant |
 | [star_rendering.py](../../lib/star_rendering.py) | Étendre modérément les étoiles et recomposer les branches |
+| [star_field.py](../../lib/star_field.py) | Détecter un amas sans nébulosité et le rendre sans séparation, en [champ stellaire expérimental](../scripts/postProcess/star-field.md) |
 | [compute_config.py](../../lib/compute_config.py) | Partager la [politique CPU/GPU](../scripts/postProcess/compute-backend.md) et les surcharges des moteurs |
 | [config.py](../../lib/config.py) | Charger les réglages JSON, résoudre les déclarations des classes utilisatrices et sauvegarder explicitement |
 | [fits_info.py](../../lib/fits_info.py) | Donner accès aux caractéristiques des FITS et aux informations nécessaires à leur regroupement et à leur validation |

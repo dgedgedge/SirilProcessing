@@ -18,7 +18,7 @@ traitements peuvent donc être remplacés par une configuration sauvegardée.
 | `-S`, `--save-config` | Mémoriser les paramètres rémanents |
 | `-m`, `--siril-mode` | `flatpak` par défaut, ou `native`, `appimage` |
 | `-s`, `--siril-path` | `siril` par défaut ; chemin de l’exécutable en mode native/appimage |
-| `--completion-sound`, `--no-completion-sound` | Dong après succès, actif par défaut ; [compatibilité](completion-sound.md) |
+| `--completion-sound`, `--no-completion-sound` | Carillon après succès, actif par défaut ; [compatibilité](completion-sound.md) |
 | `-l`, `--log-level` | `INFO` par défaut ; aussi `DEBUG`, `WARNING`, `ERROR`, `CRITICAL` |
 
 `-S` mémorise les paramètres Siril, les activations/désactivations et les réglages
@@ -222,6 +222,23 @@ modèle. `--starnet-target-background auto` laisse choisir la cible par image ;
 une valeur numérique dans ]0 ; 0,5[ l'impose. Pour conserver le comportement
 historique, utiliser `--no-starnet-adaptive-stretch --starnet-target-background auto`.
 Voir la [méthode et ses limites](star-rendering.md#pre-etirement-adapte-a-limage).
+
+<a id="champ-stellaire"></a>
+
+## Champ stellaire (expérimental)
+
+`--star-field auto` (défaut) rend un amas sans nébulosité sans séparation, par
+un point noir commun et une seule courbe asinh globale, si la détection le
+retient ; `off` garde toujours le rendu en couches et `force` impose le champ
+stellaire. La détection exige une queue du fond sans étoiles
+≤ `--star-field-max-tail` (8) et, pour un globulaire, une concentration des
+étoiles ≥ `--star-field-min-concentration` (2). Le rendu retient la force la
+plus haute qui garde la médiane du ciel rendu ≤ `--star-field-sky-level`
+(0,10), le contraste du cœur ≥ `--star-field-core-contrast` (0,5) fois celui de
+l’entrée et sa fraction saturée ≤ `--star-field-core-saturation` (0,05), en plus
+des gardes d’élargissement de la couche étoiles. Aucune couleur finale n’est
+appliquée à ce rendu. Ces seuils viennent d’un seul lot de cibles ; voir
+[le champ stellaire](star-field.md), ses critères, ses sorties et ses limites.
 
 ## Objectif de visibilité des étoiles
 

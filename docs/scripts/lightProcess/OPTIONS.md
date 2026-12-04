@@ -74,7 +74,7 @@ même avec `--no-postprocess`, et est libéré sur erreur ou interruption.
 La simulation `--dry-run` ne l’active pas. La
 [réservation du GPU](../postProcess/gpu-lease.md) suit la même durée.
 
-Un [dong de fin de traitement](../postProcess/completion-sound.md) est actif
+Un [carillon de fin de traitement](../postProcess/completion-sound.md) est actif
 par défaut après succès de la commande entière, sans doublon pour le
 post-traitement. `--no-completion-sound` le désactive ; `--completion-sound`
 le réactive. Ce réglage est mémorisable avec `--save-config`.

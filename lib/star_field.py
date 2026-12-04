@@ -33,8 +33,8 @@ from lib.annotation_catalog import AnnotationCatalog, SkyObject
 from lib.auto_ghs import luminance
 from lib.parameterized_component import ParameterizedComponent
 from lib.star_rendering import (
-    ASINH_REFINEMENTS, ASINH_STRENGTHS, VisibleStarWidening, clipping_metrics,
-    color_drift, peak_visibility, stellar_peak_positions,
+    VisibleStarWidening, clipping_metrics, color_drift, peak_visibility,
+    search_asinh_strength, stellar_peak_positions,
 )
 from lib.star_separation import validate_rgb
 from lib.stretch_transfer import asinh_rgb
@@ -362,10 +362,10 @@ class StarFieldRenderer(ParameterizedComponent):
 
         data est le RGB linéaire entier dans [0,1]. Le point noir commun vaut
         max(0, médiane − SHADOW_SIGMA σ) de la luminance (σ = MAD normalisée) ;
-        les canaux deviennent (x − b)/(1 − b), bornés à [0,1]. Les forces
-        ASINH_STRENGTHS sont essayées jusqu'au premier refus, puis affinées par
-        ASINH_REFINEMENTS moyennes géométriques ; sans essai admis, la force
-        est divisée par deux jusqu'à 1. Un essai est admis si l'élargissement
+        les canaux deviennent (x − b)/(1 − b), bornés à [0,1]. La force est
+        cherchée par search_asinh_strength, comme pour la couche étoiles
+        (grille, affinage géométrique, division par deux sans essai admis).
+        Un essai est admis si l'élargissement
         des étoiles faibles et moyennes reste ≤ max_widening, celui des
         brillantes ≤ bright_max_widening, la médiane de luminance rendue
         ≤ sky_level et, si le cœur est connu, si son contraste relatif reste
@@ -417,33 +417,7 @@ class StarFieldRenderer(ParameterizedComponent):
                         'admis' if accepted else 'refusé')
             return candidate, item
 
-        best: tuple[np.ndarray, JSONReport] | None = None
-        refused: float | None = None
-        for strength in ASINH_STRENGTHS:
-            result = attempt(strength)
-            if not result[1]['accepted']:
-                refused = strength
-                break
-            best = result
-        stop_reason = 'strongest strength admissible' if refused is None else 'guard limit'
-        if best is None:
-            strength = ASINH_STRENGTHS[0]
-            while best is None:
-                strength = max(1., strength / 2)
-                result = attempt(strength)
-                if result[1]['accepted'] or strength == 1:
-                    best = result
-            stop_reason = 'reduced below grid' if best[1]['accepted'] else 'weakest strength'
-        elif refused is not None:
-            low, high = best[1]['strength'], refused
-            for _ in range(ASINH_REFINEMENTS):
-                middle = float(np.sqrt(low * high))
-                result = attempt(middle)
-                if result[1]['accepted']:
-                    best, low = result, middle
-                else:
-                    high = middle
-        rendered, chosen = best
+        rendered, chosen, stop_reason = search_asinh_strength(attempt)
         validate_rgb(rendered)
         return rendered, dict(
             method='common black point + global luminance-linked asinh + RGBBlend',

@@ -125,7 +125,9 @@ lorsqu'elle existe et les snapshots des couches enregistrés par la passe couleu
 Un historique absent, incomplet ou des couches modifiées provoquent une erreur
 avant réinitialisation du dossier couleur. Les anciens rapports contenant les
 couches explicites restent utilisables, sans pouvoir certifier rétroactivement
-leur provenance avant la première passe couleur.
+leur provenance avant la première passe couleur. Un rendu
+[champ stellaire](star-field.md#7-absence-de-couleur-finale) ne référence
+aucune couche : la passe n'y est pas appliquée et `--color-only` échoue.
 
 Dans le plan lightProcess, le rapport est `07_color/color.json` et les
 fichiers sont dans `07_color/color_work/`. Les champs permettent de distinguer
