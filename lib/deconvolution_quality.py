@@ -489,6 +489,62 @@ def assess_quality(
     )
 
 
+def selection_score_details(
+    comparison: JSONReport, artifacts: JSONReport, sharpen: bool = True,
+) -> JSONReport:
+    """Décompose le score de sélection des restaurations (chaînes et essais de netteté).
+
+    ``2·(1 − ratio FWHM moyen) + 2·(1 − ratio FWHM médian) + max(0, gain de
+    bruit utile) − 0,2·anneaux − 0,2·max(0, ratio de bruit − 1)``. Les ratios
+    FWHM sont après/avant, positifs ; gains et fractions sans unité. Les
+    termes FWHM ne comptent qu'avec ``sharpen``. Un gain de bruit utile
+    absent contribue zéro sans être présenté comme une mesure nulle.
+
+    Le score dépend de l'image de comparaison : pour une chaîne, l'image
+    d'origine ; pour un essai de netteté, son entrée, dont le bruit n'est
+    généralement pas réduit (gain utile nul, seule la pénalité de bruit
+    au-delà de 1 joue).
+
+    Parameters
+    ----------
+    comparison : dict
+        Comparaison stellaire validée (``after_fwhm_px``, ``before_fwhm_px``,
+        ``paired_ratio``).
+    artifacts : dict
+        Rapport d'artefacts (``max_ring_fraction`` mesuré,
+        ``max_noise_ratio`` et ``noise.proven_gain`` éventuellement absents).
+
+    Returns
+    -------
+    dict
+        Formule, mesures, contributions et ``total``.
+    """
+    mean = comparison["after_fwhm_px"]["mean"] / comparison["before_fwhm_px"]["mean"]
+    median = comparison["paired_ratio"]["median"]
+    gain = (artifacts.get("noise") or {}).get("proven_gain")
+    rings = artifacts["max_ring_fraction"]
+    noise = artifacts.get("max_noise_ratio")
+    score = 2 * (1 - mean) + 2 * (1 - median) if sharpen else 0
+    score += max(0, gain) if gain is not None else 0
+    score -= 0.2 * rings
+    score -= 0.2 * max(0, noise - 1) if noise is not None else 0
+    return dict(
+        formula="2*(1-ratio_FWHM_moyenne) + 2*(1-ratio_FWHM_mediane) "
+                "+ max(0,gain_bruit_utile) - 0.2*anneaux "
+                "- 0.2*max(0,ratio_bruit-1) ; termes FWHM seulement avec netteté",
+        fwhm_mean_ratio=mean, fwhm_median_ratio=median,
+        useful_noise_gain=gain, max_ring_fraction=rings, max_noise_ratio=noise,
+        contributions=dict(
+            fwhm_mean=2 * (1 - mean) if sharpen else 0,
+            fwhm_median=2 * (1 - median) if sharpen else 0,
+            useful_noise_gain=max(0, gain) if gain is not None else 0,
+            rings=-0.2 * rings,
+            excess_noise=-0.2 * max(0, noise - 1) if noise is not None else 0,
+        ),
+        total=float(score),
+    )
+
+
 def stellar_flux_loss(artifacts: JSONReport) -> JSONReport:
     """Juge la seule perte de flux stellaire, à partir du critère ``stellar_flux``.
 

@@ -357,6 +357,20 @@ def test_default_does_not_escalate_an_ineffective_trial(tmp_path, simulated_siri
     assert report['psf_method'] == 'blind'
 
 
+def test_full_image_tries_best_selection_score_first(tmp_path, simulated_siril, monkeypatch):
+    """À FWHM égale, l'alpha le moins bruité sur la zone est essayé d'abord sur l'image entière."""
+    image, _, _ = simulated_siril
+    seen = judge(monkeypatch, lambda label, step, alpha: WEAK if label == 'simple_trial' else OK)
+    monkeypatch.setattr('lib.deconvolution.artifact_metrics', lambda *a, **k: dict(
+        max_noise_ratio=1.3 if seen[-1][2] == 300 else 1., max_ring_fraction=0))
+    result = SirilDeconvolutionProcessor().post_process(image, tmp_path/'report.json', arguments(
+        '--deconvolution-psf-method', 'stars', '--deconvolution-max-step', '.0004'))
+    scores = {search['alpha']: search['selected_score'] for search in result['adaptive_searches']}
+    assert scores[1000] - scores[300] == pytest.approx(.2 * .3)
+    assert [s for s in seen if s[0].startswith('full')] == [('full_trial', .0004, 1000.)]
+    assert result['selected_alpha'] == 1000
+
+
 def test_default_enables_adaptive_search(tmp_path, simulated_siril, monkeypatch):
     """Par défaut, deux régularisations ont chacune leur recherche de pas."""
     image, _, _ = simulated_siril
@@ -597,28 +611,86 @@ def test_invalid_psf_amplitude_quantile(tmp_path: Path, simulated_siril, value: 
     runner.run_commands.assert_not_called()
 
 
-def test_adaptive_step_grid_and_file_labels() -> None:
-    """Grille ×2 depuis 0,0004 jusqu'au pas maximal ; libellés sans point."""
-    from lib.deconvolution import adaptive_steps, trial_label
+@pytest.mark.parametrize('step,gain,expected', [
+    (.0001, .001, .0016),            # gain de l'ordre du bruit : saut maximal ×16
+    (.0001, 0., .0016), (.0001, -.01, .0016),
+    (.0016, .013, .0016 * .04 / .013),  # saut proportionnel : viser 2 × 2 %
+    (.0001, .03, .0002),             # gain déjà proche de la cible : ×2 au moins
+    (.0001, None, .0002),            # appariement non validé : saut prudent
+    (.04, .001, .05),                # jamais au-delà du pas maximal
+])
+def test_next_adaptive_step_jumps_toward_target_gain(step, gain, expected) -> None:
+    """Saut = 2 × gain minimal / gain mesuré, borné à [×2, ×16] et au pas maximal."""
+    from lib.deconvolution import next_adaptive_step
 
-    assert adaptive_steps(.0001) == [.0001]
-    assert adaptive_steps(.05) == pytest.approx([.0001 * 2 ** k for k in range(9)])
-    assert adaptive_steps(.0256) == pytest.approx([.0001 * 2 ** k for k in range(9)])
+    assert next_adaptive_step(step, gain, .02, .05) == pytest.approx(expected)
+
+
+def test_sharpening_gain_keeps_weakest_measure() -> None:
+    """Gain le plus faible de la moyenne et de la médiane ; None sans appariement validé."""
+    from lib.deconvolution import sharpening_gain
+
+    comparison = dict(status='validated', before_fwhm_px={'mean': 4.}, after_fwhm_px={'mean': 3.8},
+                      paired_ratio={'median': .97})
+    assert sharpening_gain(comparison) == pytest.approx(.03)
+    assert sharpening_gain(dict(status='insufficient_matches')) is None
+
+
+def test_step_search_jumps_then_bisects() -> None:
+    """Cas M82 (gain ≈ 8 × pas, artefacts au-delà de 48e-4) : 5 pas au lieu de 8.
+
+    1e-4 (0,08 %) → ×16 → 16e-4 (1,28 %) → ×3,125 → 50e-4 artefact, puis
+    dichotomie 28,3e-4 et 37,6e-4 : rapport 50/37,6 ≤ √2, arrêt."""
+    from types import SimpleNamespace
+    from lib.deconvolution import _DeconvolutionExecution as Execution
+
+    def trial(source, before, psf, step, alpha, label):
+        gain = 8 * step
+        accepted = gain >= .02 and step <= .0048
+        return dict(label=label, step=step, alpha=alpha,
+                    comparison=dict(status='validated', before_fwhm_px={'mean': 4.},
+                                    after_fwhm_px={'mean': 4 * (1 - gain)},
+                                    paired_ratio={'median': 1 - gain}),
+                    quality=dict(accepted=accepted, artifact_failure=step > .0048),
+                    artifacts=dict(max_ring_fraction=0., max_noise_ratio=1.))
+
+    fake = SimpleNamespace(_trial=trial, _score=Execution._score,
+                           quality_settings=dict(min_gain=.02), max_step=.05)
+    search = Execution._search_steps(fake, 'crop', 'before', 'psf', 300.)
+    assert search['trials'] == ['central_a300_step_1p00', 'central_a300_step_16p00',
+                                'central_a300_step_50p00', 'central_a300_step_28p28',
+                                'central_a300_step_37p61']
+    assert search['stopped_at_step'] == pytest.approx(.005)
+    assert search['selected_step'] == pytest.approx(np.sqrt(np.sqrt(.0016 * .005) * .005))
+
+
+def test_adaptive_file_labels() -> None:
+    """Libellés de fichiers sans point : Siril lirait un point comme une extension."""
+    from lib.deconvolution import trial_label
+
     assert trial_label('central', 300., .0004) == 'central_a300_step_4p00'
     assert trial_label('central', 1000., np.sqrt(.0004 * .0008)) == 'central_a1000_step_5p66'
     assert '.' not in trial_label('central', 2.5, .0256)
 
 
-def test_better_keeps_strongest_accepted_sharpening() -> None:
-    """L'essai simple accepté ne masque pas un essai adaptatif plus efficace."""
+def scored(label, ratio, noise=1.):
+    """Essai accepté minimal : FWHM moyenne et médiane au rapport ``ratio``, bruit ``noise``."""
+    return dict(label=label, comparison=dict(before_fwhm_px={'mean': 4.}, after_fwhm_px={'mean': 4 * ratio},
+                                             paired_ratio=dict(median=ratio)),
+                artifacts=dict(max_ring_fraction=0., max_noise_ratio=noise))
+
+
+def test_better_keeps_best_selection_score() -> None:
+    """L'essai simple accepté ne masque pas un essai adaptatif de meilleur score."""
     from lib.deconvolution import _DeconvolutionExecution as Execution
 
-    simple = dict(label='simple', comparison=dict(paired_ratio=dict(median=.97)))
-    adaptive = dict(label='full', comparison=dict(paired_ratio=dict(median=.85)))
+    simple, adaptive = scored('simple', .97), scored('full', .85)
     assert Execution._better(simple, adaptive) is adaptive
     assert Execution._better(adaptive, simple) is adaptive
     assert Execution._better(simple, None) is simple
     assert Execution._better(None, None) is None
+    # Un peu plus fin mais bruité : 4·0,04 − 0,2·0,5 = 0,06 < 4·0,03 = 0,12.
+    assert Execution._better(scored('fin', .96, 1.5), scored('sobre', .97)) ['label'] == 'sobre'
 
 
 def test_saved_single_alpha_is_still_accepted(tmp_path: Path, simulated_siril, monkeypatch) -> None:

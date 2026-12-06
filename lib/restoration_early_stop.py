@@ -1,13 +1,16 @@
-"""Arrêt anticipé quand GraXpert seul atteint un score commun à toutes les images.
+"""Arrêt anticipé quand un débruitage seul atteint un score commun à toutes les images.
 
-Le plan prioritaire évalue l'image de référence, GraXpert seul, puis chaque
-netteté disponible après GraXpert (Siril d'abord, puis Richardson-Lucy,
-Cosmic Clarity… dans l'ordre du plan). Si GraXpert seul est accepté avec un
-score au moins égal au seuil, la recherche s'arrête après ces chaînes
-GraXpert → netteté, toujours essayées pour améliorer le score ; les autres
-débruitages et combinaisons ne sont pas exécutés. Sinon, toutes les chaînes
-sont évaluées. Le choix final reste le
-meilleur score parmi les variantes évaluées. Voir
+Débruitages candidats, dans l'ordre : GraXpert, puis Cosmic Clarity si
+GraXpert seul n'atteint pas le seuil (rejet, erreur ou score insuffisant).
+Le plan évalue l'image de référence, le premier débruitage seul, puis chaque
+netteté disponible après lui (Siril d'abord, puis Richardson-Lucy… dans
+l'ordre du plan), sauf la netteté Cosmic Clarity : son gain de FWHM retire
+environ 30 % du flux stellaire (lot du 06/12/2026), elle n'est essayée que
+dans la recherche complète. Si le débruitage seul est accepté avec un score au
+moins égal au seuil, la recherche s'arrête après ses chaînes débruitage →
+netteté. Sinon, les variantes restantes sont réordonnées pour le débruitage
+suivant ; si aucun n'atteint le seuil, toutes les chaînes sont évaluées. Le
+choix final reste le meilleur score parmi les variantes évaluées. Voir
 docs/scripts/postProcess/restoration.md.
 """
 from __future__ import annotations
@@ -24,7 +27,7 @@ Chain = TypeVar('Chain', bound=tuple)
 
 
 class RestorationEarlyStop(ParameterizedComponent):
-    """Déclare les options et décide de l'arrêt après GraXpert seul.
+    """Déclare les options et décide de l'arrêt après un débruitage seul.
 
     Le seuil par défaut, 0,35, vient d'un lot de neuf images : GraXpert seul y
     obtient 0,374 à 0,442 et la meilleure chaîne sans GraXpert au plus 0,309.
@@ -33,8 +36,10 @@ class RestorationEarlyStop(ParameterizedComponent):
     toutes les chaînes sont évaluées.
     """
 
-    PREFERRED_DENOISER = 'denoise:graxpert'
+    PREFERRED_DENOISERS = ('denoise:graxpert', 'denoise:cosmic_clarity')
     FIRST_SHARPENER = 'sharpen:siril'
+    # Nettetés exclues des suites du raccourci (essayées en recherche complète).
+    SKIPPED_SHARPENERS = ('sharpen:cosmic_clarity',)
     DEFAULT_SCORE = 0.35
 
     @classmethod
@@ -45,13 +50,13 @@ class RestorationEarlyStop(ParameterizedComponent):
         parser.add_argument(
             '--restoration-early-stop', action=argparse.BooleanOptionalAction,
             default=True,
-            help='Arrêter si GraXpert seul atteint le seuil de score, après les essais '
-                 'GraXpert → chaque netteté disponible ; --no-restoration-early-stop teste '
-                 'toutes les chaînes',
+            help='Arrêter si GraXpert seul, à défaut Cosmic Clarity seul, atteint le '
+                 'seuil de score, après les essais débruitage → netteté (sauf netteté '
+                 'Cosmic Clarity) ; --no-restoration-early-stop teste toutes les chaînes',
         )
         parser.add_argument(
             '--restoration-early-stop-score', type=float, default=cls.DEFAULT_SCORE,
-            help='Score de GraXpert seul à atteindre pour l\'arrêt anticipé '
+            help='Score du débruitage seul à atteindre pour l\'arrêt anticipé '
                  f'(sans unité, défaut {cls.DEFAULT_SCORE})',
         )
 
@@ -70,35 +75,47 @@ class RestorationEarlyStop(ParameterizedComponent):
         return tuple(f'{operation}:{name}' for operation, name, *_ in chain)
 
     @classmethod
-    def follow_ups(cls, variants: Sequence[Chain]) -> list[Chain]:
-        """Chaînes GraXpert → netteté du plan, Siril en tête, sinon ordre conservé."""
+    def follow_ups(cls, variants: Sequence[Chain], denoiser: str) -> list[Chain]:
+        """Chaînes ``denoiser`` → netteté du plan, Siril en tête, sans SKIPPED_SHARPENERS."""
         chains = [chain for chain in variants
                   if len(names := cls.names(chain)) == 2
-                  and names[0] == cls.PREFERRED_DENOISER and names[1].startswith('sharpen:')]
+                  and names[0] == denoiser and names[1].startswith('sharpen:')
+                  and names[1] not in cls.SKIPPED_SHARPENERS]
         return sorted(chains, key=lambda chain: cls.names(chain)[1] != cls.FIRST_SHARPENER)
 
     @classmethod
-    def plan(cls, variants: Sequence[Chain]) -> tuple[list[Chain], int | None, int | None]:
-        """Ordonne référence, GraXpert seul, GraXpert → chaque netteté, puis le reste.
+    def plan(
+        cls, variants: Sequence[Chain], after: str | None = None,
+    ) -> tuple[list[Chain], int | None, int | None, str | None]:
+        """Ordonne référence, débruitage seul, ses suites, puis le reste.
 
-        Rend (plan, index de décision, index de la dernière suite). L'index de
-        décision est celui de GraXpert seul ; l'index de la dernière suite vaut
-        None si aucune netteté n'est disponible après GraXpert. Sans GraXpert
-        seul dans le plan, l'ordre est conservé et les deux index valent None.
+        Le débruitage est le premier de PREFERRED_DENOISERS présent seul dans
+        ``variants`` et placé après ``after`` (None : depuis le premier). Rend
+        (plan, index de décision, index de la dernière suite, débruitage).
+        L'index de décision est celui du débruitage seul ; l'index de la
+        dernière suite vaut None sans netteté disponible. Sans débruitage
+        candidat, l'ordre est conservé et les trois derniers éléments valent
+        None. Pour réordonner les variantes restantes après un échec,
+        ``variants`` ne contient que celles-ci (sans référence).
         """
-        preferred = next((chain for chain in variants
-                          if cls.names(chain) == (cls.PREFERRED_DENOISER,)), None)
-        if preferred is None:
-            return list(variants), None, None
-        follows = cls.follow_ups(variants)
-        first = [chain for chain in variants if not chain] + [preferred]
-        ordered = first + follows
-        ordered += [chain for chain in variants if chain not in ordered]
-        return ordered, len(first) - 1, (len(first) + len(follows) - 1 if follows else None)
+        order = list(cls.PREFERRED_DENOISERS)
+        candidates = order[order.index(after) + 1:] if after in order else order
+        for denoiser in candidates:
+            preferred = next((chain for chain in variants
+                              if cls.names(chain) == (denoiser,)), None)
+            if preferred is None:
+                continue
+            follows = cls.follow_ups(variants, denoiser)
+            first = [chain for chain in variants if not chain] + [preferred]
+            ordered = first + follows
+            ordered += [chain for chain in variants if chain not in ordered]
+            return (ordered, len(first) - 1,
+                    len(first) + len(follows) - 1 if follows else None, denoiser)
+        return list(variants), None, None, None
 
     @classmethod
-    def assess(cls, variant: JSONReport, args: argparse.Namespace) -> JSONReport:
-        """Compare le score final de GraXpert seul au seuil.
+    def assess(cls, variant: JSONReport, denoiser: str, args: argparse.Namespace) -> JSONReport:
+        """Compare le score final du débruitage seul ``denoiser`` au seuil.
 
         Un rejet local ou final, une erreur ou un score absent ou non fini
         n'atteignent jamais le seuil.
@@ -110,6 +127,6 @@ class RestorationEarlyStop(ParameterizedComponent):
                  and math.isfinite(value) else None)
         return dict(
             eligible=score is not None and score >= threshold,
-            preferred=cls.PREFERRED_DENOISER, preferred_score=score,
+            preferred=denoiser, preferred_score=score,
             minimum_score=threshold,
         )

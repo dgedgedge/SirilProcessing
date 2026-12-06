@@ -538,8 +538,11 @@ class RestorationSummary:
             )
         early = cls._mapping(result.get('early_stop'))
         if early.get('triggered'):
+            denoiser = str(early.get('preferred_denoiser') or 'denoise:graxpert')
+            label = {'denoise:graxpert': 'GraXpert',
+                     'denoise:cosmic_clarity': 'Cosmic Clarity'}.get(denoiser, denoiser)
             lines.append(
-                "ARRÊT ANTICIPÉ : GraXpert seul atteint le seuil de score ; "
+                f"ARRÊT ANTICIPÉ : {label} seul atteint le seuil de score ; "
                 f"{early.get('evaluated_variant_count')} variantes évaluées sur "
                 f"{early.get('planned_variant_count')} ; "
                 f"{early.get('skipped_variant_count')} variantes non exécutées. "

@@ -25,7 +25,7 @@ from scipy.ndimage import median_filter, shift as subpixel_shift
 
 from lib.deconvolution_quality import (
     InsufficientPSFStars, artifact_metrics, assess_quality, select_psf_stars,
-    log_quality_diagnostics,
+    log_quality_diagnostics, selection_score_details,
 )
 from lib.postprocess_paths import reset_restoration_work_dir, treatment_file_prefix
 from lib.reference_stars import image_plane
@@ -44,14 +44,23 @@ ADAPTIVE_CROP_FRACTIONS = (1 / 3, 1 / 2, 2 / 3, 1.0)
 # L'effet de rl ne dépend que de ce produit (M51 : un seul pixel porté au
 # maximum de l'image entière multiplie l'effet d'un pas fixe par 12), d'où un
 # pas transposable de la zone à l'image entière et d'une cible à l'autre.
-# Recherche adaptative : pas normalisés ADAPTIVE_MIN_STEP × ADAPTIVE_STEP_RATIO^k
-# jusqu'au pas maximal, puis ADAPTIVE_REFINEMENTS moyennes géométriques entre le
-# dernier pas sans artefact (accepté ou trop faible) et le premier refusé pour
-# artefacts. M101 (lot du 05/12/2026) : 1e-4 gain 1,7 % < 2 %, 2e-4 rebonds
-# 0,87 σ ; sans cet affinage depuis un pas trop faible, aucun pas n'était essayé.
+# Recherche adaptative en deux temps, depuis ADAPTIVE_MIN_STEP :
+# 1. montée par sauts calculés : le gain FWHM croît à peu près comme le pas
+#    (M82, lot du 06/12/2026 : 0,6 % à 8e-4, 2,6 % à 32e-4, 5,2 % à 64e-4) ;
+#    le pas suivant vise ADAPTIVE_TARGET_GAIN × gain minimal, facteur borné par
+#    ADAPTIVE_JUMP_RANGE. ×2 garantit la progression de l'ancienne grille ;
+#    ×16 borne l'extrapolation d'un gain de l'ordre du bruit de mesure (M82 :
+#    0,1 % à 1e-4 comme à 2e-4). Ancienne grille ×2 : 34 essais Siril sur M82.
+# 2. dichotomie géométrique entre le dernier pas sans artefact (accepté ou
+#    trop faible) et le premier refusé pour artefacts, jusqu'à un rapport
+#    ADAPTIVE_BRACKET_RATIO (précision de l'ancien affinage), au plus
+#    ADAPTIVE_MAX_BISECTIONS coupes. M101 (lot du 05/12/2026) : 1e-4 gain
+#    1,7 % < 2 %, 2e-4 rebonds 0,87 σ ; sans affinage, aucun pas n'était retenu.
 ADAPTIVE_MIN_STEP = 0.0001
-ADAPTIVE_STEP_RATIO = 2.
-ADAPTIVE_REFINEMENTS = 1
+ADAPTIVE_TARGET_GAIN = 2.
+ADAPTIVE_JUMP_RANGE = (2., 16.)
+ADAPTIVE_BRACKET_RATIO = float(np.sqrt(2.))
+ADAPTIVE_MAX_BISECTIONS = 3
 # Zone de contrôle des étoiles brillantes : même taille que la zone centrale,
 # placée sur le plus grand nombre des BRIGHT_CROP_STARS étoiles non saturées
 # les plus brillantes du champ. La zone centrale d'une galaxie peut n'en
@@ -266,12 +275,55 @@ def image_maximum(path: Path | str) -> float:
     return float(finite.max())
 
 
-def adaptive_steps(max_step: float) -> list[float]:
-    """Grille géométrique des pas, de ADAPTIVE_MIN_STEP au pas maximal inclus."""
-    steps = [ADAPTIVE_MIN_STEP]
-    while steps[-1] * ADAPTIVE_STEP_RATIO <= max_step * (1 + 1e-9):
-        steps.append(steps[-1] * ADAPTIVE_STEP_RATIO)
-    return steps
+def sharpening_gain(comparison: JSONReport) -> float | None:
+    """Gain FWHM le plus faible des deux mesures d'acceptation (moyenne, médiane appariée).
+
+    Returns
+    -------
+    float or None
+        ``min(1 − FWHM moyenne après/avant, 1 − médiane des rapports)``, en
+        fraction ; None si l'appariement n'est pas validé.
+    """
+    if comparison.get("status") != "validated":
+        return None
+    mean = 1 - comparison["after_fwhm_px"]["mean"] / comparison["before_fwhm_px"]["mean"]
+    return float(min(mean, 1 - comparison["paired_ratio"]["median"]))
+
+
+def next_adaptive_step(step: float, gain: float | None, min_gain: float, max_step: float) -> float:
+    """Pas suivant de la montée : saut proportionnel au gain manquant.
+
+    Suppose le gain FWHM proportionnel au pas normalisé : le facteur
+    ``ADAPTIVE_TARGET_GAIN × min_gain / gain`` vise le double du gain minimal,
+    borné par ADAPTIVE_JUMP_RANGE. Gain nul ou négatif : saut maximal ; gain
+    inconnu (appariement non validé) : saut minimal, prudent.
+
+    Parameters
+    ----------
+    step : float
+        Pas normalisé sans artefact qui vient d'être essayé.
+    gain : float or None
+        Gain mesuré à ce pas (:func:`sharpening_gain`).
+    min_gain : float
+        Gain FWHM minimal d'acceptation (fraction).
+    max_step : float
+        Pas normalisé maximal ; le résultat ne le dépasse pas.
+
+    Examples
+    --------
+    >>> round(next_adaptive_step(.0001, .001, .02, .05), 6)  # gain de l'ordre du bruit
+    0.0016
+    >>> round(next_adaptive_step(.0016, .013, .02, .05), 6)  # ×3,08 pour viser 4 %
+    0.004923
+    """
+    low, high = ADAPTIVE_JUMP_RANGE
+    if gain is None:
+        factor = low
+    elif gain <= 0:
+        factor = high
+    else:
+        factor = float(np.clip(ADAPTIVE_TARGET_GAIN * min_gain / gain, low, high))
+    return min(step * factor, max_step)
 
 
 def trial_label(prefix: str, alpha: float, step: float) -> str:
@@ -1295,10 +1347,14 @@ class _DeconvolutionExecution:
                 {key: value for key, value in search.items() if key != "best"}
                 for search in searches
             ]
-            # Meilleur gain médian d'abord ; chaque candidat est revérifié sur l'image entière.
+            # Meilleur score de sélection d'abord (FWHM et bruit, comme le
+            # classement final des chaînes) ; chaque candidat est revérifié sur
+            # l'image entière. M82 (06/12/2026) : classé par la seule FWHM,
+            # alpha 1000 (+0,2 point de FWHM, bruit ×1,09) battait alpha 300
+            # et la chaîne perdait 0,034 point de score.
             candidates = sorted(
                 (search for search in searches if search["best"] is not None),
-                key=lambda search: search["best"]["comparison"]["paired_ratio"]["median"],
+                key=lambda search: -search["selected_score"],
             )
             for rank, search in enumerate(candidates, start=1):
                 best = search["best"]
@@ -1319,13 +1375,15 @@ class _DeconvolutionExecution:
     ) -> JSONReport:
         """Cherche sur la zone le plus fort pas accepté pour une régularisation.
 
-        Les pas adaptive_steps sont essayés dans l'ordre ; le premier défaut
-        d'artefact (bruit, anneaux, rondeur, appariement), sur la zone ou sur
-        la zone brillante ``bright`` (_bright_crop), arrête la grille. Un refus
-        pour gain insuffisant poursuit. ADAPTIVE_REFINEMENTS moyennes
-        géométriques entre le dernier pas sans artefact, accepté ou trop
-        faible, et le pas arrêté affinent la limite. Rend le meilleur essai
-        (ou None), le pas d'arrêt et les essais.
+        Montée depuis ADAPTIVE_MIN_STEP par sauts :func:`next_adaptive_step`
+        jusqu'au pas maximal ; le premier défaut d'artefact (bruit, anneaux,
+        rondeur, flux…), sur la zone ou sur la zone brillante ``bright``
+        (_bright_crop), arrête la montée. Un refus pour gain insuffisant
+        poursuit. Une dichotomie géométrique entre le dernier pas sans
+        artefact, accepté ou trop faible, et le pas arrêté resserre ensuite
+        la limite jusqu'à ADAPTIVE_BRACKET_RATIO (au plus
+        ADAPTIVE_MAX_BISECTIONS coupes). Rend le meilleur essai (ou None), le
+        pas d'arrêt et les essais.
         """
         best, stopped, low, labels = None, None, None, []
 
@@ -1341,7 +1399,9 @@ class _DeconvolutionExecution:
                 artifact = check["quality"]["artifact_failure"]
             return attempt, artifact
 
-        for step in adaptive_steps(self.max_step):
+        min_gain = self.quality_settings["min_gain"]
+        step = ADAPTIVE_MIN_STEP
+        while True:
             attempt, artifact = trial(step)
             if artifact:
                 stopped = step
@@ -1351,7 +1411,15 @@ class _DeconvolutionExecution:
             low = step
             if attempt["quality"]["accepted"]:
                 best = attempt
-        for _ in range(ADAPTIVE_REFINEMENTS if low is not None and stopped is not None else 0):
+            if step >= self.max_step * (1 - 1e-9):
+                break
+            gain = sharpening_gain(attempt.get("comparison", {}))  # essai Siril échoué : inconnu
+            step = next_adaptive_step(step, gain, min_gain, self.max_step)
+            logging.info("Recherche adaptative (alpha %g) : gain %s, pas suivant %.7f",
+                         alpha, "inconnu" if gain is None else f"{100 * gain:+.2f} %", step)
+        for _ in range(ADAPTIVE_MAX_BISECTIONS):
+            if low is None or stopped is None or stopped <= low * ADAPTIVE_BRACKET_RATIO * (1 + 1e-9):
+                break
             middle = float(np.sqrt(low * stopped))
             attempt, artifact = trial(middle)
             if artifact:
@@ -1363,14 +1431,19 @@ class _DeconvolutionExecution:
         return dict(alpha=alpha, best=best, stopped_at_step=stopped, trials=labels,
                     selected_step=None if best is None else best["step"],
                     selected_median_ratio=None if best is None
-                    else best["comparison"]["paired_ratio"]["median"])
+                    else best["comparison"]["paired_ratio"]["median"],
+                    selected_score=None if best is None else self._score(best))
 
     @staticmethod
-    def _better(first: JSONReport | None, second: JSONReport | None) -> JSONReport | None:
-        """Garde l'essai accepté au plus fort gain médian de FWHM."""
+    def _score(attempt: JSONReport) -> float:
+        """Score de sélection d'un essai accepté, mesuré contre son entrée."""
+        return selection_score_details(attempt["comparison"], attempt["artifacts"])["total"]
+
+    @classmethod
+    def _better(cls, first: JSONReport | None, second: JSONReport | None) -> JSONReport | None:
+        """Garde l'essai accepté au meilleur score de sélection (premier à égalité)."""
         candidates = [a for a in (first, second) if a is not None]
-        return min(candidates, key=lambda a: a["comparison"]["paired_ratio"]["median"],
-                   default=None)
+        return max(candidates, key=cls._score, default=None)
 
     def _select_candidate(self, before: Path) -> JSONReport | None:
         """Essai simple, puis recherche adaptative si activée ; meilleur accepté."""
