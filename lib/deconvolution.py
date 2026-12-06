@@ -21,7 +21,7 @@ from shutil import copyfile
 import numpy as np
 from astropy.io import fits
 from PIL import Image, ImageDraw
-from scipy.ndimage import shift as subpixel_shift
+from scipy.ndimage import median_filter, shift as subpixel_shift
 
 from lib.deconvolution_quality import (
     InsufficientPSFStars, artifact_metrics, assess_quality, select_psf_stars,
@@ -101,6 +101,12 @@ DERING_SKY_FWHM = (6.0, 8.0)
 DERING_MIN_FWHM_PX = 1.0
 # Pixels minimaux de l'anneau de fond pour corriger autour d'une étoile.
 DERING_MIN_SKY_PIXELS = 20
+# Texture relevée : écart au filtre médian de DERING_TEXTURE_FILTER_FWHM FWHM
+# (3 px au moins), recentré par anneaux de DERING_TEXTURE_BIN_PX px.
+DERING_TEXTURE_FILTER_FWHM = 1.0
+# Borne de la texture, en bruit (MAD normalisée) de l'anneau de ciel local.
+DERING_TEXTURE_CLIP_SIGMA = 3.0
+DERING_TEXTURE_BIN_PX = 0.5
 # Étoiles saturées : original rétabli dans DERING_RADIUS_FWHM, raccord cosinus
 # depuis SATURATED_BLEND_START_FWHM. Leur sommet plat n'est pas une PSF : la
 # déconvolution y creuse un croissant sombre (M33, étoile à 0,600), invisible
@@ -139,11 +145,16 @@ def dering_dark_halos(
     2 FWHM un anneau sous le fond de ciel, qui assombrit aussi la nébulosité
     voisine. Pour chaque étoile du catalogue de ``source`` (saturées
     comprises), dans le disque de rayon DERING_RADIUS_FWHM × sa FWHM, chaque
-    pixel du candidat est relevé à min(source, fond local) s'il lui est
-    inférieur. Le fond local est la médiane, dans ``source`` et par canal, de
-    l'anneau DERING_SKY_FWHM. Un pixel modifié reste donc entre la sortie de
-    rl et l'original : le resserrement des ailes au-dessus du fond et le
-    gain du cœur sont conservés, aucun pixel ne dépasse l'original.
+    pixel du candidat est relevé à min(source, fond local + texture) s'il lui
+    est inférieur. Le fond local est la médiane, dans ``source`` et par canal,
+    de l'anneau DERING_SKY_FWHM ; la texture est l'écart du pixel source à
+    sa médiane locale (DERING_TEXTURE_FILTER_FWHM FWHM), bornée sans palier
+    à DERING_TEXTURE_CLIP_SIGMA fois son bruit dans l'anneau de ciel, puis de
+    médiane nulle par anneau : le bruit d'origine, sans la pente du cœur. Relever à une constante laissait un anneau
+    plat, sans bruit, très visible (M45, 06/12/2026 : 66 % des pixels entre
+    1,3 et 3 FWHM à une seule valeur). Un pixel modifié reste au plus égal à
+    l'original : le resserrement des ailes au-dessus du fond et le gain du
+    cœur sont conservés.
 
     Autour des étoiles saturées (champ ``saturated``, ou pic d'au moins
     SATURATION_PEAK_FRACTION du maximum d'un canal de ``source``), l'original est rétabli
@@ -212,11 +223,27 @@ def dering_dark_halos(
             start, end = SATURATED_BLEND_START_FWHM * fwhm, DERING_RADIUS_FWHM * fwhm
             keep = np.where(rr <= start, 1., np.where(
                 rr >= end, 0., .5 * (1 + np.cos(np.pi * (rr - start) / (end - start)))))
+        bins = np.floor(rr / DERING_TEXTURE_BIN_PX).astype(int)
+        rings = [bins == r for r in np.unique(bins[disk])]
+        size = 2 * int(round(DERING_TEXTURE_FILTER_FWHM * fwhm / 2)) + 1
         for plane_b, plane_a in zip(planes_b, planes_a):
             b, a = plane_b[y0:y1, x0:x1], plane_a[y0:y1, x0:x1]
             if saturated:
                 a[...] = keep * b + (1 - keep) * a
-            floor = np.minimum(b, np.median(b[sky]))
+            # Texture de la source : écart à sa médiane locale (filtre d'environ
+            # une FWHM), qui suit la pente lisse et monotone du cœur sans la
+            # prendre pour du bruit. Celle de la sortie porte le grain de rl,
+            # et un profil radial laissait des croissants noirs au bord des
+            # cœurs dissymétriques (M45, 06/12/2026).
+            texture = b - median_filter(b, size=max(3, size), mode="nearest")
+            # Bornée sans palier (tangente hyperbolique) au bruit du ciel
+            # local : un écart plus fort est une structure, pas du bruit.
+            noise = 1.4826 * float(np.median(np.abs(texture[sky] - np.median(texture[sky]))))
+            limit = DERING_TEXTURE_CLIP_SIGMA * noise
+            texture = limit * np.tanh(texture / limit) if limit > 0 else np.zeros_like(b)
+            for ring in rings:   # médiane nulle par anneau : aucun biais sous le ciel
+                texture[ring] -= np.median(texture[ring])
+            floor = np.minimum(b, np.median(b[sky]) + texture)
             low = disk & (a < floor) & np.isfinite(floor)
             lifted += int(low.sum())
             a[low] = floor[low]

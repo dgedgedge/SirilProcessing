@@ -276,6 +276,37 @@ def test_ring_on_brightest_stars_blocks_even_when_rare(brightest, accepted):
         'UNKNOWN' if brightest is None else 'PASS' if accepted else 'FAIL')
 
 
+def flux_channel(value, lo, hi, threshold=.05):
+    """Canal du critère ``stellar_flux`` tel que l'écrit StellarFluxProcessor."""
+    return dict(status='PASS', reason='STELLAR_FLUX_CHANGE', value=value, threshold=threshold,
+                interval=[lo, hi])
+
+
+@pytest.mark.parametrize('channels,status,reasons', [
+    ([], 'UNKNOWN', []),
+    ([flux_channel(-.30, -.33, -.27)] * 3, 'FAIL', ['stellar_flux_loss']),
+    ([flux_channel(.01, -.01, .02), flux_channel(-.30, -.33, -.27)], 'FAIL', ['stellar_flux_loss']),
+    ([flux_channel(-.06, -.09, -.03)] * 3, 'PASS', []),
+    ([flux_channel(.15, .12, .18)] * 3, 'PASS', []),
+    ([flux_channel(.01, -.01, .02), dict(status='UNKNOWN', reason='TOO_FEW_APERTURE_GROUPS')],
+     'UNKNOWN', []),
+])
+def test_stellar_flux_loss_blocks_sharpening(channels, status, reasons):
+    """Perte significative (borne haute < −5 %) sur un canal : refus et artefact.
+
+    Perte non significative, gain de flux ou mesure absente : pas de blocage,
+    même sans ``stellar_flux.blocking``."""
+    artifacts = dict(max_noise_ratio=1, max_ring_fraction=0,
+                     stellar_flux=dict(status='FAIL', blocking=False, per_channel=channels))
+    result = assess_quality(comparison(), artifacts)
+    assert result['criteria']['stellar_flux_loss']['status'] == status
+    assert result['reasons'] == reasons
+    assert result['artifact_failure'] is bool(reasons)
+    if channels and status == 'FAIL':
+        assert result['criteria']['stellar_flux_loss']['value'] == pytest.approx(-.30)
+        assert result['criteria']['stellar_flux_loss']['threshold'] == pytest.approx(-.05)
+
+
 def test_psf_isolation_ignores_neighbor_outside_stamp(tmp_path):
     """Un voisin hors découpe (entre R·√2 et 2R) n'exclut plus l'étoile."""
     yy, xx = np.indices((200, 200))
@@ -295,3 +326,45 @@ def test_psf_isolation_ignores_neighbor_outside_stamp(tmp_path):
     assert {s['name'] for s in result['stars']} == {'A', 'N1', 'C', 'D'}
     reasons = {stars[e['id']]['name']: e['reasons'] for e in result['stamp_inspections']}
     assert reasons['B'] == reasons['N2'] == ['catalog_neighbor']
+
+
+@pytest.mark.parametrize('flatten,fraction', [(False, 0.), (True, 1.)])
+def test_flat_ring_lifted_to_constant_is_detected(tmp_path, flatten, fraction):
+    """Anneau 1,3–3 FWHM ramené au ciel : à une constante (ancien relèvement,
+    M45), le grain disparaît et l'étoile est aplatie ; avec le bruit
+    d'origine, elle ne l'est pas."""
+    rng = np.random.default_rng(11)
+    size, fwhm = 320, 4.71
+    yy, xx = np.indices((size, size))
+    noise = rng.normal(0, .0002, yy.shape)
+    before, after, pairs = .01 + noise, .01 + noise.copy(), []
+    for i, (x, y) in enumerate([(80, 80), (240, 80), (80, 240), (240, 240)]):
+        rr = np.hypot(xx - x, yy - y)
+        before += .2 * np.exp(-rr**2 / 8)
+        after += .2 * np.exp(-rr**2 / (2 * 1.8**2))
+        ring = (rr >= 1.2 * fwhm) & (rr <= 3.2 * fwhm)
+        if flatten:
+            after[ring] = .01
+        pairs.append(dict(reference_id=i, x_before=x + .5, y_before=size - y - .5,
+                          fwhm_before_px=fwhm))
+    b, a = tmp_path / 'before.fit', tmp_path / 'after.fit'
+    fits.writeto(b, before.astype('float32'))
+    fits.writeto(a, after.astype('float32'))
+    result = artifact_metrics(b, a, pairs, args=argparse.Namespace(quality_mode='legacy'))
+    assert result['max_flat_ring_fraction'] == fraction
+    kept = result['channels'][0]['texture_kept_median']
+    assert (kept < .1) if flatten else (kept > .7)
+
+
+@pytest.mark.parametrize('flat,accepted', [(None, True), (.05, True), (.2, False)])
+def test_flat_rings_block_sharpening(flat, accepted):
+    """Plus de 10 % d'étoiles brillantes à anneau aplati : refus et artefact ;
+    mesure absente : UNKNOWN sans blocage."""
+    artifacts = dict(max_noise_ratio=1, max_ring_fraction=0, max_dark_halo_fraction=0,
+                     max_bright_ring_fraction=0, max_flat_ring_fraction=flat)
+    result = assess_quality(comparison(), artifacts)
+    assert result['accepted'] is accepted
+    assert result['reasons'] == ([] if accepted else ['flat_rings'])
+    assert result['artifact_failure'] is not accepted
+    assert result['criteria']['flat_rings']['status'] == (
+        'UNKNOWN' if flat is None else 'PASS' if flat <= .1 else 'FAIL')

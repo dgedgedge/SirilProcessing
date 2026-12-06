@@ -1054,6 +1054,14 @@ class StellarHaloProcessor(QualityProcessor):
     bordé d'un cercle clair. Mêmes agrégats que l'anneau brillant. Sur M33
     (05/12/2026), médiane des cinq plus brillantes : 0,05–0,34 σ sur les
     versions propres, 0,6–2,4 σ sur celles où l'anneau se voit.
+
+    Aplat : grain de l'anneau FLAT_RING_FWHM (écart au filtre médian d'une
+    FWHM, MAD) rapporté à celui de l'anneau lointain, après sur avant. Une
+    étoile du quart brillant est aplatie si ce rapport tombe sous
+    FLAT_TEXTURE_KEPT : un relèvement à une valeur constante laisse un anneau
+    lisse, au niveau du ciel, que les profils ne voient pas (M45, 06/12/2026 :
+    94,5 % des étoiles brillantes avec l'ancien relèvement, 0 % avec la
+    texture d'origine, 1 % sans relèvement).
     """
 
     stage_key = 'stellar_halos'
@@ -1075,6 +1083,9 @@ class StellarHaloProcessor(QualityProcessor):
     BRIGHTEST_STARS = 5
     # Anneau lointain d'au moins ce nombre de pixels pour estimer fond et σ.
     HALO_MIN_FAR_PIXELS = 50
+    # Aplat : anneau examiné (FWHM) et part minimale du grain d'origine.
+    FLAT_RING_FWHM = (1.3, 3.0)
+    FLAT_TEXTURE_KEPT = 0.5
 
     @classmethod
     def star_profiles(
@@ -1140,6 +1151,39 @@ class StellarHaloProcessor(QualityProcessor):
                     bright_added_sigma=bright, rebound_added_sigma=rebound,
                     peak_sigma=peak)
 
+    @classmethod
+    def texture_kept(
+        cls, before: np.ndarray, after: np.ndarray, x: float, y: float, fwhm: float,
+    ) -> float | None:
+        """Part du grain conservée dans l'anneau FLAT_RING_FWHM, ou None.
+
+        Grain : MAD de l'écart au filtre médian d'une FWHM (3 px au moins),
+        dans l'anneau rapporté à l'anneau lointain HALO_FAR_FWHM de la même
+        image ; puis après sur avant. None au bord, ou sans grain mesurable.
+        """
+        far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
+        radius = int(np.ceil(far_hi))
+        cx, cy = int(round(x)), int(round(y))
+        if (not np.isfinite(fwhm) or fwhm <= 0 or min(cx, cy) < radius
+                or cx + radius >= before.shape[1] or cy + radius >= before.shape[0]):
+            return None
+        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
+        yy, xx = np.indices((2 * radius + 1, 2 * radius + 1))
+        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
+        ring = (rr >= cls.FLAT_RING_FWHM[0] * fwhm) & (rr <= cls.FLAT_RING_FWHM[1] * fwhm)
+        far = (rr >= far_lo) & (rr < far_hi)
+        size = max(3, 2 * int(round(fwhm / 2)) + 1)
+        grains = []
+        for plane in (before[window], after[window]):
+            if not np.isfinite(plane).all():
+                return None
+            hp = plane - median_filter(plane, size=size, mode='nearest')
+            inner, outer = robust_sigma(hp[ring]), robust_sigma(hp[far])
+            if not (np.isfinite(inner) and np.isfinite(outer)) or outer <= 0:
+                return None
+            grains.append(inner / outer)
+        return grains[1] / grains[0] if grains[0] > 0 else None
+
     @staticmethod
     def _rebound(profile: np.ndarray) -> float:
         """Plus forte remontée vers l'extérieur après un minimum, ≥ 0."""
@@ -1149,7 +1193,7 @@ class StellarHaloProcessor(QualityProcessor):
         """Mesure halo sombre et anneau brillant par canal, sur les étoiles appariées."""
         channels = []
         for before, after in zip(self.context.before, self.context.candidate):
-            stars = []
+            stars, positions = [], {}
             for pair in self.context.pairs:
                 x = pair["x_before"] - .5
                 y = (before.shape[0] - pair["y_before"] - .5 if self.context.top_down
@@ -1157,6 +1201,7 @@ class StellarHaloProcessor(QualityProcessor):
                 profile = self.star_profiles(before, after, x, y, pair["fwhm_before_px"])
                 if profile is not None:
                     stars.append(dict(reference_id=pair["reference_id"], **profile))
+                    positions[pair["reference_id"]] = (x, y, pair["fwhm_before_px"])
             dark = [s['dark_added_sigma'] for s in stars]
             bright_stars = stars
             if len(stars) >= self.MIN_BRIGHT_STARS:
@@ -1168,6 +1213,11 @@ class StellarHaloProcessor(QualityProcessor):
                         :self.MIN_BRIGHT_STARS]
             bright = [s['bright_added_sigma'] for s in bright_stars]
             rebound = [s['rebound_added_sigma'] for s in bright_stars]
+            # Grain mesuré sur le seul quart brillant : deux filtres médians par étoile.
+            for star in bright_stars:
+                star['texture_kept'] = self.texture_kept(
+                    before, after, *positions[star['reference_id']])
+            kept = [s['texture_kept'] for s in bright_stars if s['texture_kept'] is not None]
             top = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.BRIGHTEST_STARS]
             brightest = [s['bright_added_sigma'] for s in top]
             brightest_rebound = [s['rebound_added_sigma'] for s in top]
@@ -1185,6 +1235,9 @@ class StellarHaloProcessor(QualityProcessor):
                 if rebound else None,
                 brightest_rebound_sigma=float(np.median(brightest_rebound))
                 if brightest_rebound else None,
+                flat_ring_fraction=float(np.mean([v < self.FLAT_TEXTURE_KEPT for v in kept]))
+                if kept else None,
+                texture_kept_median=float(np.median(kept)) if kept else None,
             ))
         return {"channels": channels}
 
@@ -1238,6 +1291,8 @@ class ArtifactQualityProcessor(QualityProcessor):
                 if all(c['ring_rebound_fraction'] is not None for c in channels) else None,
             max_brightest_rebound_sigma=max(c['brightest_rebound_sigma'] for c in channels)
                 if all(c['brightest_rebound_sigma'] is not None for c in channels) else None,
+            max_flat_ring_fraction=max(c['flat_ring_fraction'] for c in channels)
+                if all(c['flat_ring_fraction'] is not None for c in channels) else None,
             legacy_noise_ratio=max(c['noise_ratio'] for c in channels),
             high_frequency_residual=channels,
             quality_mode=getattr(args, 'quality_mode', 'reliable'),

@@ -885,11 +885,39 @@ def test_dering_lifts_dark_halo_without_exceeding_original(tmp_path, dtype, rowo
     assert (written.kind, written.itemsize) == (np.dtype(dtype).kind, np.dtype(dtype).itemsize)
     assert fits.getheader(candidate) == header
     ring = (rr > 6) & (rr < 10)
-    assert result[ring].min() >= .01 - tolerance           # plus de creux sous le fond
+    # Plus de creux sous le fond : sans bruit, la texture se réduit à la
+    # courbure du profil entre deux anneaux, < 3 % du creux d'origine (.004).
+    assert result[ring].min() >= .01 - 1e-4 - tolerance
     assert result[rr < 1].min() == pytest.approx(after[rr < 1].min(), abs=tolerance)
     changed = np.abs(result - after) > tolerance
     assert np.all(result[changed] <= np.maximum(before, after)[changed] + tolerance)
     assert not changed[rr > 16].any()                      # hors du disque de 4 FWHM
+
+
+def test_dering_keeps_noise_texture_in_lifted_ring(tmp_path):
+    """L'anneau relevé garde le bruit de la sortie au niveau du ciel, au lieu
+    d'une valeur constante (M45 : anneau plat, sans bruit, visible)."""
+    from lib.deconvolution import dering_dark_halos
+    rng = np.random.default_rng(5)
+    yy, xx = np.indices((120, 120))
+    rr = np.hypot(xx - 60, yy - 60)
+    noise = 2e-4
+    before = .01 + .3 * np.exp(-rr ** 2 / (2 * 1.7 ** 2)) + rng.normal(0, noise, rr.shape)
+    after = (.01 + .4 * np.exp(-rr ** 2 / (2 * 1.3 ** 2)) - .004 * np.exp(-(rr - 8) ** 2 / 4)
+             + rng.normal(0, noise, rr.shape))
+    before[0, 0] = 1.
+    source, candidate = tmp_path / 'before.fit', tmp_path / 'after.fit'
+    fits.writeto(source, before.astype('float32'))
+    fits.writeto(candidate, after.astype('float32'))
+    stars = [dict(id=1, layer=0, x=60.5, y=60.5, fwhm=4.0, fwhm_x=4., fwhm_y=4.)]
+    dering_dark_halos(source, candidate, stars)
+    result = fits.getdata(candidate).astype(float)
+    ring = (rr > 6) & (rr < 10)
+    assert np.median(result[ring]) == pytest.approx(.01, abs=noise)   # creux relevé
+    _, counts = np.unique(result[ring], return_counts=True)
+    assert counts.max() <= .02 * ring.sum()                           # pas d'aplat
+    assert np.std(result[ring]) == pytest.approx(noise, rel=.35)      # bruit conservé
+    assert np.all(result <= np.maximum(before, after) + 1e-7)
 
 
 def test_dering_rejects_shape_mismatch(tmp_path):
