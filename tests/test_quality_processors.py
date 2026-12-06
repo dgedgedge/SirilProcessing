@@ -155,8 +155,9 @@ def test_complete_orchestrator_recurses_and_caches_reference_catalog(
     stellar = first['processing']['children'][1]
     assert [child['stage'] for child in stellar['children']] == ['star_detection', 'star_comparison']
     pixels = first['processing']['children'][2]
-    assert [child['stage'] for child in pixels['children']] == ['legacy_noise', 'rings', 'reference_evaluation']
-    assert len(pixels['children'][2]['children']) == 5
+    assert [child['stage'] for child in pixels['children']] == [
+        'legacy_noise', 'rings', 'stellar_halos', 'reference_evaluation']
+    assert len(pixels['children'][3]['children']) == 5
     assert first['artifacts']['max_noise_ratio'] == pytest.approx(.5, abs=1e-5)
     second = step.post_process(context.candidate_path, None)
     assert second['reference_preparation_reused'] is True

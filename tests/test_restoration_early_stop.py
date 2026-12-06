@@ -1,4 +1,4 @@
-"""Arrêt anticipé : seuil de score de GraXpert seul, puis essai avec Siril."""
+"""Arrêt anticipé : seuil de score de GraXpert seul, puis chaque netteté après GraXpert."""
 from __future__ import annotations
 
 import argparse
@@ -39,16 +39,19 @@ def test_invalid_threshold(value: object) -> None:
         Policy.threshold(argparse.Namespace(restoration_early_stop_score=value))
 
 
-def test_plan_puts_graxpert_then_siril_follow_up_first() -> None:
-    """Référence, GraXpert seul, GraXpert → Siril, puis le reste dans l'ordre."""
+def test_plan_puts_graxpert_then_every_sharpener_first() -> None:
+    """Référence, GraXpert seul, GraXpert → Siril puis les autres nettetés, puis le reste."""
     gx, cc, si = ('denoise', 'graxpert'), ('denoise', 'cosmic_clarity'), ('denoise', 'siril')
-    ss, sc = ('sharpen', 'siril'), ('sharpen', 'cosmic_clarity')
-    variants = [(), (cc,), (si,), (gx,), (ss,), (sc,), (cc, ss), (gx, sc), (gx, ss)]
+    ss, sc, rl = ('sharpen', 'siril'), ('sharpen', 'cosmic_clarity'), ('sharpen', 'richardson_lucy')
+    variants = [(), (cc,), (si,), (gx,), (ss,), (sc,), (rl,), (cc, ss), (gx, sc), (gx, rl),
+                (gx, ss), (ss, gx)]
     plan, decision, follow = Policy.plan(variants)
-    assert plan[:5] == [(), (gx,), (gx, ss), (cc,), (si,)]
+    assert plan[:7] == [(), (gx,), (gx, ss), (gx, sc), (gx, rl), (cc,), (si,)]
     assert sorted(plan, key=repr) == sorted(variants, key=repr)
-    assert (decision, follow) == (1, 2)
+    assert (decision, follow) == (1, 4)
     plan, decision, follow = Policy.plan([v for v in variants if v != (gx, ss)])
+    assert plan[:4] == [(), (gx,), (gx, sc), (gx, rl)] and (decision, follow) == (1, 3)
+    plan, decision, follow = Policy.plan([v for v in variants if len(v) < 2 or v[0] != gx])
     assert (decision, follow) == (1, None)
     assert Policy.plan([v for v in variants if gx not in v]) == (
         [v for v in variants if gx not in v], None, None)
@@ -76,12 +79,13 @@ def test_options_belong_to_the_service(tmp_path: Path) -> None:
 
 # Codes des faux moteurs : la valeur du pixel (0, 0) encode le parcours.
 CODES = {('denoise', 'graxpert'): 2, ('denoise', 'cosmic_clarity'): 3,
-         ('denoise', 'siril'): 4, ('sharpen', 'siril'): 5, ('sharpen', 'cosmic_clarity'): 6}
+         ('denoise', 'siril'): 4, ('sharpen', 'siril'): 5, ('sharpen', 'cosmic_clarity'): 6,
+         ('sharpen', 'richardson_lucy'): 7}
 
 
 @pytest.mark.parametrize('mode', ['stop', 'stop_without_siril', 'below_threshold',
                                   'disabled'])
-def test_search_stops_after_graxpert_then_siril(
+def test_search_stops_after_graxpert_then_sharpeners(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     """De vrais FITS portent la signature de leur parcours, sans moteur réel."""
@@ -116,14 +120,15 @@ def test_search_stops_after_graxpert_then_siril(
     fakes = {key: engine(code) for key, code in CODES.items()}
 
     def engines(cls: type, args: argparse.Namespace) -> list:
-        """Trois débruitages et deux netteté, Siril absent pour un mode."""
+        """Trois débruitages et trois nettetés, Siril absent pour un mode."""
         return [(name, fake) for (operation, name), fake in fakes.items()
                 if operation == cls.operation
                 and not (mode == 'stop_without_siril' and (operation, name) == ('sharpen', 'siril'))]
 
-    scores = {2: .4, 3: .1, 4: .15, 25: .45}
+    # GraXpert → Richardson-Lucy (27) meilleur que GraXpert → Siril (25).
+    scores = {2: .4, 3: .1, 4: .15, 25: .45, 26: .3, 27: .5}
     if mode == 'below_threshold':
-        scores.update({2: .34, 25: .3, 4: .5})
+        scores.update({2: .34, 25: .3, 27: .3, 4: .5})
 
     def final(self: RestorationChainProcessor, original: Path, candidate: Path,
               reference: object, work: Path, args: argparse.Namespace,
@@ -146,15 +151,17 @@ def test_search_stops_after_graxpert_then_siril(
     if mode in ('stop', 'stop_without_siril'):
         assert early['triggered'] and early['reason'] == 'graxpert_score_reached'
         assert calls[0] == 2 and 3 not in calls and 4 not in calls
-        if mode == 'stop':
-            assert evaluated[1:] == [('denoise:graxpert',), Policy.FOLLOW_UP]
-            assert calls == [2, 25] and output == 25
-        else:
-            assert evaluated[1:] == [('denoise:graxpert',)] and calls == [2] and output == 2
+        follow_ups = [('denoise:graxpert', f'sharpen:{name}')
+                      for name in ('siril', 'cosmic_clarity', 'richardson_lucy')]
+        if mode == 'stop_without_siril':
+            follow_ups = follow_ups[1:]
+        assert evaluated[1:] == [('denoise:graxpert',), *follow_ups]
+        assert early['follow_up_chains'] == [list(chain) for chain in follow_ups]
+        assert calls == [2, *([25] if mode == 'stop' else []), 26, 27] and output == 27
         assert early['skipped_variant_count'] == early['planned_variant_count'] - len(evaluated)
         assert 'ARRÊT ANTICIPÉ' in Path(result['summary_path']).read_text()
     else:
         assert not early['triggered'] and early['skipped_variant_count'] == 0
         assert len(evaluated) == early['planned_variant_count']
         assert early['reason'] == ('disabled' if mode == 'disabled' else 'full_search_required')
-        assert output == (4 if mode == 'below_threshold' else 25)
+        assert output == (4 if mode == 'below_threshold' else 27)

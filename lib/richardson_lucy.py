@@ -1,0 +1,438 @@
+"""Déconvolution Richardson-Lucy amortie, sur PyTorch CUDA/MPS ou NumPy/SciPy CPU.
+
+Moteur de netteté distinct du rl de Siril, comparé aux autres moteurs par
+DeconvolutionProcessor. Le rl de Siril dépend de la taille du fichier PSF à
+contenu égal et limite la PSF à 2 FWHM : les ailes extérieures des étoiles,
+hors PSF, restent et forment un anneau. Ici la PSF empirique à ailes de Moffat
+couvre RL_PSF_HALF_WIDTH_FWHM FWHM.
+
+Itération (image étendue par réflexion du demi-côté de la PSF ; marges du
+rapport et de l'estimation réfléchies de nouveau à chaque itération) :
+
+    u ← u · ((d / (u ⊛ P)) ⊛ P†)
+
+Amortissement de Lucy (1994), en bruit gaussien : le rapport d / (u ⊛ P) est
+ramené vers 1 par le facteur U^(N−1) · (N − (N−1) · U), avec
+U = min(1, ((d − u ⊛ P) / (T · σ))²) et N = RL_DAMPING_ORDER. Là où le modèle
+reproduit déjà les données à moins de T σ (fond, nébulosité), la correction
+s'éteint. σ est la MAD normalisée de chaque canal de la zone de recherche,
+T vaut --deconvolution-rl-damping ; le seuil absolu T·σ trouvé sur la zone
+est repris tel quel sur l'image entière. Un σ recalculé sur l'image entière
+dépendrait du cadrage : M33, 5,6e-4 sur la zone centrale (galaxie), 4e-5 sur
+le champ (surtout du ciel), soit un amortissement 13 fois plus faible et des
+anneaux dès 10 itérations. Ce σ mesure la dispersion du canal, pas le bruit
+des pixels : sur M33 débruité par GraXpert, il vaut 28 fois le bruit des
+pixels (différences de voisins), et T = 1 laisse les étoiles seules
+corrigées. Sur une image non débruitée, σ redevient proche du bruit : T = 1
+amortit peu (bruit pur, 20 itérations : ×1,42 contre ×1,46 sans
+amortissement ; T = 3 : ×1,03), et c'est le contrôle du bruit qui arrête la
+recherche des itérations.
+
+Le calcul suit --compute-backend (ou --deconvolution-rl-backend) :
+TorchComputeBackend choisit CUDA, MPS ou CPU avant tout calcul, mémoire
+comprise ; aucune reprise CPU après une panne. Calcul en float32 partout, y
+compris sur CPU (MPS n'a pas de float64).
+
+Le nombre d'itérations est choisi comme le pas de Siril : instantanés
+croissants sur la zone centrale, contrôlés aussi sur la zone des étoiles
+brillantes (_bright_crop), arrêt au premier défaut d'artefact, puis contrôle
+sur l'image entière, en repliant vers moins d'itérations si des artefacts y
+apparaissent.
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
+from pathlib import Path
+
+import numpy as np
+import scipy.fft
+from astropy.io import fits
+
+from lib.compute_config import ComputeConfig
+from lib.deconvolution import (
+    PSF_MAX_SIZE, SirilDeconvolutionProcessor, _DeconvolutionExecution,
+)
+from lib.logging_utils import log_duration
+from lib.torch_backend import TorchComputeBackend
+from lib.type_defs import JSONReport
+
+# Demi-côté de la PSF en FWHM des étoiles choisies : couvre les ailes de
+# Moffat (M33 : 35 px pour des étoiles de 3,2 px, profil conforme à 5 % près
+# jusqu'à 7 px). Sans la dépendance à la taille du fichier du rl de Siril.
+RL_PSF_HALF_WIDTH_FWHM = 5.0
+# Itérations évaluées, dans l'ordre, sur la zone puis sur l'image entière.
+# 2 et 3 servent de repli : M51 et M82 (lot du 05/12/2026) refusés dès
+# 5 itérations (bruit ×1,22), M101 accepté à 5 sur la zone et refusé sur
+# l'image entière (rebonds 12,7 σ).
+RL_CHECKPOINTS = (2, 3, 5, 10, 15, 20, 30, 40)
+RL_MAX_ITERATIONS = 1000
+# Seuil d'amortissement T en σ du canal (dispersion du canal, voir le
+# docstring du module). M33 débruité (05/12/2026), 10 itérations :
+# 2 σ gain 5,4 %, 1 σ gain 9,3 % sans artefact visible, bruit ×0,97 ; sans
+# amortissement, 5 itérations : bruit ×1,28 et anneau sur les plus brillantes.
+RL_DAMPING_SIGMA = 1.0
+RL_DAMPING_ORDER = 10
+# Essais sur l'image entière : nombres d'itérations acceptés sur la zone, du
+# plus grand au plus petit ; un refus sans artefact (gain insuffisant) arrête
+# le repli, moins d'itérations ne gagnant pas davantage.
+RL_MAX_FULL_TRIALS = 3
+# Plancher du modèle et des données : évite la division par zéro.
+RL_FLOOR = 1e-12
+
+
+def fft_shape(height: int, width: int, psf_size: int) -> tuple[int, int]:
+    """Taille FFT rapide d'une convolution linéaire de l'image étendue par la PSF."""
+    half = psf_size // 2
+    return tuple(scipy.fft.next_fast_len(n + 2 * half + psf_size - 1, real=True)
+                 for n in (height, width))
+
+
+def channel_sigma(plane: np.ndarray) -> float:
+    """MAD normalisée du canal entier, échelle de l'amortissement."""
+    median = float(np.median(plane))
+    return 1.4826 * float(np.median(np.abs(plane - median)))
+
+
+class RichardsonLucyBackend(TorchComputeBackend):
+    """Richardson-Lucy amorti, PyTorch sur CUDA/MPS ou NumPy/SciPy sur CPU."""
+
+    # Image étendue, estimation, modèle, rapport, tampons FFT et spectres
+    # complexes, en float32, avec marge.
+    BYTES_PER_PIXEL = 96
+
+    def __init__(self, requested: str, maximum_pixels: int) -> None:
+        """Contrôle le moteur et la mémoire pour la plus grande FFT prévue."""
+        if not isinstance(maximum_pixels, int) or maximum_pixels < 0:
+            raise ValueError('Nombre maximal de pixels invalide')
+        self.maximum_pixels = maximum_pixels
+        super().__init__(requested, maximum_pixels * self.BYTES_PER_PIXEL,
+                         engine='Déconvolution Richardson-Lucy')
+
+    def deconvolve(
+        self, plane: np.ndarray, psf: np.ndarray, checkpoints: Sequence[int],
+        sigma: float, damping: float,
+    ) -> dict[int, np.ndarray]:
+        """Déconvolue un plan 2D ; rend l'estimation (float32) à chaque instantané.
+
+        ``psf`` est carrée, de côté impair, dans l'orientation du plan.
+        ``damping`` est le seuil T en σ (0 : Richardson-Lucy classique).
+        Lève ValueError sur des entrées invalides ou une FFT hors budget.
+        """
+        plane = np.asarray(plane, dtype=np.float32)
+        psf = np.asarray(psf, dtype=np.float32)
+        if plane.ndim != 2 or not np.isfinite(plane).all():
+            raise ValueError('Plan 2D fini requis pour Richardson-Lucy')
+        if (psf.ndim != 2 or psf.shape[0] != psf.shape[1] or psf.shape[0] % 2 != 1
+                or not np.isfinite(psf).all() or psf.min() < 0 or psf.sum() <= 0):
+            raise ValueError('PSF carrée, impaire, positive et de somme non nulle requise')
+        steps = sorted(set(int(n) for n in checkpoints))
+        if not steps or steps[0] < 1 or steps[-1] > RL_MAX_ITERATIONS:
+            raise ValueError(f'Itérations entre 1 et {RL_MAX_ITERATIONS} requises')
+        if damping < 0 or not np.isfinite(damping) or (damping and not (np.isfinite(sigma) and sigma > 0)):
+            raise ValueError('Amortissement positif et bruit σ fini non nul requis')
+        half = psf.shape[0] // 2
+        if min(plane.shape) <= half:
+            raise ValueError('Image plus petite que la demi-PSF')
+        shape = fft_shape(*plane.shape, psf.shape[0])
+        if shape[0] * shape[1] > self.maximum_pixels:
+            raise ValueError('FFT supérieure au budget mémoire vérifié')
+        kernel = np.zeros(shape, dtype=np.float32)
+        kernel[:psf.shape[0], :psf.shape[1]] = psf / psf.sum()
+        kernel = np.roll(kernel, (-half, -half), axis=(0, 1))
+        threshold = float(damping * sigma) if damping else 0.
+        order = RL_DAMPING_ORDER
+        gpu = self.name != 'cpu'
+        if gpu:
+            torch = self.torch
+
+            def asarray(values: np.ndarray) -> torch.Tensor:
+                return torch.as_tensor(np.ascontiguousarray(values), device=self.device)
+
+            def pad(values: torch.Tensor) -> torch.Tensor:
+                # mode reflect de PyTorch = reflect de NumPy (bord non répété).
+                return torch.nn.functional.pad(values[None, None], (half,) * 4, mode='reflect')[0, 0]
+
+            def rfft(values: torch.Tensor) -> torch.Tensor:
+                return torch.fft.rfft2(values, s=shape)
+
+            def irfft(values: torch.Tensor) -> torch.Tensor:
+                return torch.fft.irfft2(values, s=shape)
+
+            def floor(values: torch.Tensor) -> torch.Tensor:
+                return torch.clamp(values, min=RL_FLOOR)
+
+            def ceiling(values: torch.Tensor) -> torch.Tensor:
+                return torch.clamp(values, max=1.)
+
+            conjugate, to_numpy, context = torch.conj, self.numpy, torch.inference_mode()
+        else:
+            def asarray(values: np.ndarray) -> np.ndarray:
+                return values
+
+            def pad(values: np.ndarray) -> np.ndarray:
+                return np.pad(values, half, mode='reflect')
+
+            def rfft(values: np.ndarray) -> np.ndarray:
+                return scipy.fft.rfft2(values, s=shape, workers=-1)
+
+            def irfft(values: np.ndarray) -> np.ndarray:
+                return scipy.fft.irfft2(values, s=shape, workers=-1).astype(np.float32, copy=False)
+
+            def floor(values: np.ndarray) -> np.ndarray:
+                return np.maximum(values, np.float32(RL_FLOOR))
+
+            def ceiling(values: np.ndarray) -> np.ndarray:
+                return np.minimum(values, np.float32(1.))
+
+            conjugate, to_numpy, context = np.conj, np.asarray, nullcontext()
+        results: dict[int, np.ndarray] = {}
+        with context:
+            spectrum = rfft(asarray(kernel))
+            mirrored = conjugate(spectrum)
+            height, width = plane.shape[0] + 2 * half, plane.shape[1] + 2 * half
+
+            def convolve(values, transfer):
+                return irfft(rfft(values) * transfer)[:height, :width]
+
+            data = pad(floor(asarray(plane)))
+            estimate = data.clone() if gpu else data.copy()
+            for iteration in range(1, steps[-1] + 1):
+                model = floor(convolve(estimate, spectrum))
+                ratio = data / model
+                if threshold:
+                    u = ceiling(((data - model) / threshold) ** 2)
+                    ratio = 1 + (ratio - 1) * u ** (order - 1) * (order - (order - 1) * u)
+                # Marges du rapport puis de l'estimation reprises par réflexion de
+                # l'intérieur : le modèle y est faussé par les zéros hors image, et
+                # l'erreur gagnerait un demi-côté de PSF vers l'intérieur à chaque
+                # itération (fond plat bombé au bord).
+                ratio = pad(ratio[half:-half, half:-half])
+                estimate = pad((estimate * convolve(ratio, mirrored))[half:-half, half:-half])
+                if iteration in steps:
+                    results[iteration] = np.array(
+                        to_numpy(estimate[half:-half, half:-half]), dtype=np.float32)
+        return results
+
+
+def deconvolve_fits(
+    source: Path | str, outputs: Mapping[int, Path], psf: np.ndarray, damping: float,
+    backend: RichardsonLucyBackend, sigmas: Sequence[float] | None = None,
+) -> JSONReport:
+    """Déconvolue chaque canal d'un FITS et écrit un FITS float32 par instantané.
+
+    ``psf`` est dans l'orientation de Siril (origine en bas) : les plans d'un
+    FITS TOP-DOWN sont retournés pour le calcul, puis remis dans leur ordre.
+    Les FITS entiers sont ramenés à [0, 1] comme Siril en 32 bits ; l'en-tête
+    est conservé, sans BZERO/BSCALE. ``sigmas`` impose l'échelle
+    d'amortissement par canal ; à défaut, channel_sigma de chaque canal.
+    Rend σ par canal et le moteur utilisé.
+    """
+    with fits.open(source, memmap=False) as hdul:
+        raw, header = hdul[0].data, hdul[0].header.copy()
+    if raw is None or raw.ndim not in (2, 3):
+        raise ValueError(f'FITS mono ou RGB requis : {source}')
+    scale = float(np.iinfo(raw.dtype).max) if np.issubdtype(raw.dtype, np.integer) else 1.
+    planes = np.asarray(raw, dtype=np.float32) / np.float32(scale)
+    planes = planes[None] if planes.ndim == 2 else planes
+    top_down = header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
+    if top_down:
+        planes = planes[:, ::-1]
+    if sigmas is None:
+        sigmas = [channel_sigma(plane) for plane in planes]
+    elif len(sigmas) != len(planes):
+        raise ValueError('Une échelle d\'amortissement par canal requise')
+    sigmas = [float(sigma) for sigma in sigmas]
+    results = [backend.deconvolve(plane, psf, list(outputs), sigma, damping)
+               for plane, sigma in zip(planes, sigmas)]
+    for key in ('BZERO', 'BSCALE'):
+        header.remove(key, ignore_missing=True)
+    for iteration, path in outputs.items():
+        stack = np.stack([result[iteration] for result in results])
+        if top_down:
+            stack = stack[:, ::-1]
+        fits.writeto(path, stack[0] if raw.ndim == 2 else stack, header, overwrite=True)
+    return dict(channel_sigma=sigmas, damping_sigma=damping, iterations=sorted(outputs),
+                compute_backend=backend.name)
+
+
+class _RichardsonLucyExecution(_DeconvolutionExecution):
+    """Recherche du nombre d'itérations, sur la même PSF, la même zone et les mêmes contrôles."""
+
+    psf_half_width_fwhm = RL_PSF_HALF_WIDTH_FWHM
+
+    def __init__(
+        self, input_path: Path | str, output_path: Path | str,
+        args: argparse.Namespace | None,
+    ) -> None:
+        """Valide les options propres puis contrôle le moteur de calcul avant tout essai."""
+        super().__init__(input_path, output_path, args)
+        # La taille fixe de --deconvolution-psf-size vise le rl de Siril.
+        self.size = 'auto'
+        checkpoints = self._option('rl_iterations', list(RL_CHECKPOINTS))
+        damping = self._option('rl_damping', RL_DAMPING_SIGMA)
+        if (not isinstance(checkpoints, (list, tuple)) or not checkpoints or any(
+                isinstance(n, bool) or not isinstance(n, int)
+                or not 1 <= n <= RL_MAX_ITERATIONS for n in checkpoints)):
+            raise ValueError(f'deconvolution-rl-iterations : entiers entre 1 et {RL_MAX_ITERATIONS}')
+        if (isinstance(damping, bool) or not isinstance(damping, (int, float))
+                or not np.isfinite(damping) or damping < 0):
+            raise ValueError('deconvolution-rl-damping doit être un nombre positif ou nul')
+        self.checkpoints = sorted(set(checkpoints))
+        self.damping = float(damping)
+        self.backend = RichardsonLucyBackend(
+            ComputeConfig.requested(self.args, 'deconvolution_rl_backend'),
+            int(np.prod(fft_shape(*self.shape[-2:], PSF_MAX_SIZE))),
+        )
+        self.result.update(
+            method='Richardson-Lucy amorti (Lucy 1994)',
+            iterations=self.checkpoints, damping_sigma=self.damping,
+            psf_size='auto', psf_method='stars', regularization=None, alphas=None,
+            compute_backend=self.backend.report(),
+        )
+
+    def _run_rl(
+        self, source: Path, psf: Path, outputs: Mapping[int, Path],
+        sigmas: Sequence[float] | None = None,
+    ) -> JSONReport:
+        """Calcule les instantanés demandés et cumule la durée de calcul."""
+        kernel = fits.getdata(psf).astype(np.float32)
+        with log_duration(
+            f'Déconvolution Richardson-Lucy — {Path(source).name}',
+            self.result.setdefault('timings', {}), 'rl_seconds',
+        ):
+            run = deconvolve_fits(source, outputs, kernel, self.damping, self.backend, sigmas)
+        logging.info('Richardson-Lucy %s : %s itérations, amortissement %g σ, moteur %s',
+                     Path(source).name, ', '.join(map(str, sorted(outputs))),
+                     self.damping, self.backend.name)
+        return run
+
+    def _rl_trial(
+        self, source: Path, before_catalog: Path, psf: Path, candidate: Path,
+        iterations: int, label: str, run: JSONReport,
+    ) -> JSONReport:
+        """Évalue un instantané ; une erreur reste un diagnostic local."""
+        logging.info('Déconvolution essai %d (%s), %d itérations',
+                     len(self.result['attempts']) + 1, label, iterations)
+        try:
+            return self._assess_candidate(
+                source, before_catalog, candidate, label, f'{iterations} itérations',
+                dict(psf_path=str(psf), iterations=iterations, damping_sigma=self.damping,
+                     channel_sigma=run['channel_sigma'], compute_backend=run['compute_backend']),
+            )
+        except (ValueError, RuntimeError) as error:
+            return self._record_failure(label, error)
+
+    def _select_candidate(self, before: Path) -> JSONReport | None:
+        """PSF de la zone centrale, itérations croissantes, puis image entière.
+
+        Chaque instantané sans artefact sur la zone centrale est contrôlé sur
+        la zone brillante, avec le même seuil d'amortissement absolu. Sur
+        l'image entière, les itérations acceptées sont essayées de la plus
+        grande à la plus petite (RL_MAX_FULL_TRIALS) ; un refus sans artefact
+        arrête le repli.
+        """
+        try:
+            crop, crop_before, psf = self._adaptive_psf()
+            bright = self._bright_crop(before)
+            outputs = {n: self.work / f'{self.tag}central_rl_it{n:03d}.fits'
+                       for n in self.checkpoints}
+            run = self._run_rl(crop, psf, outputs)
+            bright_outputs = {}
+            if bright is not None:
+                bright_outputs = {n: self.work / f'{self.tag}bright_rl_it{n:03d}.fits'
+                                  for n in self.checkpoints}
+                bright_run = self._run_rl(bright[0], psf, bright_outputs, run['channel_sigma'])
+            accepted, stopped, labels = [], None, []
+            for n in self.checkpoints:
+                attempt = self._rl_trial(crop, crop_before, psf, outputs[n], n,
+                                         f'central_rl_it{n:03d}', run)
+                labels.append(attempt['label'])
+                artifact = attempt['quality']['artifact_failure']
+                if bright is not None and not artifact:
+                    check = self._rl_trial(bright[0], bright[1], psf, bright_outputs[n], n,
+                                           f'bright_rl_it{n:03d}', bright_run)
+                    labels.append(check['label'])
+                    artifact = check['quality']['artifact_failure']
+                if artifact:
+                    stopped = n
+                    logging.info('Richardson-Lucy : recherche arrêtée à %d itérations, '
+                                 'artefacts détectés', n)
+                    break
+                if attempt['quality']['accepted']:
+                    accepted.append(n)
+            self.result['adaptive_searches'] = [dict(
+                damping_sigma=self.damping, trials=labels, accepted_iterations=accepted,
+                stopped_at_iterations=stopped,
+                selected_iterations=accepted[-1] if accepted else None,
+            )]
+            self._save_report()
+            candidates = sorted(accepted, reverse=True)[:RL_MAX_FULL_TRIALS]
+            if not candidates:
+                return None
+            outputs = {n: self.work / f'{self.tag}full_rl_it{n:03d}.fits' for n in candidates}
+            # Même seuil absolu que sur la zone (voir le docstring du module).
+            run = self._run_rl(self.snapshot, psf, outputs, run['channel_sigma'])
+            for rank, n in enumerate(candidates, start=1):
+                full = self._rl_trial(self.snapshot, before, psf, outputs[n], n,
+                                      'full_trial' if rank == 1 else f'full_trial_{rank}', run)
+                if full['quality']['accepted']:
+                    self.result['search_stopped_at_iterations'] = stopped
+                    return full
+                if not full['quality']['artifact_failure']:
+                    logging.info('Richardson-Lucy : %d itérations refusées sur l\'image entière '
+                                 'sans artefact ; repli arrêté', n)
+                    break
+                logging.info('Richardson-Lucy : artefacts à %d itérations sur l\'image '
+                             'entière ; repli vers moins d\'itérations', n)
+        except (ValueError, RuntimeError) as error:
+            self.result['adaptive_psf_error'] = str(error)
+            self._record_failure('central_moffat', error)
+        return None
+
+    def _publish_accepted(self, accepted: JSONReport) -> JSONReport:
+        """Publie comme Siril, avec le nombre d'itérations retenu."""
+        self.result['selected_iterations'] = accepted['iterations']
+        return super()._publish_accepted(accepted)
+
+
+class RichardsonLucyDeconvolutionProcessor(SirilDeconvolutionProcessor):
+    """Moteur Richardson-Lucy amorti ; détection d'étoiles toujours par Siril."""
+
+    @classmethod
+    def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        """Options communes de la déconvolution, puis celles de ce moteur."""
+        super().add_arguments(parser)
+        ComputeConfig.add_arguments(parser)
+        if any(action.dest == 'deconvolution_rl' for action in parser._actions):
+            return
+        parser.add_argument(
+            '--deconvolution-rl', action=argparse.BooleanOptionalAction, default=True,
+            help='Évaluer aussi le moteur Richardson-Lucy amorti (défaut) ; '
+                 '--no-deconvolution-rl pour ne garder que Siril et Cosmic Clarity',
+        )
+        parser.add_argument(
+            '--deconvolution-rl-iterations', type=int, nargs='+',
+            default=list(RL_CHECKPOINTS),
+            help='Nombres d\'itérations évalués dans l\'ordre ; le premier défaut '
+                 'd\'artefact arrête la recherche',
+        )
+        parser.add_argument(
+            '--deconvolution-rl-damping', type=float, default=RL_DAMPING_SIGMA,
+            help='Seuil d\'amortissement en σ du canal : pas de correction là où le '
+                 'modèle reproduit les données à moins de ce seuil (0 : sans amortissement)',
+        )
+        parser.add_argument(
+            '--deconvolution-rl-backend', choices=('auto', 'cpu', 'cuda', 'mps'), default=None,
+            help='Surcharge de --compute-backend pour ce moteur',
+        )
+
+    @staticmethod
+    def _execute(
+        input_path: Path | str, output_path: Path | str,
+        args: argparse.Namespace | None,
+    ) -> JSONReport:
+        """Crée l'état de cet appel."""
+        return _RichardsonLucyExecution(input_path, output_path, args).execute()

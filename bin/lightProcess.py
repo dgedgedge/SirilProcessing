@@ -193,6 +193,12 @@ def should_rebuild_stack(combined_output: Path, calibrated_dirs: list[Path]) -> 
     return latest_input > combined_mtime
 
 
+def _resume_mode(args: argparse.Namespace) -> bool:
+    """Vrai pour une reprise du post-traitement sans calibration ni empilement."""
+    return any(getattr(args, name, False)
+               for name in ("autoghs_only", "color_only", "restoration_only"))
+
+
 def main() -> int:
     """Traite les sessions, les stacks et les étapes finales demandées.
 
@@ -344,7 +350,7 @@ Traitement Siril de mosaique (si --mosaic):
 
     # Sauvegarde de la configuration si demandé
     if args.save_config:
-        if args.enable_postprocess or args.autoghs_only or getattr(args, "color_only", False):
+        if args.enable_postprocess or _resume_mode(args):
             try:
                 PostProcessingProcessor.prepare_config_save(args)
             except (OSError, ValueError, RuntimeError) as error:
@@ -406,8 +412,8 @@ def _process_sessions(
             logging.error(f"Le chemin spécifié n'est pas un répertoire: {session_dir}")
             return 1
 
-        discovered = [] if (args.autoghs_only or getattr(args, "color_only", False)) else discover_session_roots(session_dir)
-        if not discovered and not (args.autoghs_only or getattr(args, "color_only", False)):
+        discovered = [] if _resume_mode(args) else discover_session_roots(session_dir)
+        if not discovered and not _resume_mode(args):
             logging.error(
                 f"Aucun répertoire 'light' ou 'Light' trouvé dans: {session_dir}"
             )
@@ -442,7 +448,7 @@ def _process_sessions(
     args.mosaic_directory = layout.mosaic
     logging.info('Répertoire de sortie de l’objet : %s', layout.root)
 
-    if args.autoghs_only or getattr(args, "color_only", False):
+    if _resume_mode(args):
         from lib.postprocess_resume import PostProcessResume
 
         try:
@@ -454,10 +460,15 @@ def _process_sessions(
             for image in images:
                 if getattr(args, "color_only", False):
                     PostProcessResume.load_color(image, PostProcessingProcessor.report_path_for(image))
+                elif getattr(args, "restoration_only", False):
+                    PostProcessResume.load_restoration(
+                        image, PostProcessingProcessor.report_path_for(image))
                 else:
                     PostProcessResume.load(image, PostProcessingProcessor.report_path_for(image))
             for image in images:
-                logging.info("Reprise du rendu final uniquement : %s", image)
+                logging.info("%s : %s", "Reprise à partir de la restauration"
+                             if getattr(args, "restoration_only", False)
+                             else "Reprise du rendu final uniquement", image)
                 if not args.dry_run:
                     treatment = PostProcessingProcessor()
                     treatment.post_process(image, treatment.report_path_for(image))

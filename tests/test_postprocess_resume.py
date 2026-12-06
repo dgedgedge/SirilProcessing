@@ -171,3 +171,112 @@ def test_autoghs_failure_keeps_pre_render_checkpoint(
     prepared, previous = PostProcessResume.load(source, report)
     assert prepared == source
     assert previous['autoghs']['status'] == 'PENDING'
+
+
+def restoration_history(tmp_path: Path) -> tuple[Path, Path, Path, dict]:
+    """Rapport complet : gradient → aberration → restauration → AutoGHS."""
+    source, upstream, restored, report = (tmp_path / name for name in (
+        'source.fits', 'aberration.fits', 'restored.fits', 'source_postprocess.json'))
+    for path, value in ((source, .01), (upstream, .02), (restored, .03)):
+        fits.writeto(path, np.full((3, 100, 120), value, dtype='f4'))
+    results = {'gradient': {'image_path': str(source), 'output_image': str(upstream)},
+               'aberration': {'image_path': str(upstream), 'output_image': str(upstream),
+                              'audit': 'kept'},
+               'restoration': {'image_path': str(upstream), 'output_image': str(restored),
+                               'status': 'accepted', 'selected_chain': ['denoise:graxpert']},
+               'autoghs': {'image_path': str(restored)}, 'annotation': {}}
+    report.write_text(json.dumps(results))
+    PostProcessResume.save(source, report, results)
+    return source, upstream, report, results
+
+
+def test_restoration_resume_reuses_upstream_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--restoration-only : gradient et aberration réutilisés, restauration puis
+    AutoGHS relancés sur l'entrée enregistrée de la restauration."""
+    from lib.restoration_chains import RestorationChainProcessor
+
+    source, upstream, report, previous = restoration_history(tmp_path)
+    restored = tmp_path / 'restored_again.fits'
+    fits.writeto(restored, np.full((3, 100, 120), .04, dtype='f4'))
+    rendered = tmp_path / 'render.fits'
+    fits.writeto(rendered, np.full((3, 100, 120), .15, dtype='f4'), fits.Header({'SPNLIN': True}))
+    calls = []
+
+    def restore(self, input_path, output_path, args=None):
+        calls.append(('restoration', Path(input_path)))
+        return {'image_path': str(input_path), 'output_image': str(restored),
+                'status': 'accepted', 'selected_chain': ['sharpen:richardson_lucy']}
+
+    def render(self, input_path, output_path, args=None):
+        calls.append(('autoghs', Path(input_path)))
+        return {'image_path': str(input_path), 'output_image': str(rendered)}
+
+    monkeypatch.setattr(RestorationChainProcessor, 'post_process', restore)
+    monkeypatch.setattr(AutoGHSFinalRenderer, 'post_process', render)
+    settings = argparse.Namespace(restoration_only=True, enable_final_color=False,
+                                  final_color_explicit=True)
+    result = PostProcessingProcessor().post_process(source, report, settings)
+    assert calls == [('restoration', upstream), ('autoghs', restored)]
+    treatments = result['treatments']
+    assert treatments['gradient'] == previous['gradient']
+    assert treatments['aberration'] == previous['aberration']
+    assert treatments['restoration']['selected_chain'] == ['sharpen:richardson_lucy']
+    assert PostProcessResume.load(source, report)[0] == restored
+
+
+def test_interrupted_restoration_resume_can_resume_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AutoGHS interrompu après --restoration-only : le point de reprise garde la
+    source initiale et les étapes amont, une nouvelle reprise reste possible."""
+    from lib.restoration_chains import RestorationChainProcessor
+
+    source, upstream, report, previous = restoration_history(tmp_path)
+    restored = tmp_path / 'restored_again.fits'
+    fits.writeto(restored, np.full((3, 100, 120), .04, dtype='f4'))
+
+    def restore(self, input_path, output_path, args=None):
+        return {'image_path': str(input_path), 'output_image': str(restored),
+                'status': 'accepted', 'selected_chain': ['sharpen:richardson_lucy']}
+
+    def render(self, input_path, output_path, args=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(RestorationChainProcessor, 'post_process', restore)
+    monkeypatch.setattr(AutoGHSFinalRenderer, 'post_process', render)
+    settings = argparse.Namespace(restoration_only=True, enable_final_color=False,
+                                  final_color_explicit=True)
+    with pytest.raises(KeyboardInterrupt):
+        PostProcessingProcessor().post_process(source, report, settings)
+    prepared, kept = PostProcessResume.load_restoration(source, report)
+    assert prepared == upstream
+    assert kept == {'gradient': previous['gradient'], 'aberration': previous['aberration']}
+    assert PostProcessResume.load(source, report)[0] == restored
+
+
+@pytest.mark.parametrize('changed', ['missing_report', 'source', 'missing_input', 'no_stage'])
+def test_invalid_restoration_resume_fails_before_processing(tmp_path: Path, changed: str) -> None:
+    """Historique absent, entrée initiale modifiée, entrée de restauration absente : refus."""
+    source, upstream, report, results = restoration_history(tmp_path)
+    if changed == 'missing_report':
+        report.unlink()
+    elif changed == 'source':
+        source.touch()
+    elif changed == 'missing_input':
+        upstream.unlink()
+    else:
+        report.write_text(json.dumps({k: v for k, v in results.items() if k != 'restoration'}))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        PostProcessResume.load_restoration(source, report)
+
+
+def test_restoration_only_selects_restoration_and_rendering():
+    """La séquence standard saute gradient, photométrie et aberration."""
+    from lib.postprocess import _PostProcessorSequence
+
+    sequence = _PostProcessorSequence()
+    prefixes = [p.get_prefix() for p in sequence._selected_processors(
+        argparse.Namespace(restoration_only=True))]
+    assert prefixes == ['restoration', 'autoghs']

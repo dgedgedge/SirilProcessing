@@ -116,6 +116,7 @@ class FinalImageAnnotator(processor):
             "siril": "Siril", "cosmic_clarity": "Cosmic Clarity",
             "cosmic-clarity": "Cosmic Clarity", "graxpert": "GraXpert",
             "aberration_remover": "Aberration Remover",
+            "richardson_lucy": "Richardson-Lucy",
         }
         unchanged = {"no_safe_improvement", "rejected", "DISABLED", "disabled"}
         selected: list[tuple[str, str]] = []

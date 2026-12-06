@@ -142,7 +142,9 @@ def select_psf_stars(
     """Construit une planche ne contenant que les découpes des étoiles retenues.
 
     Lève InsufficientPSFStars si moins de min_stars passent les contrôles de
-    finesse, rondeur, amplitude, isolation et propreté des pixels. Cette erreur
+    finesse, rondeur, amplitude, isolation et propreté des pixels. L'isolation
+    exclut tout voisin catalogue à moins de R·√2 (R : demi-largeur de découpe,
+    4·FWHM+3 px) : au-delà, il est hors découpe. Cette erreur
     permet au repli adaptatif d’élargir la zone sans relâcher les critères.
     """
     with fits.open(image_path, memmap=False) as hdul:
@@ -169,11 +171,15 @@ def select_psf_stars(
     )
     tree = cKDTree([[s["x"], s["y"]] for s in stars])
     radius = max(8, int(np.ceil(4 * limit + 3)))
+    # Un voisin au-delà de la demi-diagonale de la découpe (R·√2) est hors de
+    # celle-ci ; un voisin plus proche dont les ailes l'atteignent reste détecté
+    # par l'inspection des pixels (pic secondaire, contamination diffuse).
+    isolation = radius * np.sqrt(2)
     patches, selected, inspections = [], [], []
     for star in fine:
         entry = dict(id=star["id"], accepted=False, reasons=[])
         inspections.append(entry)
-        if len(tree.query_ball_point([star["x"], star["y"]], 2 * radius)) != 1:
+        if len(tree.query_ball_point([star["x"], star["y"]], isolation)) != 1:
             entry["reasons"] = ["catalog_neighbor"]
             continue
         x = int(round(star["x"] - 0.5))
@@ -215,6 +221,7 @@ def select_psf_stars(
         inspected_count=len(inspections),
         inspections=inspections,
         min_pixel_roundness=roundness,
+        isolation_radius_px=float(isolation),
     )
     audit_path.write_text(json.dumps(audit, indent=2), encoding="utf-8")
     if len(selected) < min_stars:
@@ -239,6 +246,7 @@ def select_psf_stars(
         max_amplitude=max_amplitude,
         min_roundness=roundness,
         fine_quantile=quantile,
+        isolation_radius_px=float(isolation),
         sheet_path=str(sheet_path),
         stars=selected,
         stamp_audit_path=str(audit_path),
@@ -337,6 +345,16 @@ def log_quality_diagnostics(
         for name, value, limit in [
             ('rapport de bruit après/avant', artifacts['max_noise_ratio'], thresholds['max_noise_ratio']),
             ('fraction de nouveaux anneaux', artifacts['max_ring_fraction'], thresholds['max_ring_fraction']),
+            ('fraction de halos sombres ajoutés', artifacts.get('max_dark_halo_fraction'),
+             thresholds.get('max_dark_halo_fraction', .1)),
+            ('fraction d’étoiles brillantes à anneau ajouté', artifacts.get('max_bright_ring_fraction'),
+             thresholds.get('max_bright_ring_fraction', .1)),
+            ('anneau médian des plus brillantes (σ)', artifacts.get('max_brightest_ring_sigma'),
+             thresholds.get('max_brightest_ring_sigma', .5)),
+            ('fraction d’étoiles brillantes à profil remontant', artifacts.get('max_ring_rebound_fraction'),
+             thresholds.get('max_ring_rebound_fraction', .1)),
+            ('remontée médiane des plus brillantes (σ)', artifacts.get('max_brightest_rebound_sigma'),
+             thresholds.get('max_brightest_rebound_sigma', .5)),
         ]:
             if value is None:
                 logging.info('%s — %s : UNKNOWN ; échantillon fiable insuffisant', label, name)
@@ -353,8 +371,26 @@ def assess_quality(
     max_noise: float = 1.15,
     max_rings: float = 0.1,
     roundness_tolerance: float = 0.01,
+    max_dark_halos: float = 0.1,
+    max_bright_rings: float = 0.1,
+    max_brightest_ring_sigma: float = 0.5,
+    max_ring_rebounds: float = 0.1,
+    max_brightest_rebound_sigma: float = 0.5,
 ) -> JSONReport:
-    """Sépare efficacité et artefacts pour piloter l'arrêt de la recherche de pas."""
+    """Sépare efficacité et artefacts pour piloter l'arrêt de la recherche de pas.
+
+    ``max_dark_halos`` borne la fraction d'étoiles entourées d'un halo plus
+    sombre que le ciel ajouté par le moteur, ``max_bright_rings`` celle des
+    étoiles brillantes entourées d'un anneau brillant ajouté, et
+    ``max_brightest_ring_sigma`` l'anneau médian des étoiles les plus
+    brillantes (StellarHaloProcessor, seuils en σ du ciel).
+    ``max_ring_rebounds`` et ``max_brightest_rebound_sigma`` bornent de même
+    la remontée du profil après un creux (anneau fin bordant un disque
+    sombre). Les motifs ``dark_halos``, ``bright_rings`` et ``ring_rebounds``
+    sont des artefacts : ils arrêtent la montée du pas. Une
+    mesure absente (aucune étoile jugeable) reste UNKNOWN dans les critères,
+    sans bloquer.
+    """
     if comparison["status"] != "validated":
         return dict(
             accepted=False, artifact_failure=False, reasons=[comparison.get("status", "insufficient_matches")]
@@ -376,9 +412,24 @@ def assess_quality(
         reasons.append("rings_unknown")
     elif artifacts["max_ring_fraction"] > max_rings:
         reasons.append("stellar_rings")
+    halos = artifacts.get("max_dark_halo_fraction")
+    if halos is not None and halos > max_dark_halos:
+        reasons.append("dark_halos")
+    rings = artifacts.get("max_bright_ring_fraction")
+    brightest = artifacts.get("max_brightest_ring_sigma")
+    if ((rings is not None and rings > max_bright_rings)
+            or (brightest is not None and brightest > max_brightest_ring_sigma)):
+        reasons.append("bright_rings")
+    rebounds = artifacts.get("max_ring_rebound_fraction")
+    brightest_rebound = artifacts.get("max_brightest_rebound_sigma")
+    if ((rebounds is not None and rebounds > max_ring_rebounds)
+            or (brightest_rebound is not None
+                and brightest_rebound > max_brightest_rebound_sigma)):
+        reasons.append("ring_rebounds")
     artifact_failure = any(
         r in reasons
-        for r in ("roundness_degraded", "noise_amplification", "stellar_rings")
+        for r in ("roundness_degraded", "noise_amplification", "stellar_rings", "dark_halos",
+                  "bright_rings", "ring_rebounds")
     )
     diffuse = artifacts.get('diffuse', {})
     if artifacts.get('stellar_flux', {}).get('blocking') and artifacts['stellar_flux'].get('status') == 'FAIL':
@@ -388,7 +439,9 @@ def assess_quality(
         reasons.append('diffuse_signal_loss')
         artifact_failure = True
     return dict(
-        criteria=quality_criteria(comparison, artifacts, min_gain, max_noise, max_rings),
+        criteria=quality_criteria(comparison, artifacts, min_gain, max_noise, max_rings,
+                                  max_dark_halos, max_bright_rings, max_brightest_ring_sigma,
+                                  max_ring_rebounds, max_brightest_rebound_sigma),
         accepted=not reasons,
         artifact_failure=artifact_failure,
         reasons=reasons,
@@ -397,6 +450,11 @@ def assess_quality(
             max_noise_ratio=max_noise,
             max_ring_fraction=max_rings,
             roundness_tolerance=roundness_tolerance,
+            max_dark_halo_fraction=max_dark_halos,
+            max_bright_ring_fraction=max_bright_rings,
+            max_brightest_ring_sigma=max_brightest_ring_sigma,
+            max_ring_rebound_fraction=max_ring_rebounds,
+            max_brightest_rebound_sigma=max_brightest_rebound_sigma,
         ),
     )
 
@@ -439,7 +497,9 @@ def assess_denoising(
 
 def quality_criteria(
     comparison: JSONReport, artifacts: JSONReport, min_gain: float = .02,
-    max_noise: float = 1.15, max_rings: float = .1,
+    max_noise: float = 1.15, max_rings: float = .1, max_dark_halos: float = .1,
+    max_bright_rings: float = .1, max_brightest_ring_sigma: float = .5,
+    max_ring_rebounds: float = .1, max_brightest_rebound_sigma: float = .5,
 ) -> JSONReport:
     """Expose PASS/FAIL/UNKNOWN et l’incertitude du gain stellaire par groupes.
 
@@ -455,6 +515,39 @@ def quality_criteria(
                         value=noise, threshold=max_noise),
         rings=criterion('UNKNOWN' if artifacts['max_ring_fraction'] is None else 'PASS' if artifacts['max_ring_fraction'] <= max_rings else 'FAIL',
                         'RING_LIMIT', value=artifacts['max_ring_fraction'], threshold=max_rings),
+        dark_halos=criterion(
+            'UNKNOWN' if artifacts.get('max_dark_halo_fraction') is None
+            else 'PASS' if artifacts['max_dark_halo_fraction'] <= max_dark_halos else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('max_dark_halo_fraction') is None
+            else 'DARK_HALO_LIMIT',
+            value=artifacts.get('max_dark_halo_fraction'), threshold=max_dark_halos),
+        bright_rings=criterion(
+            'UNKNOWN' if artifacts.get('max_bright_ring_fraction') is None
+            else 'PASS' if artifacts['max_bright_ring_fraction'] <= max_bright_rings else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('max_bright_ring_fraction') is None
+            else 'BRIGHT_RING_LIMIT',
+            value=artifacts.get('max_bright_ring_fraction'), threshold=max_bright_rings),
+        brightest_rings=criterion(
+            'UNKNOWN' if artifacts.get('max_brightest_ring_sigma') is None
+            else 'PASS' if artifacts['max_brightest_ring_sigma'] <= max_brightest_ring_sigma
+            else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('max_brightest_ring_sigma') is None
+            else 'BRIGHTEST_RING_LIMIT',
+            value=artifacts.get('max_brightest_ring_sigma'), threshold=max_brightest_ring_sigma),
+        ring_rebounds=criterion(
+            'UNKNOWN' if artifacts.get('max_ring_rebound_fraction') is None
+            else 'PASS' if artifacts['max_ring_rebound_fraction'] <= max_ring_rebounds else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('max_ring_rebound_fraction') is None
+            else 'RING_REBOUND_LIMIT',
+            value=artifacts.get('max_ring_rebound_fraction'), threshold=max_ring_rebounds),
+        brightest_rebounds=criterion(
+            'UNKNOWN' if artifacts.get('max_brightest_rebound_sigma') is None
+            else 'PASS' if artifacts['max_brightest_rebound_sigma'] <= max_brightest_rebound_sigma
+            else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('max_brightest_rebound_sigma') is None
+            else 'BRIGHTEST_REBOUND_LIMIT',
+            value=artifacts.get('max_brightest_rebound_sigma'),
+            threshold=max_brightest_rebound_sigma),
         diffuse=artifacts.get('diffuse', criterion('UNKNOWN', 'LEGACY_MODE')),
     )
     if comparison.get('status') == 'validated':

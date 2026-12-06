@@ -1380,11 +1380,18 @@ class _PostProcessorSequence(processor):
     def _selected_processors(self, args: argparse.Namespace) -> list[processor]:
         """Sélectionne AutoGHS seul, ou fusionne la restauration de la séquence standard.
 
-        autoghs_only ne modifie pas les séquences personnalisées de l'API.
+        autoghs_only et restoration_only (sans gradient, photométrie ni
+        aberration) ne modifient pas les séquences personnalisées de l'API.
         """
         if not self._custom_processors and getattr(args, "autoghs_only", False):
             return [treatment for treatment in self.processors
                     if isinstance(treatment, AutoGHSFinalRenderer)]
+        if not self._custom_processors and getattr(args, "restoration_only", False):
+            # Reprise à la restauration : étapes amont réutilisées (PostProcessResume).
+            upstream = (GradientExtractor, PhotometricColorCalibrator, AberrationCorrectionStage)
+            return [treatment for treatment in self._selected_processors(
+                        argparse.Namespace(**{**vars(args), "restoration_only": False}))
+                    if not isinstance(treatment, upstream)]
         if self._custom_processors or not getattr(
             args, "restoration_compare_chains", True
         ):
@@ -1542,9 +1549,11 @@ class _PostProcessorSequence(processor):
         mesures internes éventuelles du moteur.
         Chaque étape active est annoncée en INFO par un titre lisible entre
         deux lignes de signes = ; les étapes désactivées n’ont pas de bandeau.
-        Avant AutoGHS dans un traitement complet, un rapport partiel et les
-        snapshots source/linéaire sont persistés pour permettre une reprise
-        même si le rendu final échoue ou est interrompu.
+        Avant AutoGHS dans un traitement complet ou repris à la restauration,
+        un rapport partiel et les snapshots source/linéaire sont persistés pour
+        permettre une reprise même si le rendu final échoue ou est interrompu ;
+        en reprise, args._resume_origin fournit la source initiale et les
+        étapes amont réutilisées.
         """
         if args is None:
             from lib.config import Config
@@ -1592,7 +1601,11 @@ class _PostProcessorSequence(processor):
                 # Le rendu peut échouer : conserver sa provenance avant de le lancer.
                 from lib.postprocess_resume import PostProcessResume
 
+                # Reprise partielle (--restoration-only) : source initiale et
+                # étapes amont réutilisées, sinon la reprise suivante les perd.
+                origin, upstream = getattr(args, "_resume_origin", (Path(input_path), {}))
                 checkpoint = {
+                    **upstream,
                     **all_results,
                     "autoghs": {"status": "PENDING", "image_path": str(current_path)},
                 }
@@ -1600,7 +1613,7 @@ class _PostProcessorSequence(processor):
                     layout.write_summary(output_path, checkpoint)
                 else:
                     _write_report(output_path, checkpoint)
-                PostProcessResume.save(Path(input_path), output_path, checkpoint)
+                PostProcessResume.save(Path(origin), output_path, checkpoint)
             stage_durations: dict[str, float] = {}
             try:
                 with log_duration(
@@ -1668,7 +1681,7 @@ class PostProcessingProcessor(processor):
     parameter_dependencies = {"config", "log_level", "final_color_explicit"}
     parameter_persistence = {
         **_PostProcessorSequence.parameter_persistence,
-        "autoghs_only": False, "color_only": False,
+        "autoghs_only": False, "color_only": False, "restoration_only": False,
     }
     config_path_parameters = _PostProcessorSequence.config_path_parameters
 
@@ -1693,6 +1706,12 @@ class PostProcessingProcessor(processor):
         resume.add_argument(
             '--color-only', action='store_true', default=False,
             help='Relancer couleur, fusion et exports sur les couches GHS précédentes',
+        )
+        resume.add_argument(
+            '--restoration-only', action='store_true', default=False,
+            help='Reprendre à la restauration : gradient, photométrie et aberration '
+                 'du traitement précédent réutilisés, puis restauration, AutoGHS, '
+                 'couleur, exports et annotation',
         )
         _PostProcessorSequence.add_arguments(parser)
         FinalColorProcessor.add_arguments(parser)
@@ -1935,6 +1954,9 @@ class PostProcessingProcessor(processor):
             previous = PostProcessResume.load_color(source, report)
         elif getattr(runtime, "autoghs_only", False):
             prepared, previous = PostProcessResume.load(source, report)
+        elif getattr(runtime, "restoration_only", False):
+            prepared, previous = PostProcessResume.load_restoration(source, report)
+            runtime._resume_origin = (source, previous)
         runtime.postprocess_steps_dir = steps_dir
         if getattr(runtime, "autoghs_only", False):
             runtime.enable_autoghs = True

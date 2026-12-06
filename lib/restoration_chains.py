@@ -473,7 +473,9 @@ class RestorationChainProcessor(processor):
             enabled=early_enabled, triggered=False,
             preferred_denoiser=RestorationEarlyStop.PREFERRED_DENOISER,
             minimum_score=RestorationEarlyStop.threshold(args),
-            follow_up_chain=list(RestorationEarlyStop.FOLLOW_UP),
+            follow_up_chains=[list(RestorationEarlyStop.names(chain)) for chain in
+                              RestorationEarlyStop.follow_ups(variants)]
+            if decision_index is not None else [],
             planned_variant_count=len(variants), evaluated_variant_count=0,
             skipped_variant_count=0,
             reason='pending' if decision_index is not None else (
@@ -483,7 +485,7 @@ class RestorationChainProcessor(processor):
         operation_labels = {"denoise": "Débruitage", "sharpen": "Netteté"}
         engine_labels = {
             "siril": "Siril", "cosmic_clarity": "Cosmic Clarity", "graxpert": "GraXpert",
-            "aberration_remover": "Aberration Remover",
+            "aberration_remover": "Aberration Remover", "richardson_lucy": "Richardson-Lucy",
         }
         logging.info(
             "Comparaison des chaînes complètes : %d variantes ; contrôles locaux puis finaux sur %s ; ordre inverse=%s",
@@ -751,7 +753,7 @@ class RestorationChainProcessor(processor):
                     logging.info(
                         "Restauration — GraXpert seul atteint le seuil (%s ≥ %.4f) ; %s",
                         score_text, verdict['minimum_score'],
-                        "essai GraXpert → déconvolution Siril puis arrêt"
+                        "essais GraXpert → netteté puis arrêt"
                         if follow_index is not None else "arrêt",
                     )
                 else:

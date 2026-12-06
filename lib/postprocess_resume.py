@@ -164,6 +164,51 @@ class PostProcessResume:
         return prepared, previous
 
     @classmethod
+    def load_restoration(cls, source: Path, report: Path) -> tuple[Path, JSONReport]:
+        """Retrouve l'entrée de la restauration et les étapes amont du traitement précédent.
+
+        Le rapport global doit exister ; s'il a un manifeste, l'entrée initiale
+        doit être inchangée. L'entrée de la restauration (image_path de
+        l'étape restoration, deconvolution ou denoise) doit exister et rester
+        linéaire. Rend cette image et les rapports des étapes qui la précèdent
+        (gradient, photométrie, aberration), réutilisés tels quels.
+        """
+        if not report.is_file():
+            raise FileNotFoundError(
+                'Aucun traitement précédent à reprendre ; lancer le traitement complet '
+                f'avec les mêmes entrée et sortie : {report}'
+            )
+        previous = cls.read_object(report)
+        manifest = cls.manifest_path(report)
+        if manifest.is_file():
+            payload = cls.read_object(manifest)
+            if payload.get('version') != 1:
+                raise ValueError('Version de provenance de reprise inconnue')
+            if payload.get('source') != cls.snapshot(source):
+                raise ValueError('L’entrée initiale a changé depuis le traitement précédent')
+        upstream: JSONReport = {}
+        stage = None
+        for name, branch in previous.items():
+            if name in ('restoration', 'deconvolution', 'denoise'):
+                stage = branch
+                break
+            upstream[name] = branch
+        if not isinstance(stage, dict) or not isinstance(stage.get('image_path'), str):
+            raise ValueError('Le rapport ne contient pas l’entrée de la restauration ; '
+                             'refaire le traitement complet')
+        prepared = Path(stage['image_path'])
+        if not prepared.is_absolute():
+            prepared = report.parent / prepared
+        prepared = prepared.resolve()
+        if not prepared.is_file():
+            raise FileNotFoundError(f'Entrée de la restauration absente : {prepared}')
+        if any(isinstance(branch, dict) and (branch.get('error') or branch.get('status') == 'ERROR')
+               for branch in upstream.values()):
+            raise ValueError('Étape amont en échec dans le traitement précédent')
+        validate_linear_header(fits.getheader(prepared))
+        return prepared, upstream
+
+    @classmethod
     def load_color(cls, source: Path, report: Path) -> JSONReport:
         """Valide une reprise après GHS sans exiger les intermédiaires linéaires.
 

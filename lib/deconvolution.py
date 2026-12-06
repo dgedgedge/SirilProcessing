@@ -14,42 +14,229 @@ import csv
 import json
 import logging
 from collections.abc import Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 from shutil import copyfile
 
 import numpy as np
 from astropy.io import fits
 from PIL import Image, ImageDraw
+from scipy.ndimage import shift as subpixel_shift
 
 from lib.deconvolution_quality import (
     InsufficientPSFStars, artifact_metrics, assess_quality, select_psf_stars,
     log_quality_diagnostics,
 )
 from lib.postprocess_paths import reset_restoration_work_dir, treatment_file_prefix
+from lib.reference_stars import image_plane
 from lib.siril import Siril
 from lib.logging_utils import log_duration
 from lib.processor import processor
 from lib.restoration import RestorationComparisonProcessor
+from lib.restoration_quality import QualityReference
 from lib.type_defs import ConfigValue, JSONReport, StarMeasurement
 from lib.siril_api import SirilCommand, command
 
 
 # Fractions de chaque dimension : du tiers central au champ entier.
 ADAPTIVE_CROP_FRACTIONS = (1 / 3, 1 / 2, 2 / 3, 1.0)
-# Recherche adaptative : pas géométriques ADAPTIVE_MIN_STEP × ADAPTIVE_STEP_RATIO^k
+# Les pas sont normalisés : pas Siril (-gdstep) × maximum de l'image traitée.
+# L'effet de rl ne dépend que de ce produit (M51 : un seul pixel porté au
+# maximum de l'image entière multiplie l'effet d'un pas fixe par 12), d'où un
+# pas transposable de la zone à l'image entière et d'une cible à l'autre.
+# Recherche adaptative : pas normalisés ADAPTIVE_MIN_STEP × ADAPTIVE_STEP_RATIO^k
 # jusqu'au pas maximal, puis ADAPTIVE_REFINEMENTS moyennes géométriques entre le
-# dernier pas accepté et le premier refusé pour artefacts.
-ADAPTIVE_MIN_STEP = 0.0004
+# dernier pas sans artefact (accepté ou trop faible) et le premier refusé pour
+# artefacts. M101 (lot du 05/12/2026) : 1e-4 gain 1,7 % < 2 %, 2e-4 rebonds
+# 0,87 σ ; sans cet affinage depuis un pas trop faible, aucun pas n'était essayé.
+ADAPTIVE_MIN_STEP = 0.0001
 ADAPTIVE_STEP_RATIO = 2.
 ADAPTIVE_REFINEMENTS = 1
+# Zone de contrôle des étoiles brillantes : même taille que la zone centrale,
+# placée sur le plus grand nombre des BRIGHT_CROP_STARS étoiles non saturées
+# les plus brillantes du champ. La zone centrale d'une galaxie peut n'en
+# contenir aucune (M101 : RL accepté sur la zone, rebonds de 12,7 σ sur
+# l'image entière). Ignorée sous BRIGHT_CROP_MIN_STARS étoiles cataloguées.
+BRIGHT_CROP_STARS = 20
+BRIGHT_CROP_MIN_STARS = 5
+# Références de qualité gardées : zone centrale, zone brillante, image entière.
+QUALITY_REFERENCE_CACHE_SIZE = 3
 # Régularisations TV essayées (alpha de Siril : plus faible = plus régularisé).
 DEFAULT_ALPHAS = (300., 1000.)
 # Amplitude maximale des étoiles PSF (fraction de la pleine échelle) : écarte
 # les cœurs proches de la saturation, non linéaires.
 PSF_MAX_AMPLITUDE = 0.7
-# Fenêtre findstar de la planche : chaque étoile y est normalisée à 0,3.
-SHEET_AMPLITUDE_WINDOW = (0.1, 0.7)
+# Étoiles minimales pour une PSF empirique (médiane des vignettes).
+MIN_EMPIRICAL_PSF_STARS = 3
+# Taille automatique de la PSF : demi-côté en FWHM des étoiles mesurées, donc
+# adapté à l'échantillonnage (focale, ouverture, pixel) de chaque instrument.
+# 2 FWHM (15 px pour les étoiles de 3,7 px du panel) : le rl de Siril dépend
+# de la taille du fichier PSF à contenu égal (gaussienne de 3,2 px au pas
+# 0,0016 : +9,5 % en 15 px, +45,6 % calculée sur 35 px, NaN complétée de
+# zéros) ; une PSF à ailes de 35 px élargissait les étoiles de M33. Les ailes
+# au-delà restent hors PSF : la recherche du pas est bornée par les contrôles
+# de halo et d'anneau (StellarHaloProcessor). Bornes en pixels.
+PSF_HALF_WIDTH_FWHM = 2.0
+PSF_MIN_SIZE = 7
+PSF_MAX_SIZE = 255
+# PSF des étoiles choisies (empirical_psf), en FWHM : cœur empirique jusqu'à
+# PSF_CORE_FWHM[0], raccord cosinus jusqu'à PSF_CORE_FWHM[1], ailes de Moffat
+# ajustées sur le profil jusqu'à PSF_WING_FIT_FWHM, fond des vignettes dans
+# l'anneau PSF_SKY_FWHM. β de Moffat borné (au-dessous de 1 le flux diverge).
+PSF_CORE_FWHM = (1.0, 2.0)
+PSF_WING_FIT_FWHM = 4.0
+PSF_SKY_FWHM = (6.0, 8.0)
+PSF_MOFFAT_BETA = (1.01, 20.0)
+# Erreur relative attribuée à chaque pixel de la pile pour l'ajustement des ailes.
+PSF_FIT_RELATIVE_ERROR = 0.05
+# Apodisation cosinus finale, de PSF_EDGE_TAPER × demi-côté jusqu'au bord :
+# sans elle, le flux coupé au bord creuse un halo sombre à ce rayon (M33 :
+# creux divisé par 2 environ, gain égal ou meilleur).
+PSF_EDGE_TAPER = 0.6
+# Correction du halo sombre (dering_dark_halos), en FWHM de chaque étoile :
+# disque corrigé, puis anneau du fond de ciel local avant déconvolution.
+DERING_RADIUS_FWHM = 4.0
+DERING_SKY_FWHM = (6.0, 8.0)
+# Plancher des FWHM du catalogue pour ces rayons, en pixels.
+DERING_MIN_FWHM_PX = 1.0
+# Pixels minimaux de l'anneau de fond pour corriger autour d'une étoile.
+DERING_MIN_SKY_PIXELS = 20
+# Étoiles saturées : original rétabli dans DERING_RADIUS_FWHM, raccord cosinus
+# depuis SATURATED_BLEND_START_FWHM. Leur sommet plat n'est pas une PSF : la
+# déconvolution y creuse un croissant sombre (M33, étoile à 0,600), invisible
+# aux contrôles qui excluent les étoiles saturées.
+SATURATED_BLEND_START_FWHM = 3.0
+# Saturation reconnue aussi sur l'image : pic (dans 1 FWHM) d'au moins cette
+# fraction du maximum du canal. findstar ne marque pas un plateau sous la
+# pleine échelle (M33 : étoile plafonnée à 0,600, maximum de l'image empilée).
+SATURATION_PEAK_FRACTION = 0.95
+
+
+def psf_kernel_size(fwhm_px: float, half_width_fwhm: float = PSF_HALF_WIDTH_FWHM) -> int:
+    """Côté impair de la PSF pour une FWHM médiane en pixels.
+
+    Vaut 2 × ceil(half_width_fwhm × FWHM) + 1, borné à
+    [PSF_MIN_SIZE ; PSF_MAX_SIZE]. Lève ValueError si la FWHM n'est pas un
+    nombre fini strictement positif.
+    """
+    if not np.isfinite(fwhm_px) or fwhm_px <= 0:
+        raise ValueError(f"FWHM invalide pour la taille de PSF : {fwhm_px}")
+    size = 2 * int(np.ceil(half_width_fwhm * fwhm_px)) + 1
+    return int(min(PSF_MAX_SIZE, max(PSF_MIN_SIZE, size)))
+
+
+def psf_size_option(value: str) -> str | int:
+    """Convertit --deconvolution-psf-size : « auto » ou un entier impair."""
+    return 'auto' if value == 'auto' else int(value)
+
+
+def dering_dark_halos(
+    source: Path | str, candidate: Path | str, stars: Sequence[StarMeasurement],
+) -> JSONReport:
+    """Supprime le halo plus sombre que le ciel creusé autour des étoiles.
+
+    Richardson-Lucy, avec une PSF de la largeur réelle des étoiles, creuse vers
+    2 FWHM un anneau sous le fond de ciel, qui assombrit aussi la nébulosité
+    voisine. Pour chaque étoile du catalogue de ``source`` (saturées
+    comprises), dans le disque de rayon DERING_RADIUS_FWHM × sa FWHM, chaque
+    pixel du candidat est relevé à min(source, fond local) s'il lui est
+    inférieur. Le fond local est la médiane, dans ``source`` et par canal, de
+    l'anneau DERING_SKY_FWHM. Un pixel modifié reste donc entre la sortie de
+    rl et l'original : le resserrement des ailes au-dessus du fond et le
+    gain du cœur sont conservés, aucun pixel ne dépasse l'original.
+
+    Autour des étoiles saturées (champ ``saturated``, ou pic d'au moins
+    SATURATION_PEAK_FRACTION du maximum d'un canal de ``source``), l'original est rétabli
+    dans le même disque, avec un raccord cosinus depuis
+    SATURATED_BLEND_START_FWHM × FWHM : leur sommet plat n'est pas déconvoluable.
+
+    Le candidat est réécrit sur place, en-tête et type de données conservés
+    (entiers arrondis et bornés). Les coordonnées sont celles de Siril
+    (origine en bas, centres des pixels à .5) ; ROWORDER est respecté.
+
+    Returns
+    -------
+    dict
+        star_count (étoiles traitées), saturated_count (étoiles saturées
+        protégées), lifted_pixels, lifted_fraction (fraction des valeurs,
+        tous canaux).
+
+    Raises
+    ------
+    ValueError
+        Formes différentes, ou image sans données.
+    """
+    with fits.open(source, memmap=False) as hdul:
+        original = hdul[0].data
+        if original is None:
+            raise ValueError(f"FITS sans données : {source}")
+        scale_b = (np.iinfo(original.dtype).max
+                   if np.issubdtype(original.dtype, np.integer) else 1)
+        before = np.asarray(original, dtype=float) / scale_b
+    with fits.open(candidate, memmap=False) as hdul:
+        raw, header = hdul[0].data, hdul[0].header.copy()
+    if raw is None or raw.shape != before.shape:
+        raise ValueError("Candidat de déconvolution sans données ou de forme différente")
+    integer = np.issubdtype(raw.dtype, np.integer)
+    scale_a = np.iinfo(raw.dtype).max if integer else 1
+    after = np.asarray(raw, dtype=float) / scale_a
+    planes_b = before[None] if before.ndim == 2 else before
+    planes_a = after[None] if after.ndim == 2 else after
+    if header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN':
+        planes_b, planes_a = planes_b[:, ::-1], planes_a[:, ::-1]
+    height, width = planes_b.shape[1:]
+    maxima = [float(np.nanmax(plane)) for plane in planes_b]
+    lifted, used, protected = 0, 0, 0
+    for star in stars:
+        fwhm = max(float(star["fwhm"]), DERING_MIN_FWHM_PX)
+        x, y = star["x"] - .5, star["y"] - .5
+        radius = int(np.ceil(DERING_SKY_FWHM[1] * fwhm))
+        cx, cy = int(round(x)), int(round(y))
+        x0, x1 = max(0, cx - radius), min(width, cx + radius + 1)
+        y0, y1 = max(0, cy - radius), min(height, cy + radius + 1)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        rr = np.hypot(xx - x, yy - y)
+        disk = rr <= DERING_RADIUS_FWHM * fwhm
+        sky = (rr >= DERING_SKY_FWHM[0] * fwhm) & (rr < DERING_SKY_FWHM[1] * fwhm)
+        if sky.sum() < DERING_MIN_SKY_PIXELS or not disk.any():
+            continue
+        used += 1
+        core = rr <= fwhm
+        saturated = bool(star.get("saturated", False)) or any(
+            np.nanmax(plane[y0:y1, x0:x1][core]) >= SATURATION_PEAK_FRACTION * top
+            for plane, top in zip(planes_b, maxima) if top > 0 and core.any())
+        protected += saturated
+        if saturated:
+            start, end = SATURATED_BLEND_START_FWHM * fwhm, DERING_RADIUS_FWHM * fwhm
+            keep = np.where(rr <= start, 1., np.where(
+                rr >= end, 0., .5 * (1 + np.cos(np.pi * (rr - start) / (end - start)))))
+        for plane_b, plane_a in zip(planes_b, planes_a):
+            b, a = plane_b[y0:y1, x0:x1], plane_a[y0:y1, x0:x1]
+            if saturated:
+                a[...] = keep * b + (1 - keep) * a
+            floor = np.minimum(b, np.median(b[sky]))
+            low = disk & (a < floor) & np.isfinite(floor)
+            lifted += int(low.sum())
+            a[low] = floor[low]
+    data = after * scale_a
+    if integer:
+        info = np.iinfo(raw.dtype)
+        data = np.clip(np.rint(data), info.min, info.max)
+    fits.writeto(candidate, data.astype(raw.dtype), header, overwrite=True)
+    return dict(star_count=used, saturated_count=protected, lifted_pixels=lifted,
+                lifted_fraction=lifted / after.size if after.size else 0.0)
+
+
+def image_maximum(path: Path | str) -> float:
+    """Maximum fini de tous les canaux, base de la normalisation des pas de rl."""
+    with fits.open(path, memmap=False) as hdul:
+        data = np.asarray(hdul[0].data, dtype=float)
+    finite = data[np.isfinite(data)]
+    if not finite.size or finite.max() <= 0:
+        raise ValueError(f"Image sans maximum positif fini : {path}")
+    return float(finite.max())
 
 
 def adaptive_steps(max_step: float) -> list[float]:
@@ -63,6 +250,144 @@ def adaptive_steps(max_step: float) -> list[float]:
 def trial_label(prefix: str, alpha: float, step: float) -> str:
     """Nom de fichier sans point : Siril lirait un point comme une extension."""
     return f"{prefix}_a{alpha:g}_step_{step * 1e4:.2f}".replace('.', 'p')
+
+
+def moffat_profile(radius: np.ndarray, amplitude: float, alpha: float, beta: float) -> np.ndarray:
+    """Profil de Moffat A·(1 + (r/α)²)^-β ; r et α en pixels."""
+    return amplitude * (1 + (np.asarray(radius, dtype=float) / alpha) ** 2) ** -beta
+
+
+def empirical_psf(
+    image: Path | str, stars: Sequence[StarMeasurement], layer: int, size: int,
+) -> tuple[np.ndarray, JSONReport]:
+    """PSF des étoiles choisies : cœur empirique et ailes de Moffat ajustées.
+
+    Toutes les distances sont en multiples de la FWHM médiane des étoiles
+    (adaptées à la focale et à l'ouverture). Chaque vignette est lue dans
+    l'orientation de Siril (image_plane, origine en bas, centres de pixels à
+    .5), privée du fond (médiane de l'anneau PSF_SKY_FWHM autour du centre
+    mesuré), recentrée au sous-pixel (spline cubique) et normalisée par son
+    flux dans 2 FWHM. La pile est la médiane des vignettes, robuste aux
+    voisines.
+
+    - Cœur (jusqu'à PSF_CORE_FWHM[0]) : pile empirique, qui garde forme,
+      ellipticité et orientation réelles (#57).
+    - Ailes (au-delà de PSF_CORE_FWHM[1]) : Moffat elliptique (ellipse des
+      moments du cœur), ajustée pixel par pixel en erreur relative sur la pile
+      jusqu'à PSF_WING_FIT_FWHM. Une PSF coupée avant la fin des
+      ailes ramène dans le cœur le flux des ailes intérieures seulement : les
+      ailes extérieures restent et forment un anneau (M33, lot du 05/12/2026).
+      Une vignette empirique aussi grande capterait le fond et les voisines.
+    - Raccord cosinus entre les deux, puis apodisation des PSF_EDGE_TAPER
+      derniers du demi-côté ; bornée à 0, somme 1.
+
+    La PSF, de côté ``size`` impair (psf_kernel_size), est écrite sans
+    ROWORDER, donc lue par Siril dans la même orientation.
+
+    Raises
+    ------
+    InsufficientPSFStars
+        Moins de MIN_EMPIRICAL_PSF_STARS vignettes exploitables.
+    ValueError
+        FWHM médiane invalide ou ajustement des ailes impossible.
+    """
+    from scipy.optimize import curve_fit
+
+    widths = [float(star["fwhm"]) for star in stars]
+    fwhm = float(np.median(widths)) if widths else float("nan")
+    if not np.isfinite(fwhm) or fwhm <= 0:
+        raise ValueError(f"FWHM médiane invalide pour la PSF : {fwhm}")
+    plane = image_plane(image, layer)
+    half = size // 2
+    outer = max(half, int(np.ceil(PSF_SKY_FWHM[1] * fwhm)))
+    pad = outer + 3
+    height, width = plane.shape
+    grid_y, grid_x = np.indices((2 * pad + 1, 2 * pad + 1)) - pad
+    stack_y, stack_x = np.indices((2 * outer + 1, 2 * outer + 1)) - outer
+    stack_r = np.hypot(stack_x, stack_y)
+    stamps = []
+    for star in stars:
+        x, y = star["x"] - .5, star["y"] - .5
+        cx, cy = int(round(x)), int(round(y))
+        if not (pad <= cx < width - pad and pad <= cy < height - pad):
+            continue
+        window = plane[cy - pad:cy + pad + 1, cx - pad:cx + pad + 1]
+        distance = np.hypot(grid_x - (x - cx), grid_y - (y - cy))
+        sky = (distance >= PSF_SKY_FWHM[0] * fwhm) & (distance < PSF_SKY_FWHM[1] * fwhm)
+        centred = subpixel_shift(window - np.median(window[sky]), (cy - y, cx - x),
+                                 order=3, mode="nearest")
+        stamp = centred[pad - outer:pad + outer + 1, pad - outer:pad + outer + 1]
+        flux = float(stamp[stack_r <= 2 * fwhm].sum())
+        if np.isfinite(flux) and flux > 0 and np.isfinite(stamp).all():
+            stamps.append(stamp / flux)
+    if len(stamps) < MIN_EMPIRICAL_PSF_STARS:
+        raise InsufficientPSFStars(
+            f"PSF empirique : seulement {len(stamps)} vignettes exploitables ; "
+            f"minimum {MIN_EMPIRICAL_PSF_STARS}"
+        )
+    stack = np.median(stamps, axis=0)
+    # Ellipse du cœur (moments d'ordre 2 dans PSF_CORE_FWHM[1]) : les ailes
+    # suivent le même allongement, sinon des ailes rondes diluent l'ellipticité.
+    core_zone = np.clip(np.where(stack_r <= PSF_CORE_FWHM[1] * fwhm, stack, 0), 0, None)
+    covariance = np.array([
+        [(core_zone * stack_x ** 2).sum(), (core_zone * stack_x * stack_y).sum()],
+        [(core_zone * stack_x * stack_y).sum(), (core_zone * stack_y ** 2).sum()],
+    ]) / max(core_zone.sum(), 1e-12)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    if not np.all(np.isfinite(eigenvalues)) or eigenvalues.min() <= 0:
+        raise ValueError("Cœur de PSF sans ellipse mesurable")
+    axes = np.sqrt(eigenvalues / np.sqrt(eigenvalues.prod()))   # aire conservée
+
+    def elliptical_radius(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Rayon dans le repère de l'ellipse du cœur, en pixels d'aire égale."""
+        u = x * eigenvectors[0, 0] + y * eigenvectors[1, 0]
+        v = x * eigenvectors[0, 1] + y * eigenvectors[1, 1]
+        return np.hypot(u / axes[0], v / axes[1])
+
+    # Ajustement pixel par pixel. Erreur de chaque pixel : PSF_FIT_RELATIVE_ERROR
+    # de sa valeur, combinée au bruit de la pile (MAD de son anneau de fond).
+    # En erreur absolue seule, le cœur impose sa forme et les ailes sont mal
+    # estimées ; en erreur relative seule, les pixels de ciel proches de zéro
+    # dominent et rabattent les ailes (M33 : β à la borne, PSF 2 fois trop large).
+    radius = elliptical_radius(stack_x, stack_y)
+    fit = radius < PSF_WING_FIT_FWHM * fwhm
+    values = stack[fit]
+    sky = (stack_r >= PSF_SKY_FWHM[0] * fwhm) & (stack_r < PSF_SKY_FWHM[1] * fwhm)
+    noise = 1.4826 * float(np.median(np.abs(stack[sky] - np.median(stack[sky]))))
+    noise = max(noise, 1e-6 * float(values.max()), 1e-12)
+    alpha0 = fwhm / (2 * np.sqrt(2 ** (1 / 2.5) - 1))
+    try:
+        (amplitude, alpha, beta), _ = curve_fit(
+            moffat_profile, radius[fit], values, p0=(float(values.max()), alpha0, 2.5),
+            sigma=np.hypot(PSF_FIT_RELATIVE_ERROR * values, noise),
+            bounds=((0, .1, PSF_MOFFAT_BETA[0]), (np.inf, 10 * fwhm + 1, PSF_MOFFAT_BETA[1])),
+            maxfev=10000,
+        )
+    except (RuntimeError, ValueError) as error:
+        raise ValueError(f"Ajustement Moffat des ailes de la PSF impossible : {error}") from error
+    yy, xx = np.indices((size, size)) - half
+    rr = np.hypot(xx, yy)
+    core = stack[outer - half:outer + half + 1, outer - half:outer + half + 1]
+    inner, junction = (f * fwhm for f in PSF_CORE_FWHM)
+    weight = np.where(rr <= inner, 1., np.where(
+        rr >= junction, 0., .5 * (1 + np.cos(np.pi * (rr - inner) / (junction - inner)))))
+    wings = moffat_profile(elliptical_radius(xx, yy), amplitude, alpha, beta)
+    kernel = weight * core + (1 - weight) * wings
+    edge = PSF_EDGE_TAPER * half
+    kernel *= np.where(rr <= edge, 1., np.where(
+        rr >= half, 0., .5 * (1 + np.cos(np.pi * (rr - edge) / max(half - edge, 1e-9)))))
+    kernel = np.clip(kernel, 0, None)
+    if not np.isfinite(kernel).all() or kernel.sum() <= 0:
+        raise ValueError("PSF empirique vide ou non finie")
+    kernel /= kernel.sum()
+    moments = np.array([[(kernel * xx * xx).sum(), (kernel * xx * yy).sum()],
+                        [(kernel * xx * yy).sum(), (kernel * yy * yy).sum()]])
+    low, high = np.linalg.eigvalsh(moments)
+    return kernel.astype(np.float32), dict(
+        method="empirical_core_moffat_wings", star_count=len(stamps), size=size,
+        median_fwhm_px=fwhm, moffat_alpha_px=float(alpha), moffat_beta=float(beta),
+        moment_roundness=float(np.sqrt(low / high)) if high > 0 else None,
+    )
 
 
 def psf_amplitude_window(
@@ -94,9 +419,14 @@ def psf_amplitude_window(
 
 
 def read_star_catalog(
-    path: Path | str, profile: str = "Gaussian"
+    path: Path | str, profile: str = "Gaussian", keep_saturated: bool = False,
 ) -> tuple[list[StarMeasurement], list[JSONReport]]:
-    """Lit le TSV findstar Siril 1.4, avec unités explicites en pixels."""
+    """Lit le TSV findstar Siril 1.4, avec unités explicites en pixels.
+
+    Les étoiles saturées sont rejetées, sauf avec ``keep_saturated`` : leur
+    position et leur FWHM servent alors à la correction du halo sombre, pas
+    aux mesures de gain.
+    """
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     header_index = next(
         (i for i, line in enumerate(lines) if line.startswith("# star#\t")), None
@@ -131,7 +461,7 @@ def read_star_catalog(
         reason = None
         if not all(np.isfinite([x, y, fx, fy])) or min(fx, fy) <= 0:
             reason = "invalid_measurement"
-        elif int(row["Sat"]) != 0:
+        elif int(row["Sat"]) != 0 and not keep_saturated:
             reason = "saturated"
         elif row["Profile"].strip() != profile:
             reason = "unexpected_profile"
@@ -145,6 +475,7 @@ def read_star_catalog(
         stars.append(
             dict(
                 id=identifier,
+                saturated=int(row["Sat"]) != 0,
                 layer=int(row["layer"]),
                 x=x,
                 y=y,
@@ -224,6 +555,9 @@ def _quote(path: Path | str) -> str:
 class _DeconvolutionExecution:
     """État indépendant d’une exécution Siril, sans configuration globale mutable."""
 
+    # Demi-côté automatique de la PSF des étoiles, en FWHM (psf_kernel_size).
+    psf_half_width_fwhm = PSF_HALF_WIDTH_FWHM
+
     def __init__(
         self, input_path: Path | str, output_path: Path | str,
         args: argparse.Namespace | None,
@@ -242,9 +576,12 @@ class _DeconvolutionExecution:
         self.args = deepcopy(args)
         self.input_path = input_path
         self.output_path = output_path
+        # Référence de qualité de la dernière source évaluée (_quality_args).
+        self._reference_cache: dict[Path, tuple[tuple[int, int], QualityReference]] = {}
 
         self.iterations = self._option("iterations", 10)
-        self.size = self._option("psf_size", 15)
+        self.size = self._option("psf_size", "auto")
+        self.dering = self._option("dering", True)
         self.psf_method = self._option("psf_method", "blind")
         self.adaptive = self._option("adaptive", True)
         alphas = self._option("alpha", list(DEFAULT_ALPHAS))
@@ -270,8 +607,12 @@ class _DeconvolutionExecution:
         )
         if not isinstance(self.iterations, int) or not 1 <= self.iterations <= 1000:
             raise ValueError("deconvolution-iterations doit être entre 1 et 1000")
-        if not isinstance(self.size, int) or not 3 <= self.size <= 255 or self.size % 2 != 1:
-            raise ValueError("deconvolution-psf-size doit être impair, entre 3 et 255")
+        if self.size != "auto" and (
+                isinstance(self.size, bool) or not isinstance(self.size, int)
+                or not 3 <= self.size <= 255 or self.size % 2 != 1):
+            raise ValueError("deconvolution-psf-size doit valoir auto ou être impair, entre 3 et 255")
+        if not isinstance(self.dering, bool):
+            raise ValueError("deconvolution-dering doit être un booléen")
         values = [
             self.radius,
             self.fraction,
@@ -362,6 +703,16 @@ class _DeconvolutionExecution:
             json.dumps(self.result, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
+    def _kernel_size(self, catalog: Path | str) -> int:
+        """Taille de la PSF aveugle : option fixe, sinon 2 FWHM médianes du catalogue."""
+        if self.size != "auto":
+            return self.size
+        stars, _ = read_star_catalog(catalog)
+        widths = [star["fwhm"] for star in stars if star["layer"] == self.layer]
+        if not widths:
+            raise InsufficientPSFStars(f"Aucune FWHM mesurée pour dimensionner la PSF : {catalog}")
+        return psf_kernel_size(float(np.median(widths)), PSF_HALF_WIDTH_FWHM)
+
     def _run_siril(self, name: str, lines: Sequence[str]) -> None:
         """Exécute un script Siril et cumule sa durée murale dans l'audit.
 
@@ -447,6 +798,8 @@ class _DeconvolutionExecution:
     ) -> Path:
         """Sélectionne des étoiles isolées et écrit une PSF FITS avec son aperçu PNG.
 
+        La PSF est empirique (empirical_psf) : médiane des étoiles choisies dans
+        l'image traitée ; la planche reste l'audit visuel de la sélection.
         La fenêtre d'amplitude est relative au catalogue (psf_amplitude_window,
         quantile --deconvolution-psf-amplitude-quantile) ; elle est publiée
         dans l'audit de sélection.
@@ -490,18 +843,19 @@ class _DeconvolutionExecution:
         selection_path = self.work / f"{self.tag}{label}_selection.json"
         selection_path.write_text(json.dumps(selection, indent=2), encoding="utf-8")
         psf = self.work / f"{self.tag}{label}_psf.fits"
-        self._run_siril(
-            label + "_psf",
-            [
-                f"load {_quote(sheet)}",
-                "setfindstar reset",
-                f"setfindstar -{profile.lower()} -roundness={self.roundness} "
-                f"-minA={SHEET_AMPLITUDE_WINDOW[0]} -maxA={SHEET_AMPLITUDE_WINDOW[1]}",
-                f"findstar -layer=0 -out={self.tag}{label}_sheet_stars.tsv",
-                "makepsf clear",
-                f"makepsf stars -ks={self.size}",
-                f"makepsf save {psf.name}",
-            ],
+        size = (self.size if self.size != "auto" else psf_kernel_size(
+            float(np.median([star["fwhm"] for star in selection["stars"]])),
+            self.psf_half_width_fwhm))
+        kernel, construction = empirical_psf(source, selection["stars"], self.layer, size)
+        fits.writeto(psf, kernel, overwrite=True)
+        selection["psf_construction"] = construction
+        logging.info(
+            "PSF %s empirique : %d étoiles, %d px, ailes Moffat α %.2f px β %.2f, "
+            "rondeur par moments %.3f",
+            label, construction["star_count"], size,
+            construction.get("moffat_alpha_px", float("nan")),
+            construction.get("moffat_beta", float("nan")),
+            construction["moment_roundness"] or float("nan"),
         )
         preview = psf.with_suffix(".png")
         save_psf_preview(psf, preview)
@@ -570,25 +924,89 @@ class _DeconvolutionExecution:
         alpha: float,
         label: str,
     ) -> JSONReport:
-        """Exécute un essai et mesure séparément Siril et les contrôles de qualité.
+        """Exécute un essai Siril puis le mesure (_assess_candidate).
 
-        Les cumuls en secondes sont conservés dans le rapport de recherche.
+        step_value est un pas normalisé : Siril reçoit step_value / maximum de
+        ``source`` (image_maximum). Les cumuls en secondes sont conservés dans
+        le rapport de recherche.
         """
+        maximum = image_maximum(source)
+        gdstep = step_value / maximum
         candidate = self.work / f"{self.tag}{label}.fits"
-        after_catalog = self.work / f"{self.tag}{label}_stars.tsv"
         self._run_siril(
             label,
             [
                 f"load {_quote(source)}",
                 f'rl "-loadpsf={psf}" -iters={self.iterations} '
-                f'-gdstep={step_value:.7f} -tv -alpha={alpha:g}',
+                f'-gdstep={gdstep:.10f} -tv -alpha={alpha:g}',
                 f"save {candidate.name}",
                 "close",
             ],
         )
+        return self._assess_candidate(
+            source, before_catalog, candidate, label, f"pas {step_value:.7f}",
+            dict(psf_path=str(psf), step=step_value, siril_gdstep=gdstep,
+                 image_maximum=maximum, alpha=alpha),
+        )
+
+    def _quality_args(self, source: Path | str) -> argparse.Namespace | None:
+        """Options de qualité portant la référence préparée de cette source.
+
+        Les masques, cartes de fond et tuiles ne dépendent que de l'image
+        avant : tous les essais d'une même source (pas, itérations, alpha)
+        partagent une seule préparation. Une référence est gardée par chemin,
+        au plus QUALITY_REFERENCE_CACHE_SIZE (zone centrale et zone brillante
+        alternent à chaque pas) ; date et taille du fichier invalident la
+        référence d'une source réécrite. Le mode legacy, sans
+        référence, et une référence d'étape déjà fournie sont laissés tels quels.
+        """
+        if self.args is None or getattr(self.args, 'quality_mode', 'reliable') == 'legacy':
+            return self.args
+        path = Path(source).resolve()
+        staged = getattr(self.args, '_quality_reference', None)
+        if staged is not None and staged.path == path:
+            return self.args
+        stat = path.stat()
+        key = (stat.st_mtime_ns, stat.st_size)
+        cached = self._reference_cache.pop(path, None)
+        if cached is None or cached[0] != key:
+            cached = None  # libère l'ancienne avant d'en charger une autre
+            while len(self._reference_cache) >= QUALITY_REFERENCE_CACHE_SIZE:
+                self._reference_cache.pop(next(iter(self._reference_cache)))
+            cached = (key, QualityReference(path, self.args))
+        self._reference_cache[path] = cached  # la plus récente en dernier
+        args = copy(self.args)
+        args._quality_reference = cached[1]
+        return args
+
+    def _assess_candidate(
+        self,
+        source: Path | str,
+        before_catalog: Path | str,
+        candidate: Path,
+        label: str,
+        setting: str,
+        fields: JSONReport,
+    ) -> JSONReport:
+        """Corrige le halo sombre d'un candidat, puis mesure étoiles et artefacts.
+
+        Commun aux moteurs Siril et Richardson-Lucy. ``setting`` décrit le
+        réglage dans le journal (pas, itérations) ; ``fields`` complète
+        l'essai audité.
+        """
+        after_catalog = self.work / f"{self.tag}{label}_stars.tsv"
+        dering = None
+        if self.dering:
+            stars, _ = read_star_catalog(before_catalog, keep_saturated=True)
+            dering = dering_dark_halos(source, candidate, stars)
+            logging.info(
+                "Déconvolution %s : halo sombre relevé autour de %d étoiles "
+                "(%.4f %% des valeurs)", label, dering["star_count"],
+                100 * dering["lifted_fraction"],
+            )
         self._detect(candidate, label + '_measure', catalog_path=after_catalog)
         with log_duration(
-            f"Déconvolution Siril — qualité de {label}",
+            f"Déconvolution — qualité de {label}",
             self.result.setdefault("timings", {}), "quality_seconds",
         ):
             comparison = compare_star_catalogs(
@@ -602,9 +1020,8 @@ class _DeconvolutionExecution:
                 label=label,
                 source_path=str(source),
                 candidate_image_path=str(candidate),
-                psf_path=str(psf),
-                step=step_value,
-                alpha=alpha,
+                **fields,
+                dering=dering,
                 before_catalog_path=str(before_catalog),
                 after_catalog_path=str(after_catalog),
                 comparison=comparison,
@@ -612,7 +1029,7 @@ class _DeconvolutionExecution:
             if comparison["status"] == "validated":
                 try:
                     attempt["artifacts"] = artifact_metrics(
-                        source, candidate, comparison["pairs"], args=self.args
+                        source, candidate, comparison["pairs"], args=self._quality_args(source)
                     )
                     attempt["quality"] = assess_quality(
                         comparison, attempt["artifacts"], **self.quality_settings
@@ -669,7 +1086,7 @@ class _DeconvolutionExecution:
         log_quality_diagnostics(
             f"Déconvolution {label}", comparison, attempt["quality"], attempt.get("artifacts"),
         )
-        logging.info("Déconvolution %s, pas %.7f : %s ; motifs=%s", label, step_value,
+        logging.info("Déconvolution %s, %s : %s ; motifs=%s", label, setting,
                      "acceptée" if attempt["quality"]["accepted"] else "rejetée",
                      ", ".join(attempt["quality"]["reasons"]) or "aucun")
         logging.debug("Audit de qualité : %s", attempt["quality"])
@@ -685,7 +1102,7 @@ class _DeconvolutionExecution:
                     [
                         f"load {_quote(self.snapshot)}",
                         "makepsf clear",
-                        f"makepsf blind -l0 -ks={self.size}",
+                        f"makepsf blind -l0 -ks={self._kernel_size(before)}",
                         f"makepsf save {psf.name}",
                     ],
                 )
@@ -709,53 +1126,144 @@ class _DeconvolutionExecution:
             self._record_failure("simple_psf", error)
         return None
 
+    def _write_crop(self, label: str, x0: int, y0: int, width: int, height: int) -> Path:
+        """Écrit la zone [y0:y0+height, x0:x0+width] de l'instantané, ROWORDER conservé."""
+        crop = self.work / f"{self.tag}{label}_original.fits"
+        with fits.open(self.snapshot, memmap=False) as hdul:
+            data = hdul[0].data[..., y0:y0 + height, x0:x0 + width]
+            crop_header = fits.Header()
+            if "ROWORDER" in hdul[0].header:
+                crop_header["ROWORDER"] = hdul[0].header["ROWORDER"]
+            fits.writeto(crop, data, crop_header, overwrite=True)
+        return crop
+
+    def _bright_crop(self, before: Path) -> tuple[Path, Path] | None:
+        """Zone de contrôle sur les étoiles brillantes, de la taille de la zone centrale.
+
+        Parmi les BRIGHT_CROP_STARS étoiles non saturées les plus brillantes du
+        catalogue avant traitement de l'image entière (canal self.layer), la
+        fenêtre centrée sur l'une d'elles, ramenée dans l'image, de plus forte
+        somme d'amplitudes est retenue si cette somme dépasse celle de la zone
+        centrale : une seule étoile très brillante compte plus que plusieurs
+        faibles.
+        Les lignes suivent ROWORDER, comme les contrôles de qualité. Rend la
+        zone et son catalogue avant traitement, ou None : zone centrale déjà
+        représentative, zone égale à l'image, étoiles trop peu nombreuses ou
+        détection impossible (la zone centrale et l'image entière décident
+        alors seules).
+        """
+        crop = self.result.get("crop")
+        if not crop or crop["dimension_fraction"] >= 1:
+            return None
+        try:
+            stars, _ = read_star_catalog(before)
+        except (OSError, ValueError) as error:
+            logging.info("Zone brillante : catalogue illisible (%s) ; ignorée", error)
+            return None
+        stars = sorted(
+            (s for s in stars if s["layer"] == self.layer and np.isfinite(s["amplitude"])),
+            key=lambda s: (-s["amplitude"], s["id"]),
+        )[:BRIGHT_CROP_STARS]
+        if len(stars) < BRIGHT_CROP_MIN_STARS:
+            return None
+        height, width = self.shape[-2:]
+        crop_w, crop_h = crop["width"], crop["height"]
+        top_down = fits.getheader(self.snapshot).get("ROWORDER", "BOTTOM-UP") == "TOP-DOWN"
+        cols = np.array([s["x"] - .5 for s in stars])
+        rows = np.array([height - s["y"] - .5 if top_down else s["y"] - .5 for s in stars])
+
+        amplitudes = np.array([s["amplitude"] for s in stars])
+
+        def inside(origin: tuple[int, int]) -> np.ndarray:
+            x0, y0 = origin
+            return ((cols >= x0) & (cols < x0 + crop_w) & (rows >= y0) & (rows < y0 + crop_h))
+
+        def weight(origin: tuple[int, int]) -> float:
+            return float(amplitudes[inside(origin)].sum())
+
+        origins = sorted({
+            (int(np.clip(round(c - crop_w / 2), 0, width - crop_w)),
+             int(np.clip(round(r - crop_h / 2), 0, height - crop_h)))
+            for c, r in zip(cols, rows)
+        })
+        origin = max(origins, key=weight)
+        central_origin = (crop["x"], crop["y"])
+        central = int(inside(central_origin).sum())
+        if weight(origin) <= weight(central_origin):
+            logging.info("Zone brillante : la zone centrale contient déjà les plus brillantes "
+                         "(%d des %d) ; pas de zone supplémentaire", central, len(stars))
+            return None
+        path = self._write_crop("bright", origin[0], origin[1], crop_w, crop_h)
+        try:
+            catalog = self._detect(path, "bright_before")
+        except (ValueError, RuntimeError) as error:
+            logging.info("Zone brillante : détection impossible (%s) ; ignorée", error)
+            return None
+        self.result["bright_crop"] = dict(
+            path=str(path), x=origin[0], y=origin[1], width=crop_w, height=crop_h,
+            bright_stars=int(inside(origin).sum()), bright_amplitude=weight(origin),
+            central_bright_stars=central, central_amplitude=weight(central_origin),
+            star_count=len(stars),
+        )
+        logging.info("Zone brillante : %dx%d pixels en (%d, %d), %d des %d étoiles les plus "
+                     "brillantes, amplitude cumulée %.3f (zone centrale : %d, %.3f) ; "
+                     "contrôle des artefacts à chaque essai",
+                     crop_w, crop_h, origin[0], origin[1], int(inside(origin).sum()), len(stars),
+                     weight(origin), central, weight(central_origin))
+        return path, catalog
+
+    def _adaptive_psf(self) -> tuple[Path, Path, Path]:
+        """PSF des étoiles de la zone centrale, élargie tant qu'elles manquent.
+
+        Rend la zone, son catalogue avant traitement et la PSF. Lève
+        InsufficientPSFStars si le champ entier n'en fournit pas assez.
+        """
+        self.result["adaptive_crop_attempts"] = []
+        for crop_index, crop_fraction in enumerate(ADAPTIVE_CROP_FRACTIONS):
+            label = "central" if crop_index == 0 else f"central_expand_{crop_index}"
+            height, width = self.shape[-2:]
+            crop_h = max(1, int(height * crop_fraction))
+            crop_w = max(1, int(width * crop_fraction))
+            y0, x0 = (height - crop_h) // 2, (width - crop_w) // 2
+            crop = self._write_crop(label, x0, y0, crop_w, crop_h)
+            crop_info = dict(
+                path=str(crop), x=x0, y=y0, width=crop_w, height=crop_h,
+                dimension_fraction=crop_fraction,
+            )
+            self.result["crop"] = crop_info
+            logging.info(
+                "PSF adaptative : zone %d/%d, %dx%d pixels (%.1f %% des dimensions)",
+                crop_index + 1, len(ADAPTIVE_CROP_FRACTIONS),
+                crop_w, crop_h, 100 * crop_fraction,
+            )
+            try:
+                psf_catalog = self._detect(crop, label + "_moffat", "Moffat", psf_roundness=True)
+                psf = self._build_psf(crop, psf_catalog, label + "_moffat", "Moffat")
+            except InsufficientPSFStars as error:
+                self.result["adaptive_crop_attempts"].append(
+                    dict(**crop_info, status="insufficient_stars", error=str(error))
+                )
+                logging.info("PSF adaptative : %s ; élargissement si possible", error)
+                if crop_index == len(ADAPTIVE_CROP_FRACTIONS) - 1:
+                    raise
+                continue
+            self.result["adaptive_crop_attempts"].append(dict(**crop_info, status="accepted"))
+            logging.info(
+                "PSF adaptative construite sur %dx%d pixels ; "
+                "début de la recherche", crop_w, crop_h,
+            )
+            crop_before = self._detect(crop, label + "_before")
+            return crop, crop_before, psf
+        raise InsufficientPSFStars("Aucune zone ne fournit d'étoiles pour la PSF")
+
     def _attempt_adaptive(self, before: Path) -> JSONReport | None:
         """Élargit la PSF puis cherche le pas sûr sur l’original, sans modifier les seuils."""
         accepted = None
         try:
-            self.result["adaptive_crop_attempts"] = []
-            for crop_index, crop_fraction in enumerate(ADAPTIVE_CROP_FRACTIONS):
-                label = "central" if crop_index == 0 else f"central_expand_{crop_index}"
-                crop = self.work / f"{self.tag}{label}_original.fits"
-                with fits.open(self.snapshot, memmap=False) as hdul:
-                    height, width = self.shape[-2:]
-                    crop_h = max(1, int(height * crop_fraction))
-                    crop_w = max(1, int(width * crop_fraction))
-                    y0, x0 = (height - crop_h) // 2, (width - crop_w) // 2
-                    data = hdul[0].data[..., y0:y0 + crop_h, x0:x0 + crop_w]
-                    crop_header = fits.Header()
-                    if "ROWORDER" in hdul[0].header:
-                        crop_header["ROWORDER"] = hdul[0].header["ROWORDER"]
-                    fits.writeto(crop, data, crop_header)
-                crop_info = dict(
-                    path=str(crop), x=x0, y=y0, width=crop_w, height=crop_h,
-                    dimension_fraction=crop_fraction,
-                )
-                self.result["crop"] = crop_info
-                logging.info(
-                    "PSF adaptative : zone %d/%d, %dx%d pixels (%.1f %% des dimensions)",
-                    crop_index + 1, len(ADAPTIVE_CROP_FRACTIONS),
-                    crop_w, crop_h, 100 * crop_fraction,
-                )
-                try:
-                    psf_catalog = self._detect(crop, label + "_moffat", "Moffat", psf_roundness=True)
-                    psf = self._build_psf(crop, psf_catalog, label + "_moffat", "Moffat")
-                except InsufficientPSFStars as error:
-                    self.result["adaptive_crop_attempts"].append(
-                        dict(**crop_info, status="insufficient_stars", error=str(error))
-                    )
-                    logging.info("PSF adaptative : %s ; élargissement si possible", error)
-                    if crop_index == len(ADAPTIVE_CROP_FRACTIONS) - 1:
-                        raise
-                    continue
-                self.result["adaptive_crop_attempts"].append(dict(**crop_info, status="accepted"))
-                logging.info(
-                    "PSF adaptative construite sur %dx%d pixels ; "
-                    "début de la recherche du pas", crop_w, crop_h,
-                )
-                crop_before = self._detect(crop, label + "_before")
-                break
-            searches = [self._search_steps(crop, crop_before, psf, alpha) for alpha in self.alphas]
+            crop, crop_before, psf = self._adaptive_psf()
+            bright = self._bright_crop(before)
+            searches = [self._search_steps(crop, crop_before, psf, alpha, bright)
+                        for alpha in self.alphas]
             self.result["adaptive_searches"] = [
                 {key: value for key, value in search.items() if key != "best"}
                 for search in searches
@@ -780,37 +1288,51 @@ class _DeconvolutionExecution:
 
     def _search_steps(
         self, crop: Path, crop_before: Path, psf: Path, alpha: float,
+        bright: tuple[Path, Path] | None = None,
     ) -> JSONReport:
         """Cherche sur la zone le plus fort pas accepté pour une régularisation.
 
         Les pas adaptive_steps sont essayés dans l'ordre ; le premier défaut
-        d'artefact (bruit, anneaux, rondeur, appariement) arrête la grille. Un
-        refus pour gain insuffisant poursuit. ADAPTIVE_REFINEMENTS moyennes
-        géométriques entre le dernier pas accepté et le pas arrêté affinent la
-        limite. Rend le meilleur essai (ou None), le pas d'arrêt et les essais.
+        d'artefact (bruit, anneaux, rondeur, appariement), sur la zone ou sur
+        la zone brillante ``bright`` (_bright_crop), arrête la grille. Un refus
+        pour gain insuffisant poursuit. ADAPTIVE_REFINEMENTS moyennes
+        géométriques entre le dernier pas sans artefact, accepté ou trop
+        faible, et le pas arrêté affinent la limite. Rend le meilleur essai
+        (ou None), le pas d'arrêt et les essais.
         """
-        best, stopped, labels = None, None, []
-        for step in adaptive_steps(self.max_step):
+        best, stopped, low, labels = None, None, None, []
+
+        def trial(step: float) -> tuple[JSONReport, bool]:
             attempt = self._trial(crop, crop_before, psf, step, alpha,
                                   trial_label("central", alpha, step))
             labels.append(attempt["label"])
-            if attempt["quality"]["artifact_failure"]:
+            artifact = attempt["quality"]["artifact_failure"]
+            if bright is not None and not artifact:
+                check = self._trial(bright[0], bright[1], psf, step, alpha,
+                                    trial_label("bright", alpha, step))
+                labels.append(check["label"])
+                artifact = check["quality"]["artifact_failure"]
+            return attempt, artifact
+
+        for step in adaptive_steps(self.max_step):
+            attempt, artifact = trial(step)
+            if artifact:
                 stopped = step
                 logging.info("Recherche adaptative (alpha %g) arrêtée au pas %.7f : "
                              "artefacts détectés", alpha, step)
                 break
+            low = step
             if attempt["quality"]["accepted"]:
                 best = attempt
-        low = None if best is None else best["step"]
-        for _ in range(ADAPTIVE_REFINEMENTS if best is not None and stopped is not None else 0):
+        for _ in range(ADAPTIVE_REFINEMENTS if low is not None and stopped is not None else 0):
             middle = float(np.sqrt(low * stopped))
-            attempt = self._trial(crop, crop_before, psf, middle, alpha,
-                                  trial_label("central", alpha, middle))
-            labels.append(attempt["label"])
-            if attempt["quality"]["accepted"]:
-                best, low = attempt, middle
-            else:
+            attempt, artifact = trial(middle)
+            if artifact:
                 stopped = middle
+                continue
+            low = middle
+            if attempt["quality"]["accepted"]:
+                best = attempt
         return dict(alpha=alpha, best=best, stopped_at_step=stopped, trials=labels,
                     selected_step=None if best is None else best["step"],
                     selected_median_ratio=None if best is None
@@ -822,6 +1344,14 @@ class _DeconvolutionExecution:
         candidates = [a for a in (first, second) if a is not None]
         return min(candidates, key=lambda a: a["comparison"]["paired_ratio"]["median"],
                    default=None)
+
+    def _select_candidate(self, before: Path) -> JSONReport | None:
+        """Essai simple, puis recherche adaptative si activée ; meilleur accepté."""
+        accepted = self._attempt_simple(before)
+        if self.adaptive:
+            # L'essai simple, même accepté, ne masque pas une recherche plus efficace.
+            accepted = self._better(accepted, self._attempt_adaptive(before))
+        return accepted
 
     def _publish_accepted(self, accepted: JSONReport) -> JSONReport:
         """Copie le candidat validé, exporte les étoiles appariées et écrit l’audit."""
@@ -837,8 +1367,8 @@ class _DeconvolutionExecution:
         self.result.update(
             status="accepted",
             output_image=str(self.destination),
-            selected_step=accepted["step"],
-            selected_alpha=accepted["alpha"],
+            selected_step=accepted.get("step"),
+            selected_alpha=accepted.get("alpha"),
             psf_path=accepted["psf_path"],
             psf_preview_path=str(Path(accepted["psf_path"]).with_suffix(".png")),
             comparison=accepted["comparison"],
@@ -864,10 +1394,7 @@ class _DeconvolutionExecution:
         """
         try:
             before = self._detect(self.snapshot, "before")
-            accepted = self._attempt_simple(before)
-            if self.adaptive:
-                # L'essai simple, même accepté, ne masque pas une recherche plus efficace.
-                accepted = self._better(accepted, self._attempt_adaptive(before))
+            accepted = self._select_candidate(before)
             if accepted is None:
                 self.result["status"] = "no_safe_improvement"
                 self._save_report()
@@ -918,9 +1445,18 @@ class SirilDeconvolutionProcessor(processor):
         parser.add_argument("--deconvolution-iterations", type=int, default=10)
         parser.add_argument(
             "--deconvolution-psf-size",
-            type=int,
-            default=15,
-            help="Taille impaire de la PSF en pixels",
+            type=psf_size_option,
+            default="auto",
+            help="Taille impaire de la PSF en pixels, ou auto (défaut) : "
+                 f"{2 * PSF_HALF_WIDTH_FWHM:g} FWHM médianes des étoiles mesurées, "
+                 "adaptée à l'instrument",
+        )
+        parser.add_argument(
+            "--deconvolution-dering",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Relever le halo plus sombre que le ciel creusé autour des étoiles "
+                 "(sans dépasser l'original) ; --no-deconvolution-dering pour comparer",
         )
         parser.add_argument(
             "--deconvolution-psf-method",
@@ -949,13 +1485,14 @@ class SirilDeconvolutionProcessor(processor):
             "--deconvolution-step",
             type=float,
             default=0.0003,
-            help="Pas de descente du premier essai",
+            help="Pas normalisé du premier essai (pas Siril × maximum de l'image)",
         )
         parser.add_argument(
             "--deconvolution-max-step",
             type=float,
             default=0.05,
-            help="Pas maximal de la recherche adaptative (grille géométrique depuis 0.0004)",
+            help="Pas normalisé maximal de la recherche adaptative "
+                 "(grille ×2 depuis 0.0001 ; pas Siril × maximum de l'image)",
         )
         parser.add_argument(
             "--deconvolution-fine-quantile",
@@ -1013,7 +1550,7 @@ class SirilDeconvolutionProcessor(processor):
 
 
 class DeconvolutionProcessor(RestorationComparisonProcessor):
-    """Orchestre les candidats Siril et Cosmic Clarity et conserve le meilleur accepté."""
+    """Orchestre les candidats Siril, Richardson-Lucy et Cosmic Clarity ; garde le meilleur accepté."""
 
     parameter_persistence = {'deconvolution_output': False}
     operation = 'sharpen'
@@ -1025,7 +1562,20 @@ class DeconvolutionProcessor(RestorationComparisonProcessor):
         return 'deconvolution'
 
     @classmethod
+    def rl_processor(cls) -> type[processor]:
+        """Moteur Richardson-Lucy amorti, importé à la demande (module dépendant de celui-ci)."""
+        from lib.richardson_lucy import RichardsonLucyDeconvolutionProcessor
+
+        return RichardsonLucyDeconvolutionProcessor
+
+    @classmethod
+    def parameter_children(cls) -> tuple[type[processor], ...]:
+        """Ajoute le moteur Richardson-Lucy aux enfants de la comparaison."""
+        return super().parameter_children() + (cls.rl_processor(),)
+
+    @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
         """Déclare les paramètres communs de l’étape."""
         cls.add_shared_arguments(parser)
         cls.siril_processor.add_arguments(parser)
+        cls.rl_processor().add_arguments(parser)

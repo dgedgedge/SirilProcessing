@@ -1,10 +1,12 @@
 """Arrêt anticipé quand GraXpert seul atteint un score commun à toutes les images.
 
-Le plan prioritaire évalue l'image de référence, GraXpert seul, puis GraXpert
-→ déconvolution Siril. Si GraXpert seul est accepté avec un score au moins
-égal au seuil, la recherche s'arrête après GraXpert → Siril, essayé pour
-améliorer le score ; les autres débruitages et combinaisons ne sont pas
-exécutés. Sinon, toutes les chaînes sont évaluées. Le choix final reste le
+Le plan prioritaire évalue l'image de référence, GraXpert seul, puis chaque
+netteté disponible après GraXpert (Siril d'abord, puis Richardson-Lucy,
+Cosmic Clarity… dans l'ordre du plan). Si GraXpert seul est accepté avec un
+score au moins égal au seuil, la recherche s'arrête après ces chaînes
+GraXpert → netteté, toujours essayées pour améliorer le score ; les autres
+débruitages et combinaisons ne sont pas exécutés. Sinon, toutes les chaînes
+sont évaluées. Le choix final reste le
 meilleur score parmi les variantes évaluées. Voir
 docs/scripts/postProcess/restoration.md.
 """
@@ -32,7 +34,7 @@ class RestorationEarlyStop(ParameterizedComponent):
     """
 
     PREFERRED_DENOISER = 'denoise:graxpert'
-    FOLLOW_UP = ('denoise:graxpert', 'sharpen:siril')
+    FIRST_SHARPENER = 'sharpen:siril'
     DEFAULT_SCORE = 0.35
 
     @classmethod
@@ -43,8 +45,8 @@ class RestorationEarlyStop(ParameterizedComponent):
         parser.add_argument(
             '--restoration-early-stop', action=argparse.BooleanOptionalAction,
             default=True,
-            help='Arrêter si GraXpert seul atteint le seuil de score, après un essai '
-                 'GraXpert → déconvolution Siril ; --no-restoration-early-stop teste '
+            help='Arrêter si GraXpert seul atteint le seuil de score, après les essais '
+                 'GraXpert → chaque netteté disponible ; --no-restoration-early-stop teste '
                  'toutes les chaînes',
         )
         parser.add_argument(
@@ -68,23 +70,31 @@ class RestorationEarlyStop(ParameterizedComponent):
         return tuple(f'{operation}:{name}' for operation, name, *_ in chain)
 
     @classmethod
-    def plan(cls, variants: Sequence[Chain]) -> tuple[list[Chain], int | None, int | None]:
-        """Ordonne référence, GraXpert seul, GraXpert → Siril, puis le reste.
+    def follow_ups(cls, variants: Sequence[Chain]) -> list[Chain]:
+        """Chaînes GraXpert → netteté du plan, Siril en tête, sinon ordre conservé."""
+        chains = [chain for chain in variants
+                  if len(names := cls.names(chain)) == 2
+                  and names[0] == cls.PREFERRED_DENOISER and names[1].startswith('sharpen:')]
+        return sorted(chains, key=lambda chain: cls.names(chain)[1] != cls.FIRST_SHARPENER)
 
-        Rend (plan, index de décision, index de la suite). L'index de décision
-        est celui de GraXpert seul ; l'index de la suite vaut None si la
-        déconvolution Siril n'est pas disponible. Sans GraXpert seul dans le
-        plan, l'ordre est conservé et les deux index valent None.
+    @classmethod
+    def plan(cls, variants: Sequence[Chain]) -> tuple[list[Chain], int | None, int | None]:
+        """Ordonne référence, GraXpert seul, GraXpert → chaque netteté, puis le reste.
+
+        Rend (plan, index de décision, index de la dernière suite). L'index de
+        décision est celui de GraXpert seul ; l'index de la dernière suite vaut
+        None si aucune netteté n'est disponible après GraXpert. Sans GraXpert
+        seul dans le plan, l'ordre est conservé et les deux index valent None.
         """
         preferred = next((chain for chain in variants
                           if cls.names(chain) == (cls.PREFERRED_DENOISER,)), None)
         if preferred is None:
             return list(variants), None, None
-        follow = next((chain for chain in variants if cls.names(chain) == cls.FOLLOW_UP), None)
+        follows = cls.follow_ups(variants)
         first = [chain for chain in variants if not chain] + [preferred]
-        ordered = first + ([follow] if follow is not None else [])
+        ordered = first + follows
         ordered += [chain for chain in variants if chain not in ordered]
-        return ordered, len(first) - 1, (len(first) if follow is not None else None)
+        return ordered, len(first) - 1, (len(first) + len(follows) - 1 if follows else None)
 
     @classmethod
     def assess(cls, variant: JSONReport, args: argparse.Namespace) -> JSONReport:

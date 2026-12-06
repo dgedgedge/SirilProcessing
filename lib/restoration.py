@@ -122,6 +122,13 @@ class RestorationComparisonProcessor(processor):
             engines.append(("cosmic_clarity", cls.cosmic_processor()))
         if getattr(args, "restoration_siril", True):
             engines.append(("siril", cls.siril_processor))
+        # Richardson-Lucy amorti : netteté seulement, hors mode legacy (contrat
+        # historique Siril et Cosmic Clarity).
+        if (cls.operation == "sharpen" and getattr(args, "deconvolution_rl", True)
+                and getattr(args, "quality_mode", "reliable") != "legacy"):
+            from lib.richardson_lucy import RichardsonLucyDeconvolutionProcessor
+
+            engines.append(("richardson_lucy", RichardsonLucyDeconvolutionProcessor))
         if cls.operation == "denoise":
             from lib.graxpert import GraXpertDenoiseProcessor
 
@@ -238,6 +245,7 @@ class RestorationComparisonProcessor(processor):
         for name, engine in engines:
             label = {
                 "siril": "Siril",
+                "richardson_lucy": "Richardson-Lucy",
                 "cosmic_clarity": "Cosmic Clarity",
                 "graxpert": "GraXpert",
                 "aberration_remover": "Aberration Remover",
@@ -361,6 +369,7 @@ class RestorationComparisonProcessor(processor):
             )
         labels = {
             "siril": "Siril",
+            "richardson_lucy": "Richardson-Lucy",
             "cosmic_clarity": "Cosmic Clarity",
             "graxpert": "GraXpert",
             "aberration_remover": "Aberration Remover",
