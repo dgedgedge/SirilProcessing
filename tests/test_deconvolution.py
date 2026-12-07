@@ -1093,6 +1093,10 @@ class _FakeReference:
         self.path = Path(path).resolve()
         type(self).built.append(self.path)
 
+    def aliased(self, path: Path | str) -> '_FakeReference':
+        from lib.restoration_quality import QualityReference
+        return QualityReference.aliased(self, path)  # type: ignore[arg-type]
+
 
 def test_quality_reference_is_prepared_once_per_source(
     tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
@@ -1126,6 +1130,30 @@ def test_quality_reference_is_prepared_once_per_source(
                                             arguments('--quality-mode', 'legacy'))
     assert legacy._quality_args(first) is legacy.args
     assert len(_FakeReference.built) == 4   # seule la référence d'étape simulée
+
+
+def test_snapshot_reuses_staged_reference(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La copie de travail de l'entrée reprend la référence d'étape, sous son
+    propre chemin, sans nouvelle préparation ni modification de l'originale."""
+    import lib.deconvolution as module
+
+    image, _, _ = simulated_siril
+    monkeypatch.setattr(module, 'QualityReference', _FakeReference)
+    _FakeReference.built = []
+    staged = _FakeReference(image)
+    args = arguments()
+    args._quality_reference = staged
+    execution = module._DeconvolutionExecution(image, tmp_path / 'r.json', args)
+    snapshot = execution.snapshot.resolve()
+    first, second = execution._quality_args(snapshot), execution._quality_args(snapshot)
+    reference = first._quality_reference
+    assert reference is second._quality_reference and reference is not staged
+    assert reference.path == snapshot and staged.path == Path(image).resolve()
+    assert _FakeReference.built == [Path(image).resolve()]
+    from lib.restoration_quality import reference_for
+    assert reference_for(snapshot, first) is reference
 
 
 def test_richardson_lucy_trials_share_quality_reference(

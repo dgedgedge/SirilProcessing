@@ -1038,6 +1038,12 @@ class _DeconvolutionExecution:
         alternent à chaque pas) ; date et taille du fichier invalident la
         référence d'une source réécrite. Le mode legacy, sans
         référence, et une référence d'étape déjà fournie sont laissés tels quels.
+
+        La copie de travail ``snapshot``, octet pour octet celle de l'entrée,
+        reprend la référence d'étape sous son propre chemin (tableaux
+        partagés) : sans cela, l'essai simple et les essais plein champ
+        reconstruisaient 40 s à 3 min de masques par image (test_all du
+        2026-12-07 : une à trois reconstructions par image).
         """
         if self.args is None or getattr(self.args, 'quality_mode', 'reliable') == 'legacy':
             return self.args
@@ -1045,6 +1051,14 @@ class _DeconvolutionExecution:
         staged = getattr(self.args, '_quality_reference', None)
         if staged is not None and staged.path == path:
             return self.args
+        snapshot = getattr(self, 'snapshot', None)
+        if (staged is not None and snapshot is not None
+                and path == Path(snapshot).resolve() and staged.path == self.input_path):
+            if getattr(self, '_snapshot_reference', None) is None:
+                self._snapshot_reference = staged.aliased(path)
+            args = copy(self.args)
+            args._quality_reference = self._snapshot_reference
+            return args
         stat = path.stat()
         key = (stat.st_mtime_ns, stat.st_size)
         cached = self._reference_cache.pop(path, None)

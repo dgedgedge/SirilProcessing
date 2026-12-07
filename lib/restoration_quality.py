@@ -8,6 +8,7 @@ Siril (entiers normalisés, flottants conservés), sans modifier les images.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import logging
 from pathlib import Path
@@ -281,6 +282,17 @@ class QualityReference:
     def __deepcopy__(self, memo: dict[int, object]) -> QualityReference:
         """Partage les cartes en lecture seule entre contextes d’exécution."""
         return self
+
+    def aliased(self, path: Path | str) -> QualityReference:
+        """Même référence, scellée, pour une copie octet pour octet de son image.
+
+        Les cartes sont partagées ; seul le chemin change, pour que
+        reference_for la reconnaisse sur la copie. L'appelant garantit l'identité
+        des fichiers : aucune relecture n'est faite ici.
+        """
+        alias = copy.copy(self)
+        object.__setattr__(alias, "path", Path(path).resolve())
+        return alias
 
     def _local_maps(
         self, plane: np.ndarray, excluded: np.ndarray

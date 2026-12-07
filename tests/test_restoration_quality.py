@@ -321,3 +321,23 @@ def test_weak_wings_can_contaminate_historic_dark_pixels(galaxy):
     assert (historic & weak_wings).sum() > 100
     reference = QualityReference(source)
     assert (reference.object_mask & weak_wings).sum() > 100
+
+
+def test_aliased_reference_shares_sealed_maps_under_copy_path(tmp_path: Path) -> None:
+    """Une copie identique de l'image reprend les cartes, scellées, sous son chemin."""
+    from shutil import copyfile
+    from lib.restoration_quality import reference_for
+
+    rng = np.random.default_rng(3)
+    source, snapshot = tmp_path / "source.fits", tmp_path / "snapshot.fits"
+    fits.writeto(source, (0.1 + rng.normal(0, 0.001, (128, 128))).astype("float32"))
+    copyfile(source, snapshot)
+    reference = QualityReference(source)
+    alias = reference.aliased(snapshot)
+    assert alias.path == snapshot.resolve() and reference.path == source.resolve()
+    assert alias.sky_mask is reference.sky_mask and alias.data is reference.data
+    with pytest.raises(AttributeError, match="immuable"):
+        alias.path = source
+    args = argparse.Namespace(_quality_reference=alias)
+    assert reference_for(snapshot, args) is alias
+    assert reference_for(source, argparse.Namespace(_quality_reference=reference)) is reference
