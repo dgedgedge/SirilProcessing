@@ -64,7 +64,9 @@ Les surcharges propres aux moteurs restent prioritaires :
 
 - `--cosmic-device auto|cpu|cuda|mps` ; défaut `null`, donc héritage du choix général ;
 - `--quality-noise-backend`, `--quality-diffuse-backend`, `--final-color-backend` : `auto|cpu|cuda|mps`, défaut `null` ;
-- `--graxpert-gpu` / `--no-graxpert-gpu` ; défaut `null`, donc héritage également.
+- `--graxpert-gpu` / `--no-graxpert-gpu` ; défaut `null`, donc héritage également ;
+- `--deconvolution-rl-backend auto|cpu|cuda|mps` pour le Richardson-Lucy amorti ;
+  défaut `null`, donc héritage du choix général.
 
 Les anciennes valeurs JSON `cosmic_device: "cuda"` ou `graxpert_gpu: false`
 restent des choix explicites. Elles ne sont pas écrasées par le réglage général.

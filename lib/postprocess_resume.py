@@ -169,9 +169,10 @@ class PostProcessResume:
 
         Le rapport global doit exister ; s'il a un manifeste, l'entrée initiale
         doit être inchangée. L'entrée de la restauration (image_path de
-        l'étape restoration, deconvolution ou denoise) doit exister et rester
-        linéaire. Rend cette image et les rapports des étapes qui la précèdent
-        (gradient, photométrie, aberration), réutilisés tels quels.
+        l'étape restoration, deconvolution ou denoise) doit exister, rester
+        linéaire et ne pas être plus récente que le rapport global. Rend cette
+        image et les rapports des étapes qui la précèdent (gradient,
+        photométrie, aberration), réutilisés tels quels.
         """
         if not report.is_file():
             raise FileNotFoundError(
@@ -202,6 +203,14 @@ class PostProcessResume:
         prepared = prepared.resolve()
         if not prepared.is_file():
             raise FileNotFoundError(f'Entrée de la restauration absente : {prepared}')
+        if prepared.stat().st_mtime_ns > report.stat().st_mtime_ns:
+            # Un traitement relancé puis interrompu a réécrit l'entrée sans
+            # rapport global : ses pixels ne correspondent plus aux étapes amont
+            # enregistrées, qui seraient republiées avec une provenance fausse.
+            raise ValueError(
+                f'Entrée de la restauration modifiée après le traitement précédent : '
+                f'{prepared} ; refaire le traitement complet'
+            )
         if any(isinstance(branch, dict) and (branch.get('error') or branch.get('status') == 'ERROR')
                for branch in upstream.values()):
             raise ValueError('Étape amont en échec dans le traitement précédent')

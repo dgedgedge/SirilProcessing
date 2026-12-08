@@ -55,12 +55,18 @@ les essais, pour que tous soient jugés de la même manière.
 | Famille | Moteurs possibles |
 |---|---|
 | Débruitage | Cosmic Clarity, Siril, GraXpert |
-| Netteté (déconvolution) | Cosmic Clarity, Siril |
+| Netteté (déconvolution) | Cosmic Clarity, Siril, Richardson-Lucy amorti |
 
 Les chaînes comparées sont : l’image inchangée, chaque moteur seul, et chaque
 débruitage suivi d’une netteté. L’ordre inverse est une option. Un résultat
 commun à plusieurs chaînes n’est calculé qu’une fois. Un moteur absent est
 signalé et les autres continuent.
+
+Par défaut, la recherche commence par GraXpert seul. S'il obtient un score
+suffisant, seules ses suites de netteté Siril et Richardson-Lucy sont encore
+essayées ; sinon Cosmic Clarity débruitage seul a la même possibilité, puis
+toutes les chaînes sont essayées. Voir
+[l'arrêt anticipé](../scripts/postProcess/restoration.md#restoration-early-stop).
 
 ### 3.3. Contrôles
 
@@ -69,8 +75,11 @@ signalé et les autres continuent.
   l’image d’origine de l’étape.
 
 Les mesures portent sur la finesse et la rondeur des étoiles, les étoiles
-retrouvées, le bruit, les anneaux et le signal diffus. Par défaut, les mesures
-de conservation du flux et du signal diffus sont des diagnostics, sans rejet.
+retrouvées, le bruit, les anneaux et halos autour des étoiles brillantes et le
+signal diffus. En mode fiable, une netteté qui retire de la lumière aux
+étoiles est rejetée.
+Par défaut, les autres mesures de conservation du flux et du signal diffus
+sont des diagnostics, sans rejet.
 
 ### 3.4. Choix
 
@@ -85,5 +94,6 @@ Avec `--no-restoration-compare-chains`, une netteté est d’abord choisie dans
 `01_deconvolution/`, puis un débruitage dans `02_denoise/`.
 
 Références : [qualité et chaînes](../scripts/postProcess/quality.md),
+[déconvolution](../scripts/postProcess/deconvolution.md),
 [moteurs et orchestration](../scripts/postProcess/restoration.md),
 [rapports](../scripts/postProcess/restoration-reports.md).

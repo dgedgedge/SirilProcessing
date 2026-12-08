@@ -323,7 +323,7 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
                      channel_sigma=run['channel_sigma'], compute_backend=run['compute_backend']),
             )
         except (ValueError, RuntimeError) as error:
-            return self._record_failure(label, error)
+            return self._record_failure(label, error, candidate=True)
 
     def _select_candidate(self, before: Path) -> JSONReport | None:
         """PSF de la zone centrale, itérations croissantes, puis image entière.

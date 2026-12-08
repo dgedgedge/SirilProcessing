@@ -221,6 +221,12 @@ explicitement. Les options `only` définissent le point de reprise et exécutent
 la suite du processus. Le paramètre n'est pas sauvegardé.
 Voir [l'exemple et les contraintes d'entrée](README.md#relance-autoghs-seul).
 
+`--restoration-only` retire de la séquence standard le gradient, la
+photométrie et Aberration Remover ; `PostProcessResume.load_restoration`
+retrouve l'entrée enregistrée de la restauration et les rapports amont, qui
+sont repris dans le point de reprise avant AutoGHS et dans le rapport final.
+Voir [ses conditions](README.md#relance-restauration).
+
 La reprise conserve l'entrée et la sortie de la commande complète.
 `lib.postprocess_resume.PostProcessResume` retrouve et vérifie le FITS préparé
 avant la remise à zéro du travail AutoGHS. L'orchestrateur conserve les clés des

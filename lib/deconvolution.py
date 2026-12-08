@@ -958,14 +958,25 @@ class _DeconvolutionExecution:
             )
         return psf
 
-    def _record_failure(self, label: str, error: ValueError | RuntimeError) -> JSONReport:
-        """Audite un échec local sans empêcher les autres essais de restauration."""
+    def _record_failure(
+        self, label: str, error: ValueError | RuntimeError, candidate: bool = False,
+    ) -> JSONReport:
+        """Audite un échec local sans empêcher les autres essais de restauration.
+
+        ``candidate`` signale l'échec de l'évaluation d'un essai. Un candidat
+        sur lequel findstar ne retient plus aucune étoile
+        (InsufficientPSFStars levée par sa détection) compte comme artefact,
+        comme insufficient_matches : la montée du pas s'arrête et une zone de
+        contrôle n'est pas jugée conforme. Les autres erreurs restent techniques.
+        """
         attempt = dict(
             number=len(self.result["attempts"]) + 1,
             label=label,
             status="failed",
             error=str(error),
-            quality=dict(accepted=False, artifact_failure=False, reasons=[str(error)]),
+            quality=dict(accepted=False,
+                         artifact_failure=candidate and isinstance(error, InsufficientPSFStars),
+                         reasons=[str(error)]),
         )
         self.result["attempts"].append(attempt)
         self._save_report()
@@ -992,7 +1003,7 @@ class _DeconvolutionExecution:
         try:
             return self._evaluate_trial(source, before_catalog, psf, step_value, alpha, label)
         except (ValueError, RuntimeError) as error:
-            return self._record_failure(label, error)
+            return self._record_failure(label, error, candidate=True)
 
     def _evaluate_trial(
         self,
@@ -1606,7 +1617,7 @@ class SirilDeconvolutionProcessor(processor):
             type=float,
             default=0.05,
             help="Pas normalisé maximal de la recherche adaptative "
-                 "(grille ×2 depuis 0.0001 ; pas Siril × maximum de l'image)",
+                 "(saut calculé puis dichotomie depuis 0.0001 ; pas Siril × maximum de l'image)",
         )
         parser.add_argument(
             "--deconvolution-fine-quantile",

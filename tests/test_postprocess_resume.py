@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from astropy.io import fits
@@ -256,9 +257,11 @@ def test_interrupted_restoration_resume_can_resume_again(
     assert PostProcessResume.load(source, report)[0] == restored
 
 
-@pytest.mark.parametrize('changed', ['missing_report', 'source', 'missing_input', 'no_stage'])
+@pytest.mark.parametrize('changed', ['missing_report', 'source', 'missing_input', 'no_stage',
+                                     'rewritten_input'])
 def test_invalid_restoration_resume_fails_before_processing(tmp_path: Path, changed: str) -> None:
-    """Historique absent, entrée initiale modifiée, entrée de restauration absente : refus."""
+    """Historique absent, entrée initiale modifiée, entrée de restauration absente
+    ou réécrite après le rapport global (relance interrompue) : refus."""
     source, upstream, report, results = restoration_history(tmp_path)
     if changed == 'missing_report':
         report.unlink()
@@ -266,6 +269,9 @@ def test_invalid_restoration_resume_fails_before_processing(tmp_path: Path, chan
         source.touch()
     elif changed == 'missing_input':
         upstream.unlink()
+    elif changed == 'rewritten_input':
+        later = report.stat().st_mtime_ns + 10**9
+        os.utime(upstream, ns=(later, later))
     else:
         report.write_text(json.dumps({k: v for k, v in results.items() if k != 'restoration'}))
     with pytest.raises((ValueError, FileNotFoundError)):

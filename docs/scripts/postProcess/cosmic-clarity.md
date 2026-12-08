@@ -6,8 +6,9 @@
 
 ## Installation et lancement
 
-Cosmic Clarity et Siril sont activés par défaut. Les étapes de netteté
-et de débruitage évaluent séquentiellement leurs moteurs actifs ; GraXpert peut
+Cosmic Clarity, Siril et, pour la netteté hors mode `legacy`, le
+Richardson-Lucy amorti ([déconvolution](deconvolution.md)) sont activés par
+défaut. Les étapes de netteté et de débruitage évaluent séquentiellement leurs moteurs actifs ; GraXpert peut
 s’ajouter au débruitage lorsqu’il dispose de poids locaux valides. En mode fiable,
 la meilleure sortie acceptée de score positif est retenue. Les étapes gradient et
 photométrie, ainsi que les options d’activation, restent inchangées.
@@ -279,8 +280,8 @@ s’appliquent uniquement en mode `--quality-mode legacy`.
 
 La netteté exige les mêmes mesures que la déconvolution Siril : étoiles appariées,
 gain de finesse, bruit et anneaux acceptables. Le pipeline calcule ces mesures
-pour Cosmic Clarity et Siril, puis choisit la sortie acceptée au score le plus
-favorable. Si les deux sont rejetées, l’étape retourne `no_safe_improvement` et
+pour Cosmic Clarity, Siril et le Richardson-Lucy amorti, puis choisit la sortie
+acceptée au score le plus favorable. Si toutes sont rejetées, l’étape retourne `no_safe_improvement` et
 conserve l’image d’entrée. Le débruitage applique la même logique comparative
 avec `assess_denoising`, et GraXpert peut fournir un troisième candidat.
 Si aucun candidat ne bat l’identité, l’image reçue est

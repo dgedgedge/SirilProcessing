@@ -376,3 +376,35 @@ def test_recursive_config_resolves_local_owner_and_priorities(tmp_path: Path) ->
     assert config._parameter_owner(
         RestorationEvaluationProcessor, 'deconvolution_match_radius',
     ) is StarComparisonProcessor
+
+
+def test_artifact_maximum_ignores_unmeasured_channels() -> None:
+    """Un canal sans étoile jugeable ne masque pas l'échec d'un autre canal."""
+    from lib.quality_processors import _measured_max
+
+    channels = [dict(dark_halo_fraction=0.5), dict(dark_halo_fraction=None),
+                dict(dark_halo_fraction=0.01)]
+    assert _measured_max(channels, 'dark_halo_fraction') == 0.5
+    assert _measured_max([dict(flat_ring_fraction=None)] * 3, 'flat_ring_fraction') is None
+
+
+def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
+    """Agrégat réel : R en échec, G sans étoile jugeable, B conforme → échec retenu."""
+    from types import SimpleNamespace
+    from lib.quality_processors import (
+        ArtifactQualityProcessor, LegacyNoiseProcessor, StellarHaloProcessor,
+        StellarRingProcessor,
+    )
+
+    keys = ('dark_halo_fraction', 'bright_ring_fraction', 'brightest_ring_sigma',
+            'ring_rebound_fraction', 'brightest_rebound_sigma', 'flat_ring_fraction')
+    halos = [dict.fromkeys(keys, value) for value in (.5, None, .01)]
+    children = {
+        LegacyNoiseProcessor: dict(channels=[dict(noise_ratio=1.)] * 3),
+        StellarRingProcessor: dict(channels=[dict(ring_fraction=0.)] * 3),
+        StellarHaloProcessor: dict(channels=halos),
+    }
+    fake = SimpleNamespace(child=lambda cls, args, *rest: children[cls])
+    result = ArtifactQualityProcessor._process(fake, argparse.Namespace(quality_mode='legacy'))
+    assert all(result[f'max_{key}'] == .5 for key in keys)
+    assert result['max_ring_fraction'] == 0.

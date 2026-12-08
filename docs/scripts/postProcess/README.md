@@ -156,8 +156,8 @@ flowchart TD
 
 Le schéma décrit le mode `reliable`, avec les traitements linéaires actifs
 et le rendu AutoGHS facultatif, activé par défaut.
-Siril et Cosmic Clarity produisent les candidats de netteté ; GraXpert peut
-s’ajouter au débruitage. Les activations des moteurs sont respectées.
+Siril, Cosmic Clarity et, hors mode `legacy`, le Richardson-Lucy amorti
+produisent les candidats de netteté ; GraXpert peut s’ajouter au débruitage. Les activations des moteurs sont respectées.
 Une étape désactivée transmet l’image courante à la suivante. En mode fiable,
 une erreur technique d’un moteur est auditée, puis les autres sont essayés.
 Les erreurs de gradient, de photométrie, d’Aberration Remover ou de publication restent bloquantes.
@@ -280,11 +280,14 @@ Consulter la [référence des options de postProcess](OPTIONS.md). Les tableaux 
 ### 3.1. Moteur Cosmic Clarity optionnel
 
 Cosmic Clarity et Siril sont activés par défaut. Chaque étape de restauration
-évalue séquentiellement ses moteurs actifs sur la même entrée : deux moteurs
-de netteté et jusqu’à trois débruiteurs avec GraXpert. `--disable-clarity`
-désactive Cosmic Clarity ; `--no-restoration-siril` écarte Siril en mode fiable.
-Pour utiliser uniquement le moteur Siril, désactiver aussi GraXpert avec
-`--no-enable-graxpert`.
+évalue séquentiellement ses moteurs actifs sur la même entrée : trois moteurs
+de netteté (Siril, Cosmic Clarity et, hors mode `legacy`, le Richardson-Lucy
+amorti) et jusqu’à trois débruiteurs avec GraXpert. `--disable-clarity`
+désactive Cosmic Clarity ; `--no-restoration-siril` écarte Siril en mode fiable ;
+`--no-deconvolution-rl` écarte le Richardson-Lucy amorti. Pour utiliser
+uniquement le moteur Siril, désactiver aussi GraXpert avec
+`--no-enable-graxpert` et le Richardson-Lucy amorti avec
+`--no-deconvolution-rl`.
 Si aucune déconvolution n’est acceptée, le statut reste
 `no_safe_improvement` et l’image reçue est conservée. Si aucun débruitage n’est
 accepté, l’image reçue est également conservée.
@@ -422,29 +425,38 @@ il ne tourne pas l’image vers le nord. SPCC ne réoriente pas l’image.
 
 ### 3.4. Déconvolution contrôlée (étape 04 en mode séparé)
 
-La déconvolution cherche à réduire l’étalement des détails. Elle utilise
-Richardson–Lucy par descente de gradient avec régularisation TV, sur une copie
-de l’image reçue. La PSF est le noyau représentant cet étalement.
+La déconvolution cherche à réduire l’étalement des étoiles et des détails, sur
+une copie de l’image reçue. Trois moteurs de netteté sont comparés sur la même
+entrée : la commande `rl` de **Siril** (Richardson–Lucy par descente de
+gradient, régularisation TV), le **Richardson–Lucy amorti** du projet (PyTorch
+sur CUDA/MPS, NumPy/SciPy sur CPU, hors mode `legacy`) et **Cosmic Clarity**. La
+[référence de la déconvolution](deconvolution.md) décrit la PSF, les zones de
+recherche, les critères et les options.
 
-Ce paragraphe décrit le traitement **Siril** ; en mode comparatif, le candidat
-**Cosmic Clarity** est évalué séparément et séquentiellement, puis soumis aux
-mêmes contrôles d’acceptation.
+Le moteur Siril fait d’abord un essai simple sur l’image entière (PSF aveugle,
+10 itérations, pas normalisé `0.0003`), puis, par défaut, une
+[recherche adaptative du pas](deconvolution.md#deconvolution-step-search) sur
+une zone centrale et une zone d’étoiles brillantes : montée par sauts calculés
+depuis `0.0001`, dichotomie géométrique, essai sur l’image entière des
+meilleurs candidats. Richardson–Lucy amorti cherche de même le nombre
+d’itérations. Un halo plus sombre que le ciel autour des étoiles est relevé
+avant les mesures.
 
-Par défaut, la PSF est estimée par Siril avec `makepsf blind -l0`. L’option
-`--deconvolution-psf-method stars` utilise une sélection d’étoiles fines, rondes
-et isolées. Le premier essai emploie 10 itérations et un pas de `0.0003`.
-
-L’acceptation repose sur les mêmes étoiles avant et après : au moins 10 paires et
-70 % des étoiles valides retrouvées par défaut. Il faut un gain d’au moins 2 %
+L’acceptation repose sur les mêmes étoiles avant et après : au moins 10 paires,
+et 70 % des étoiles valides retrouvées ou au moins 1 000 paires, par défaut. Il faut un gain d’au moins 2 %
 sur la FWHM moyenne et le ratio médian apparié, sans perte de rondeur moyenne
 supérieure à `0.01`. Le bruit ne doit pas dépasser 1,15 fois son niveau initial,
-et la fraction de nouveaux anneaux ne doit pas dépasser 10 %. Les contrôles
-d’artefacts portent sur tous les canaux.
+et la fraction de nouveaux anneaux ne doit pas dépasser 10 %. Les halos sombres,
+anneaux brillants, rebonds et anneaux aplatis autour des étoiles brillantes,
+ainsi qu’une perte significative de flux stellaire, rejettent aussi le
+candidat ; voir les [contrôles d’acceptation](deconvolution.md#contrôles-dacceptation).
+Les contrôles d’artefacts portent sur tous les canaux.
 Le bruit est mesuré sur les masques fixes décrits dans
 [Qualité astrophotographique](quality.md). Un bruit `UNKNOWN` n’est pas validé,
 mais n’interdit pas à lui seul une amélioration stellaire en déconvolution.
-Des anneaux impossibles à mesurer rejettent le candidat. Les nouveaux contrôles
-de flux sont diagnostiques, sauf activation de `--quality-enforce-diffuse`.
+Des anneaux impossibles à mesurer rejettent le candidat. Les contrôles de flux
+diffus et un gain de flux stellaire restent diagnostiques, sauf activation de
+`--quality-enforce-diffuse`.
 
 #### Détail du candidat Cosmic Clarity (mode comparatif)
 
@@ -463,7 +475,7 @@ En mode comparatif, l’étape produit aussi un candidat neuronal :
 - écriture d’un candidat FITS dédié, puis mesures Siril avant/après sur le même
   canal (`--deconvolution-layer`) et appariement stellaire identique.
 
-Le candidat Siril et le candidat Cosmic Clarity sont ensuite comparés :
+Les candidats acceptés sont ensuite comparés :
 
 - seuls les candidats au statut `accepted` sont éligibles ;
 - un [score de netteté](cosmic-clarity.md#score-de-sélection-utilisé) est calculé
@@ -472,55 +484,26 @@ Le candidat Siril et le candidat Cosmic Clarity sont ensuite comparés :
 - si aucun candidat accepté ne bat l’identité en mode fiable, l’étape renvoie `no_safe_improvement` et
   conserve l’image d’entrée.
 
-**Le repli adaptatif est activé par défaut.** Si le premier essai échoue, le
-traitement commence avec le tiers central de chaque dimension de l’original.
-Si la sélection contient moins de trois étoiles fines et isolées, la zone est
-élargie à la moitié, aux deux tiers, puis au champ entier. Les critères stellaires
-restent identiques. La première zone fournissant assez d’étoiles sert à construire
-la PSF Moffat et à tester les pas
-croissants de `0.0004` à `0.001` par défaut. Chaque essai repart du recadrage
-original. La recherche s’arrête au premier échec des contrôles d’artefacts.
-Le dernier pas accepté est appliqué au champ entier, qui doit à nouveau passer
-les contrôles. Utiliser `--no-deconvolution-adaptive` pour forcer le mode simple.
 Les essais sont numérotés dans le journal et dans `attempts[].number` du
 rapport JSON. Une erreur locale de PSF (par exemple moins de trois étoiles
-Moffat admissibles même sur le champ entier) est conservée dans l’audit et
-invalide ce repli seulement. Les zones testées figurent dans
-`adaptive_crop_attempts`, avec leurs dimensions et leur verdict ; le journal
-indique chaque élargissement. Aucun essai de déconvolution ne précède la
-construction réussie de cette PSF.
-Une erreur d’exécution d’un essai laisse les pas suivants disponibles se
-poursuivre ; un rejet pour artefacts arrête toujours la montée du pas.
+admissibles même sur le champ entier) est conservée dans l’audit et
+invalide la recherche de ce moteur seulement. Les zones testées figurent dans
+`adaptive_crop_attempts` et `bright_crop`. Utiliser
+`--no-deconvolution-adaptive` pour limiter Siril à l’essai simple, et
+`--no-deconvolution-rl` pour retirer Richardson–Lucy amorti.
 En mode comparatif, le candidat Cosmic Clarity reste évalué et sélectionnable.
 Pour les étapes de déconvolution et de débruitage, le journal `INFO` présente
 les évaluations actives, leurs mesures et verdicts, les scores des candidats
 acceptés puis le choix final. Voir le [détail du journal comparatif](cosmic-clarity.md#déroulé-comparatif-des-étapes-04-et-05).
 
-Chaque moteur recrée son dossier de travail :
+Chaque moteur recrée son dossier de travail, par exemple
 `04_deconvolution_siril_work/` ou
 `04_deconvolution_cosmic_clarity_work/`. Le nom sans suffixe de moteur
 (`04_deconvolution_work/`) concerne l’appel direct Siril historique en
 mode `legacy`, sans Clarity. Cela évite les reliquats d’un lancement précédent.
 
-| Option | Défaut local | Rôle |
-|---|---|---|
-| `--deconvolution-psf-method` | `blind` | PSF `blind` ou `stars` |
-| `--deconvolution-iterations` | `10` | Nombre d’itérations, de 1 à 1000 |
-| `--deconvolution-psf-size` | `15` | Taille impaire du noyau, entre 3 et 255 pixels |
-| `--deconvolution-alpha` | `3000` | Régularisation TV ; valeur plus faible = régularisation plus forte |
-| `--deconvolution-step` | `0.0003` | Pas du premier essai |
-| `--deconvolution-adaptive` / `--no-deconvolution-adaptive` | activé | Activer/désactiver le repli central avec PSF Moffat |
-| `--deconvolution-max-step` | `0.001` | Dernier pas de la recherche adaptative, incrément de `0.0001` |
-| `--deconvolution-fine-quantile` | `0.35` | Fraction fine retenue pour la sélection stellaire de PSF |
-| `--deconvolution-psf-roundness` | `0.8` | Rondeur minimale des étoiles de PSF |
-| `--deconvolution-layer` | vert `1` en RGB, `0` en mono | Canal des mesures stellaires |
-| `--deconvolution-match-radius` | `1.0` | Rayon d’appariement, en pixels |
-| `--deconvolution-min-stars` | `10` | Nombre minimal de paires |
-| `--deconvolution-min-match-fraction` | `0.7` | Fraction minimale retrouvée |
-| `--deconvolution-min-gain` | `0.02` | Gain relatif minimal de finesse |
-| `--deconvolution-max-noise` | `1.15` | Rapport maximal de bruit après/avant |
-| `--deconvolution-max-rings` | `0.1` | Fraction maximale de nouveaux anneaux |
-| `--deconvolution-output` | `04_deconvolution.fits` | FITS accepté, dans le dossier des étapes par défaut |
+Les options (`--deconvolution-…`) et leurs défauts sont regroupés dans
+[la référence de la déconvolution](deconvolution.md#deconvolution-options).
 
 Si aucun essai n’est accepté, l’audit de déconvolution prend le statut
 `no_safe_improvement` et la séquence continue avec l’image reçue par cette étape.
@@ -656,6 +639,36 @@ des fichiers ; ce n'est pas un hash du contenu). Les rapports antérieurs sont
 compatibles s'ils contiennent explicitement `autoghs.image_path`, sans pouvoir
 vérifier rétroactivement l'intégrité des fichiers. Si le traitement précédent
 n'a pas laissé de référence exploitable, refaire un traitement complet.
+
+<a id="relance-restauration"></a>
+
+#### Reprendre à la restauration
+
+`--restoration-only`, ajouté à la même commande, réutilise le gradient, la
+photométrie et Aberration Remover du traitement précédent, puis relance la
+restauration, AutoGHS, la couleur finale, les exports et l'annotation selon
+les activations habituelles :
+
+```bash
+bin/postProcess.sh image_RGB.fits resultats/ --config reglages.json --restoration-only
+```
+
+La reprise exige le rapport global du traitement précédent et, s'il existe,
+son manifeste avec une entrée initiale inchangée. L'entrée enregistrée de la
+restauration (`image_path` de l'étape `restoration`, ou `deconvolution` /
+`denoise` sans comparaison des chaînes) doit exister, rester linéaire et ne pas
+être plus récente que le rapport global. Une étape amont en échec est refusée.
+Les rapports des étapes amont sont recopiés dans le nouveau rapport et dans le
+point de reprise écrit avant AutoGHS ; une reprise `--autoghs-only` ultérieure
+reste donc possible. Les trois options de reprise sont exclusives et ne sont
+pas mémorisées par `-S`. Depuis `lightProcess`, l'option saute aussi la
+calibration, l'empilement et la mosaïque.
+
+Limite : le rapport global n'est écrit qu'au point de reprise avant AutoGHS.
+Un premier traitement interrompu pendant la restauration n'en a pas : la
+reprise est impossible et il faut relancer le traitement complet. Un
+traitement relancé puis interrompu après avoir réécrit l'entrée de la
+restauration est aussi refusé, l'entrée étant plus récente que le rapport.
 
 Le [classement final par morceaux](ghs-histogram-shape.md#13-conservation-de-la-forme)
 plafonne le bonus contraste/bruit à 100 % et pénalise progressivement les bosses,
@@ -837,9 +850,16 @@ modifier les FITS. `--no-restoration-previews` désactive ces exports.
 [Rapports synthétiques et audits détaillés de restauration](restoration-reports.md) :
 organisation du JSON global, accès aux mesures complètes et compatibilité.
 
-La restauration essaie toutes les chaînes prévues. L'ancien
-[arrêt anticipé](restoration.md#restoration-early-stop) reste accepté dans les
-configurations, mais ne se déclenche plus dans la séquence standard.
+Par défaut, l'[arrêt anticipé](restoration.md#restoration-early-stop) de la
+restauration évalue d'abord GraXpert seul : s'il atteint le score
+`--restoration-early-stop-score` (0,35), seules ses suites de netteté Siril et
+Richardson-Lucy sont essayées ; sinon Cosmic Clarity débruitage seul a la même
+possibilité, puis toutes les chaînes sont évaluées.
+`--no-restoration-early-stop` évalue toujours toutes les chaînes.
+
+[Déconvolution Siril et Richardson-Lucy amorti](deconvolution.md) : PSF des
+étoiles, recherche du pas et des itérations, correction du halo sombre,
+contrôles d'acceptation et options `--deconvolution-…`.
 
 [Apparence des étoiles](stellar-appearance.md) : objectif non bloquant de 30 %
 de candidats visibles, taille apparente, gradient et jupe mesurés sans traitement local.

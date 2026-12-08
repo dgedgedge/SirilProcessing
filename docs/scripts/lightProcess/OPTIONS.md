@@ -98,6 +98,11 @@ si le JSON la désactive ; `--disable-final-color` permet de l'écarter explicit
 Les options `only` indiquent le point de reprise du processus.
 Voir [la référence commune](../postProcess/README.md#relance-autoghs-seul).
 
+`--restoration-only` reprend plus tôt, à la restauration : gradient,
+photométrie et Aberration Remover du traitement précédent sont réutilisés, sans
+calibration, stacking ni mosaïque. Voir
+[ses conditions et sa limite](../postProcess/README.md#relance-restauration).
+
 `--color-only` reprend encore plus tard, sur les couches GHS/étoiles rendues,
 sans StarNet ni AutoGHS. La passe couleur suit AutoGHS par défaut dans le
 traitement complet ; `--disable-final-color` la désactive, et

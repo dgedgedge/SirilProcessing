@@ -1242,6 +1242,16 @@ class StellarHaloProcessor(QualityProcessor):
         return {"channels": channels}
 
 
+def _measured_max(channels: list[JSONReport], key: str) -> float | None:
+    """Maximum des canaux mesurés ; None seulement si aucun ne l'est.
+
+    Un canal sans étoile jugeable (ciel plat, aucun pic net) ne doit pas
+    masquer l'échec franc d'un autre canal.
+    """
+    values = [c[key] for c in channels if c.get(key) is not None]
+    return max(values) if values else None
+
+
 class ArtifactQualityProcessor(QualityProcessor):
     """Orchestre récursivement bruit historique, anneaux et diagnostics fiables."""
 
@@ -1281,18 +1291,12 @@ class ArtifactQualityProcessor(QualityProcessor):
             max_noise_ratio=max(c['noise_ratio'] for c in channels),
             max_ring_fraction=max(c['ring_fraction'] for c in channels)
                 if all(c['ring_fraction'] is not None for c in channels) else None,
-            max_dark_halo_fraction=max(c['dark_halo_fraction'] for c in channels)
-                if all(c['dark_halo_fraction'] is not None for c in channels) else None,
-            max_bright_ring_fraction=max(c['bright_ring_fraction'] for c in channels)
-                if all(c['bright_ring_fraction'] is not None for c in channels) else None,
-            max_brightest_ring_sigma=max(c['brightest_ring_sigma'] for c in channels)
-                if all(c['brightest_ring_sigma'] is not None for c in channels) else None,
-            max_ring_rebound_fraction=max(c['ring_rebound_fraction'] for c in channels)
-                if all(c['ring_rebound_fraction'] is not None for c in channels) else None,
-            max_brightest_rebound_sigma=max(c['brightest_rebound_sigma'] for c in channels)
-                if all(c['brightest_rebound_sigma'] is not None for c in channels) else None,
-            max_flat_ring_fraction=max(c['flat_ring_fraction'] for c in channels)
-                if all(c['flat_ring_fraction'] is not None for c in channels) else None,
+            max_dark_halo_fraction=_measured_max(channels, 'dark_halo_fraction'),
+            max_bright_ring_fraction=_measured_max(channels, 'bright_ring_fraction'),
+            max_brightest_ring_sigma=_measured_max(channels, 'brightest_ring_sigma'),
+            max_ring_rebound_fraction=_measured_max(channels, 'ring_rebound_fraction'),
+            max_brightest_rebound_sigma=_measured_max(channels, 'brightest_rebound_sigma'),
+            max_flat_ring_fraction=_measured_max(channels, 'flat_ring_fraction'),
             legacy_noise_ratio=max(c['noise_ratio'] for c in channels),
             high_frequency_residual=channels,
             quality_mode=getattr(args, 'quality_mode', 'reliable'),

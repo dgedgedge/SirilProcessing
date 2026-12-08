@@ -20,6 +20,7 @@ Le service `RestorationSummary` produit une
 | `lib/denoising.py` | `SirilNoiseReductionProcessor` | Produire et contrôler uniquement le candidat Siril |
 | `lib/deconvolution.py` | `DeconvolutionProcessor` | Organiser la déconvolution et sélectionner un candidat |
 | `lib/deconvolution.py` | `SirilDeconvolutionProcessor` | Produire et contrôler uniquement les essais Siril |
+| `lib/richardson_lucy.py` | `RichardsonLucyDeconvolutionProcessor` | Produire et contrôler uniquement les essais Richardson-Lucy amortis ([déconvolution](deconvolution.md#moteur-richardson-lucy-amorti)) |
 | `lib/cosmic_clarity/processors.py` | `CosmicClarityDenoiseProcessor` | Produire et contrôler uniquement le candidat neuronal de débruitage |
 | `lib/cosmic_clarity/processors.py` | `CosmicClaritySharpenProcessor` | Produire et contrôler uniquement le candidat neuronal de netteté |
 | `lib/graxpert.py` | `GraXpertDenoiseProcessor` | Débruitage ONNX natif, automatique si des poids locaux valides sont présents |
@@ -37,7 +38,9 @@ paramètres prépare les classes des moteurs qui seront créés lors du traiteme
 `post_process(input_path, output_path, args=None)` reçoit l’image source et le
 chemin de rapport JSON ; les surcharges suivent le contrat de `processor`.
 Les moteurs actifs reçoivent la même image et sont exécutés séquentiellement :
-Cosmic Clarity, Siril, puis GraXpert pour le débruitage lorsqu’il est activé.
+Cosmic Clarity, Siril, puis Richardson-Lucy pour la netteté (hors mode
+`legacy`, désactivable par `--no-deconvolution-rl`) ou GraXpert pour le
+débruitage lorsqu’il est activé.
 Chaque moteur
 retourne son statut, son candidat, les mesures et les motifs de qualité.
 L’orchestrateur retient seulement les candidats acceptés, calcule leurs scores,
@@ -47,8 +50,9 @@ positif pour battre l’identité. Les scores sont décrits dans
 [Cosmic Clarity](cosmic-clarity.md#score-de-sélection-utilisé), et les masques,
 incertitudes et états UNKNOWN dans [Qualité astrophotographique](quality.md).
 
-Avec Clarity et GraXpert désactivés, l’orchestrateur utilise
-uniquement le moteur Siril.
+Avec Clarity et GraXpert désactivés, la netteté compare encore Siril et le
+Richardson-Lucy amorti du projet en mode fiable ; ajouter `--no-deconvolution-rl`
+pour n’utiliser que Siril.
 Le rapport historique direct reste disponible en mode `legacy`. Aucun moteur neuronal n’est créé. Un refus de déconvolution
 Siril permet d’évaluer l’autre candidat. En mode fiable, un échec technique d’un
 moteur est audité puis les autres moteurs sont essayés ; le mode `legacy`
@@ -235,11 +239,74 @@ référencés par `audit_path` : voir
 
 <a id="restoration-early-stop"></a>
 
-## Arrêt anticipé après Aberration Remover → GraXpert
+## Arrêt anticipé après un débruitage seul
 
-Le raccourci AR → GraXpert ne s'applique plus à la séquence standard :
-Aberration Remover possède sa [propre étape conditionnelle](aberration-stage.md)
-en amont. La restauration compare ses moteurs sur l'image retenue par cette
-étape, sans relancer AR. Les options `restoration-early-stop` et leurs seuils
-restent lisibles pour les configurations et appels API historiques ; aucun
-arrêt AR → GraXpert ne peut se déclencher sans cette chaîne dans le plan.
+`RestorationEarlyStop` (`lib/restoration_early_stop.py`) réordonne le plan
+des chaînes et peut l'interrompre. Il est actif par défaut ;
+`--no-restoration-early-stop` évalue toutes les chaînes prévues.
+
+Deux débruitages peuvent déclencher l'arrêt, dans cet ordre : GraXpert, puis
+Cosmic Clarity. Le déroulement est le suivant :
+
+1. La référence inchangée est évaluée, puis **GraXpert seul**.
+2. Si GraXpert seul est accepté par ses contrôles locaux et finaux avec un
+   `selection_score` au moins égal à `--restoration-early-stop-score`
+   (0,35 par défaut), ses suites débruitage → netteté sont évaluées :
+   netteté Siril d'abord, puis les autres nettetés dans l'ordre du plan
+   (Richardson-Lucy). La recherche s'arrête ensuite, même si ces suites sont
+   rejetées. Sans netteté disponible, elle s'arrête aussitôt.
+3. Sinon (rejet, erreur, score absent ou sous le seuil), les variantes
+   restantes sont réordonnées pour **Cosmic Clarity débruitage seul**, qui
+   suit la même règle avec ses propres suites.
+4. Si aucun des deux n'atteint le seuil, toutes les variantes restantes sont
+   évaluées : autres débruitages, nettetés seules et toutes les associations,
+   y compris celles de GraXpert et de Cosmic Clarity.
+
+La netteté Cosmic Clarity n'est jamais une suite du raccourci : sur le lot du
+06/12/2026, son gain de FWHM retirait environ 30 % du flux stellaire. Elle
+reste essayée dans la recherche complète, où le critère
+[`stellar_flux_loss`](deconvolution.md#contrôles-dacceptation) la juge.
+Un débruiteur absent du plan (GraXpert sans poids locaux, moteur désactivé)
+est sauté ; sans aucun des deux, le plan n'est pas modifié.
+
+Le choix final reste le meilleur score strictement positif parmi les
+variantes **évaluées** ; les variantes non exécutées ne sont pas des rejets et
+leur score est inconnu. Le score est celui du
+[comparatif des chaînes](quality.md#comparatif-des-chaînes-acceptées), sans
+unité. Le seuil de 0,35 vient d'un lot de neuf images (04/12/2026) : GraXpert
+seul y obtenait 0,374 à 0,442, la meilleure chaîne sans GraXpert au plus 0,309.
+Il n'est pas validé au-delà de ce lot ; une image où une autre chaîne
+dépasserait nettement GraXpert seul peut être tranchée sans l'avoir essayée.
+
+| Option | Défaut | Rôle |
+|---|---|---|
+| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Raccourci ci-dessus, ou recherche complète |
+| `--restoration-early-stop-score` | `0.35` | Score minimal du débruitage seul, nombre fini strictement positif |
+
+Les anciens seuils de gain FWHM et de gain de bruit de l'arrêt anticipé
+n'existent plus ; leurs clés mémorisées (`restoration_early_stop_fwhm_gain`,
+`restoration_early_stop_noise_gain`) sont ignorées.
+
+Le rapport global contient le champ `early_stop` :
+
+| Champ | Contenu |
+|---|---|
+| `enabled`, `triggered` | Raccourci actif ; recherche effectivement interrompue |
+| `preferred_denoiser` | Débruitage seul en cours d'évaluation ou retenu (`denoise:graxpert`, `denoise:cosmic_clarity`), `null` sans candidat |
+| `minimum_score` | Seuil appliqué |
+| `follow_up_chains` | Suites prévues de ce débruitage, par exemple `["denoise:graxpert", "sharpen:siril"]` |
+| `assessments` | Un verdict par débruitage seul évalué : `preferred`, `preferred_score` (`null` si rejet, erreur ou score non fini), `minimum_score`, `eligible` ; `assessment` reprend le dernier |
+| `planned_variant_count`, `evaluated_variant_count`, `skipped_variant_count` | Variantes prévues, évaluées et non exécutées |
+| `reason` | `graxpert_score_reached`, `cosmic_clarity_score_reached`, `full_search_required`, `preferred_chain_unavailable` ou `disabled` ; `pending` dans le rapport écrit pendant l’exécution, avant la décision |
+
+Le journal annonce le score de chaque débruitage seul face au seuil, le
+passage au débruitage suivant et le nombre de variantes non exécutées. La
+synthèse texte, l'index HTML et le
+[comparateur](../compareRestoration/README.md) signalent un classement partiel.
+
+Aberration Remover ne fait plus partie de ce raccourci : il possède sa
+[propre étape conditionnelle](aberration-stage.md), avant la restauration.
+
+Vérification : `tests/test_restoration_early_stop.py` couvre le plan, les
+suites, le passage à Cosmic Clarity, la validation du seuil et la priorité
+CLI/JSON, avec des moteurs simulés. Le seuil n'est pas validé par ces tests.

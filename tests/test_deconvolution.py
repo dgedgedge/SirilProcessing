@@ -664,6 +664,31 @@ def test_step_search_jumps_then_bisects() -> None:
     assert search['selected_step'] == pytest.approx(np.sqrt(np.sqrt(.0016 * .005) * .005))
 
 
+def test_candidate_without_stars_is_an_artifact() -> None:
+    """findstar vide sur un candidat arrête la montée ; une PSF manquante reste technique."""
+    from types import SimpleNamespace
+    from lib.deconvolution import _DeconvolutionExecution as Execution
+
+    fake = SimpleNamespace(result=dict(attempts=[]), _save_report=lambda: None)
+    empty = InsufficientPSFStars("findstar n'a retenu aucune étoile")
+    trial = Execution._record_failure(fake, 'central_a300_step_16p00', empty, candidate=True)
+    assert trial['quality']['artifact_failure'] is True
+    assert Execution._record_failure(fake, 'central_moffat', empty)['quality'][
+        'artifact_failure'] is False
+    assert Execution._record_failure(fake, 'full_trial', RuntimeError('Siril'), candidate=True)[
+        'quality']['artifact_failure'] is False
+    assert [a['number'] for a in fake.result['attempts']] == [1, 2, 3]
+
+    def no_stars(*_):
+        raise empty
+
+    fake = SimpleNamespace(result=dict(attempts=[]), _save_report=lambda: None,
+                           _evaluate_trial=no_stars,
+                           _record_failure=lambda *a, **k: Execution._record_failure(fake, *a, **k))
+    attempt = Execution._trial(fake, 'crop', 'before', 'psf', .0016, 300., 'central_a300_step_16p00')
+    assert attempt['quality']['artifact_failure'] is True
+
+
 def test_adaptive_file_labels() -> None:
     """Libellés de fichiers sans point : Siril lirait un point comme une extension."""
     from lib.deconvolution import trial_label
@@ -1021,14 +1046,18 @@ def test_dering_detects_plateau_saturation_from_image(tmp_path):
     assert np.allclose(fits.getdata(candidate)[rr <= 12], before[rr <= 12], atol=1e-7)
 
 
+NO_STARS = 'findstar vide'
+
+
 @pytest.mark.parametrize('full_verdicts,selected', [((OK,), 10), ((RINGS, OK), 5),
-                                                   ((WEAK,), None)])
+                                                   ((NO_STARS, OK), 5), ((WEAK,), None)])
 def test_richardson_lucy_searches_iterations_then_checks_full_image(
     tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
     full_verdicts, selected,
 ) -> None:
     """Itérations croissantes sur la zone, arrêt au premier artefact ; sur l'image
-    entière, le plus grand nombre accepté, puis le suivant s'il est refusé."""
+    entière, le plus grand nombre accepté, puis le suivant s'il est refusé pour
+    artefact, y compris quand findstar ne retrouve aucune étoile."""
     import lib.deconvolution as module
     from lib.richardson_lucy import _RichardsonLucyExecution
 
@@ -1043,6 +1072,10 @@ def test_richardson_lucy_searches_iterations_then_checks_full_image(
 
     def tracked(self, source, before, candidate, label, setting, fields):
         seen.append(label)
+        if label.startswith('full') and full_verdicts[len(seen) - 4] == NO_STARS:
+            next(full)
+            # Comme _detect sur un candidat dont findstar n'écrit aucun catalogue.
+            raise InsufficientPSFStars("findstar n'a retenu aucune étoile")
         return assess(self, source, before, candidate, label, setting, fields)
 
     monkeypatch.setattr(module._DeconvolutionExecution, '_assess_candidate', tracked)

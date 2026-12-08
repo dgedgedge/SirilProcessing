@@ -27,6 +27,8 @@ Les méthodes et fonctions historiques délèguent maintenant à ces processeurs
 - `lib/graxpert.py` : `GraXpertDenoiseProcessor`, uniquement débruitage.
 - `lib/restoration_chains.py` : `RestorationChainProcessor`, compétition finale
   des chaînes, active par défaut, avec conservation de l’identité et cache par appel.
+- `lib/restoration_early_stop.py` : `RestorationEarlyStop`, ordre du plan et
+  [arrêt anticipé](restoration.md#restoration-early-stop).
 
 Le gradient interne reste RBF par défaut, avec ses options historiques ; le
 polynomial conserve son critère R² / nombre de coefficients. Il n’y a pas de
@@ -176,9 +178,14 @@ significatives peuvent être signalées séparément des changements de FWHM.
 Le diagnostic conserve aussi les nouveaux pixels à saturation normalisée ;
 leur seule présence ne prouve pas un écrêtage artificiel.
 
-Ces nouveaux contrôles photométriques sont **en observation par défaut**.
-`--quality-enforce-diffuse` rend bloquante une perte de flux diffus
-corroborée ou un changement stellaire significatif au-delà du seuil configuré.
+Ces nouveaux contrôles photométriques sont **en observation par défaut**,
+sauf une exception : pour toute netteté (contrôles locaux et finaux), une
+**perte** significative de flux stellaire est toujours bloquante en mode
+fiable
+([critère `stellar_flux_loss`](deconvolution.md#stellar-flux-loss)) ; un gain
+reste diagnostique. `--quality-enforce-diffuse` rend bloquante une perte de
+flux diffus corroborée ou un changement stellaire significatif, dans les deux
+sens, au-delà du seuil configuré.
 Ils demandent une calibration sur plusieurs références. Un `PASS` signifie
 « aucune perte confirmée par ce contrôle », jamais « fidélité prouvée ».
 Aucun contrôle ne peut garantir l’existence d’un ciel vide ou retrouver une
@@ -311,18 +318,23 @@ deux traitements et ne répète aucun type : une netteté au plus, un débruitag
 plus. Les chaînes à trois traitements sont interdites, y compris avec l’ordre
 inverse.
 
-Avec trois débruiteurs et deux moteurs de netteté, la liste contient 12 chaînes :
-identité, trois débruitages seuls, deux nettetés seules et six associations.
-`--restoration-reverse-order` ajoute les six associations inversées, soit 18.
+Avec trois débruiteurs et trois moteurs de netteté (Cosmic Clarity, Siril,
+Richardson-Lucy amorti), la liste contient 16 chaînes : identité, trois
+débruitages seuls, trois nettetés seules et neuf associations.
+`--restoration-reverse-order` ajoute les neuf associations inversées, soit 25.
+Sans Richardson-Lucy (`--no-deconvolution-rl`), on retrouve 12 et 18 chaînes.
 Les activations `--disable-denoise` / `--disable-deconvolution` sont respectées.
 Il n’existe pas de plafond de candidats ni de classement préalable top-N.
+Par défaut, l'[arrêt anticipé](restoration.md#restoration-early-stop) peut
+toutefois interrompre la recherche après GraXpert seul, à défaut Cosmic Clarity
+seul, et leurs suites de netteté.
 
 Chaque opération passe ses contrôles locaux. Chaque chaîne admissible est
 ensuite réévaluée contre l’image commune : les gains stellaires et de bruit ne
 sont comptés qu’une fois. Un résultat nul ne bat pas l’identité. Les opérations
 identiques sont partagées selon l’empreinte de l’entrée effective, l’opération,
 la classe, les paramètres et les empreintes des dépendances présentes au début de cet appel. Sans échec ni recherche
-interne, 11/17 exécutions de moteurs suffisent pour les 12/18 variantes. Le cache n’est
+interne, 15/24 exécutions de moteurs suffisent pour les 16/25 variantes. Le cache n’est
 pas persistant entre lancements ; modèles et exécutables doivent rester fixes
 pendant un appel. Versions et empreintes disponibles sont conservées dans les
 rapports enfants. Les opérations GPU ne sont jamais lancées en parallèle.
@@ -473,6 +485,9 @@ score = 2 × (1 − ratio FWHM moyen) + 2 × (1 − ratio FWHM médian)
 ```
 
 Les deux termes FWHM s’appliquent seulement aux chaînes comprenant une netteté.
+La même fonction, `selection_score_details`, classe aussi les essais internes
+de netteté, mesurés contre leur propre entrée : voir
+[score de sélection des essais](deconvolution.md#deconvolution-selection-score).
 Les ratios, fractions et scores sont sans unité. Un gain de bruit absent reste
 `null` dans les mesures ; sa contribution au score est zéro, sans prétendre
 qu’un gain nul a été mesuré. Un rejet final n’a pas de décomposition de score
