@@ -74,6 +74,8 @@ def main() -> None:
 
     # Créer l'instance DarkLib
     darklib = DarkLib(config, force_recalc=args.force_recalc)
+    # Aligner les noms des masters existants sur la clé de leur en-tête (offset inclus)
+    darklib.normalize_master_dark_names(dry_run=bool(args.dummy))
 
     # Si l'option --list-darks est spécifiée, liste les master darks et termine
     if args.list_darks:
@@ -86,7 +88,7 @@ def main() -> None:
 
         if dark_groups:
             logging.info(
-                f"Found {len(dark_groups)} unique dark groups based on temperature, exposure time and gain."
+                f"Found {len(dark_groups)} unique dark groups based on camera, temperature, exposure time, gain, offset and binning."
             )
             # Arrêt anticipé si --dummy est activé
             if args.dummy:

@@ -368,3 +368,18 @@ def test_flat_rings_block_sharpening(flat, accepted):
     assert result['artifact_failure'] is not accepted
     assert result['criteria']['flat_rings']['status'] == (
         'UNKNOWN' if flat is None else 'PASS' if flat <= .1 else 'FAIL')
+
+
+@pytest.mark.parametrize('fringe,accepted', [(None, True), (.006, True), (.047, False)])
+def test_chromatic_fringes_block_sharpening(fringe, accepted):
+    """Frange colorée ajoutée au-delà de 0,03 (Siril ≤ 0,006, RL 2 it ≥ 0,047) :
+    refus et artefact ; mesure absente (monochrome) : UNKNOWN sans blocage."""
+    artifacts = dict(max_noise_ratio=1, max_ring_fraction=0, max_dark_halo_fraction=0,
+                     max_bright_ring_fraction=0, max_chromatic_fringe=fringe)
+    result = assess_quality(comparison(), artifacts)
+    assert result['accepted'] is accepted
+    assert result['reasons'] == ([] if accepted else ['chromatic_fringes'])
+    assert result['artifact_failure'] is not accepted
+    assert result['thresholds']['max_chromatic_fringe'] == .03
+    assert result['criteria']['chromatic_fringes']['status'] == (
+        'UNKNOWN' if fringe is None else 'PASS' if fringe <= .03 else 'FAIL')

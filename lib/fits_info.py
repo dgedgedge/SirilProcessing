@@ -33,6 +33,7 @@ class FitsInfo:
         self.exptime_value: float = None
         self.temperature_value: float = None
         self.gain_value: float = None
+        self.offset_value: int | None = None
         self.imagetyp_value: str = None
         self.camera_value: str = None
         self.xbinning_value = None
@@ -92,6 +93,7 @@ class FitsInfo:
                 if self.header.get("GAIN") is not None
                 else None
             )
+            self.offset_value = self._parse_offset(self.header.get("OFFSET"))
             self.imagetyp_value = (
                 (self.header.get("IMAGETYP") or "").strip().lower()
                 if self.header.get("IMAGETYP")
@@ -197,6 +199,21 @@ class FitsInfo:
         """Retourne le gain numérique enregistré par la caméra, ou None."""
         return self.gain_value
 
+    def offset(self) -> int | None:
+        """Retourne l'offset (``OFFSET``) arrondi à l'entier, ou None s'il manque."""
+        return self.offset_value
+
+    @staticmethod
+    def _parse_offset(value: object) -> int | None:
+        """Convertit ``OFFSET`` en entier ; valeur absente ou illisible : None."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return int(round(number)) if np.isfinite(number) else None
+
     def camera(self) -> str:
         """Retourne le nom normalisé de la caméra, ou None si inconnu."""
         return self.camera_value
@@ -232,7 +249,8 @@ class FitsInfo:
     def group_key(self, temperature_precision: float = 0.5) -> str:
         """
         Retourne la clé de groupement pour cet objet FitsInfo sous forme de chaîne.
-        Format: "TEMP_EXPTIME_GAIN_CAMERA_BINNING"
+        Format: "CAMERA_T<temp>_E<pose>_G<gain>_O<offset>_B<binning>". Le
+        segment ``_O<offset>`` est omis quand l'en-tête n'a pas d'``OFFSET``.
 
         Args:
             temperature_precision: Pas d'arrondi de la température en °C (défaut : 0.5)
@@ -255,8 +273,14 @@ class FitsInfo:
             formatted_gain = str(rounded_gain)
             formatted_camera = self.camera()
             formatted_binning = self.binning()
+            formatted_offset = (
+                f"_O{self.offset_value}" if self.offset_value is not None else ""
+            )
 
-            return f"{formatted_camera}_T{formatted_temp}_E{formatted_exp}_G{formatted_gain}_B{formatted_binning}"
+            return (
+                f"{formatted_camera}_T{formatted_temp}_E{formatted_exp}"
+                f"_G{formatted_gain}{formatted_offset}_B{formatted_binning}"
+            )
         else:
             return None
 
@@ -280,8 +304,9 @@ class FitsInfo:
         Returns
         -------
         bool
-            Compatibilité de caméra, température, exposition, gain, binning
-            et STACKCMD lorsque cette commande est présente des deux côtés.
+            Compatibilité de caméra, température, exposition, gain, binning,
+            puis d'offset et de STACKCMD lorsque ces valeurs sont présentes
+            des deux côtés.
         """
         if not isinstance(other, FitsInfo):
             return False
@@ -294,6 +319,8 @@ class FitsInfo:
         # métadonnées sources ni la définition des groupes de bibliothèque.
         comparison = copy.copy(other)
         comparison.gain_value = self.gain_value
+        if self.offset_value is None or other.offset_value is None:
+            comparison.offset_value = self.offset_value
         if self.group_key(temperature_precision) != comparison.group_key(
             temperature_precision
         ):
@@ -380,6 +407,8 @@ class FitsInfo:
                     "YBINNING": source_info.ybinning_value,
                     "BINNING": source_info.binning(),
                 }
+                if source_info.offset_value is not None:
+                    updates["OFFSET"] = source_info.offset_value
 
                 # Ajouter le nombre de darks utilisés si défini
                 if self.ndarks_value is not None:

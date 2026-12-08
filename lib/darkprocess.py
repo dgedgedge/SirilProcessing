@@ -345,7 +345,8 @@ class DarkLib:
         self, input_dirs: list[str], log_groups: bool = True, log_skipped: bool = False
     ) -> dict[str, list[FitsInfo]]:
         """
-        Groupe les fichiers dark par température, temps d'exposition, gain et nom de caméra.
+        Groupe les fichiers dark par caméra, température, temps d'exposition,
+        gain, offset et binning.
         Ne conserve que les fichiers FITS les plus récents dans l'intervalle de temps spécifié.
         """
         dark_groups = {}
@@ -447,7 +448,7 @@ class DarkLib:
                             latest_infoFile = info
                     else:
                         logging.error(
-                            f"Inconsistent in group {group_key}. File {info.filepath} has GAIN={info.gain()}, CAMERA={info.camera()}. Skipping group."
+                            f"Inconsistent in group {group_key}. File {info.filepath} has GAIN={info.gain()}, OFFSET={info.offset()}, CAMERA={info.camera()}. Skipping group."
                         )
                         return
             else:
@@ -723,6 +724,51 @@ class DarkLib:
                 f"Siril script executed, but master dark '{siril_output_name}' not found in {process_dir}."
             )
 
+    def normalize_master_dark_names(self, dry_run: bool = False) -> list[tuple[str, str]]:
+        """Renomme les masters de la bibliothèque d'après la clé de leur en-tête.
+
+        Le nom attendu est ``<clé>.fit``, la clé incluant l'offset quand
+        l'en-tête le fournit. Seul le nom change : le contenu et l'en-tête ne
+        sont pas modifiés. Un nom cible déjà pris n'est jamais écrasé.
+
+        Parameters
+        ----------
+        dry_run : bool, optional
+            Journaliser les renommages prévus sans les appliquer.
+
+        Returns
+        -------
+        list[tuple[str, str]]
+            Couples (ancien chemin, nouveau chemin) renommés ou prévus.
+        """
+        renamed = []
+        vacated: set[str] = set()
+        claimed: set[str] = set()
+        for info in sorted(self.read_existing_master_darks(), key=lambda item: item.filepath):
+            key = info.group_key(self.temperature_precision)
+            source = os.path.abspath(info.filepath)
+            target = os.path.abspath(
+                os.path.join(self.dark_library_path, f"{key}.fit")
+            )
+            if source == target:
+                continue
+            # En simulation, un nom libéré par un renommage prévu compte comme libre.
+            if target in claimed or (os.path.lexists(target) and target not in vacated):
+                logging.warning(
+                    "Master dark non renommé : %s existe déjà (source %s)", target, source
+                )
+                continue
+            if dry_run:
+                logging.info("Renommage prévu du master dark : %s -> %s", source, target)
+            else:
+                os.rename(source, target)
+                logging.info("Master dark renommé : %s -> %s", source, target)
+            vacated.add(source)
+            vacated.discard(target)
+            claimed.add(target)
+            renamed.append((source, target))
+        return renamed
+
     def read_existing_master_darks(self) -> list[FitsInfo]:
         """
         Parcourt le répertoire de la dark library et lit les entêtes FITS de chaque master dark.
@@ -756,7 +802,7 @@ class DarkLib:
             return
 
         # Calculate base length (sum of fixed width columns and spaces)
-        base_length = 25 + 1 + 10 + 1 + 10 + 1 + 8 + 1 + 10 + 1 + 20 + 1 + 8 + 1
+        base_length = 25 + 1 + 10 + 1 + 10 + 1 + 8 + 1 + 8 + 1 + 10 + 1 + 20 + 1 + 8 + 1
 
         # Calculate the maximum length needed for the variable part (command and filename)
         max_variable_length = len("Commande/Fichier")  # Start with header length
@@ -780,11 +826,12 @@ class DarkLib:
         separator = "-" * max_line_length
 
         # Affiche un en-tête pour le tableau avec colonne combinée
-        header = "{:<25} {:<10} {:<10} {:<8} {:<10} {:<20} {:<8} {:<}".format(
+        header = "{:<25} {:<10} {:<10} {:<8} {:<8} {:<10} {:<20} {:<8} {:<}".format(
             "Caméra",
             "Temp (°C)",
             "Exp (s)",
             "Gain",
+            "Offset",
             "Binning",
             "Date d'observation",
             "N darks",
@@ -821,13 +868,14 @@ class DarkLib:
 
             # Ligne principale avec les infos et la commande de stacking
             main_row = (
-                "{:<25} {:<10.1f} {:<10.1f} {:<8.1f} {:<10} {:<20} {:<8} {:<}".format(
+                "{:<25} {:<10.1f} {:<10.1f} {:<8.1f} {:<8} {:<10} {:<20} {:<8} {:<}".format(
                     dark.camera()[:24],
                     dark.temperature()
                     if dark.temperature() is not None
                     else float("nan"),
                     dark.exptime() if dark.exptime() is not None else float("nan"),
                     dark.gain() if dark.gain() is not None else float("nan"),
+                    dark.offset() if dark.offset() is not None else "N/A",
                     dark.binning(),
                     date_str,
                     n_darks,
@@ -837,8 +885,8 @@ class DarkLib:
             print(main_row)
 
             # Ligne secondaire avec le nom du fichier (avec indentation)
-            file_row = "{:<25} {:<10} {:<10} {:<8} {:<10} {:<20} {:<8} → {}".format(
-                "", "", "", "", "", "", "", filename
+            file_row = "{:<25} {:<10} {:<10} {:<8} {:<8} {:<10} {:<20} {:<8} → {}".format(
+                "", "", "", "", "", "", "", "", filename
             )
             print(file_row)
 

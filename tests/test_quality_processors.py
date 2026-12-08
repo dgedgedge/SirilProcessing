@@ -156,8 +156,8 @@ def test_complete_orchestrator_recurses_and_caches_reference_catalog(
     assert [child['stage'] for child in stellar['children']] == ['star_detection', 'star_comparison']
     pixels = first['processing']['children'][2]
     assert [child['stage'] for child in pixels['children']] == [
-        'legacy_noise', 'rings', 'stellar_halos', 'reference_evaluation']
-    assert len(pixels['children'][3]['children']) == 5
+        'legacy_noise', 'rings', 'stellar_halos', 'chromatic_fringes', 'reference_evaluation']
+    assert len(pixels['children'][4]['children']) == 5
     assert first['artifacts']['max_noise_ratio'] == pytest.approx(.5, abs=1e-5)
     second = step.post_process(context.candidate_path, None)
     assert second['reference_preparation_reused'] is True
@@ -392,8 +392,8 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
     """Agrégat réel : R en échec, G sans étoile jugeable, B conforme → échec retenu."""
     from types import SimpleNamespace
     from lib.quality_processors import (
-        ArtifactQualityProcessor, LegacyNoiseProcessor, StellarHaloProcessor,
-        StellarRingProcessor,
+        ArtifactQualityProcessor, ChromaticFringeProcessor, LegacyNoiseProcessor,
+        StellarHaloProcessor, StellarRingProcessor,
     )
 
     keys = ('dark_halo_fraction', 'bright_ring_fraction', 'brightest_ring_sigma',
@@ -403,8 +403,74 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
         LegacyNoiseProcessor: dict(channels=[dict(noise_ratio=1.)] * 3),
         StellarRingProcessor: dict(channels=[dict(ring_fraction=0.)] * 3),
         StellarHaloProcessor: dict(channels=halos),
+        ChromaticFringeProcessor: dict(chromatic_fringe_added=.04),
     }
     fake = SimpleNamespace(child=lambda cls, args, *rest: children[cls])
     result = ArtifactQualityProcessor._process(fake, argparse.Namespace(quality_mode='legacy'))
     assert all(result[f'max_{key}'] == .5 for key in keys)
     assert result['max_ring_fraction'] == 0.
+    assert result['max_chromatic_fringe'] == .04
+
+
+def _gaussian_star(size: int, x: float, y: float, fwhm: float, peak: float) -> np.ndarray:
+    """Étoile gaussienne sur un ciel nul (pixels du tableau)."""
+    yy, xx = np.indices((size, size))
+    s = fwhm / 2.3548
+    return peak * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * s * s))
+
+
+def _rgb(fwhm: float, shift: float = 0., size: int = 81, noise: float = 1e-4) -> list[np.ndarray]:
+    """Plans R, G, B d'une étoile ; R et B décalés de ±shift px en x, bruit gaussien."""
+    rng = np.random.default_rng(3)
+    c = size // 2
+    return [_gaussian_star(size, c + dx, c, fwhm, peak) + rng.normal(0, noise, (size, size))
+            for dx, peak in ((shift, 1.), (0., .8), (-shift, .6))]
+
+
+@pytest.mark.parametrize('shift, sharpened, expected', [
+    (0., 3.0, 'nul'),      # canaux de même forme : couleur uniforme, pas de frange
+    (.6, 3.0, 'ajout'),    # décalage d'origine raidi par la netteté : frange
+])
+def test_chromatic_fringe_measures_added_hue_at_star_edge(shift, sharpened, expected) -> None:
+    """Une couleur d'étoile uniforme s'annule ; un décalage raidi crée une frange."""
+    from lib.quality_processors import ChromaticFringeProcessor as P
+
+    before = P.hue_deviation(_rgb(4.0, shift), 40, 40, 4.0)
+    after = P.hue_deviation(_rgb(sharpened, shift), 40, 40, 4.0)
+    assert before is not None and after is not None
+    assert before[1] > P.MIN_PEAK_SIGMA
+    added = after[0] - before[0]
+    if expected == 'nul':
+        assert before[0] < .01 and abs(added) < .01
+    else:
+        assert added > .03
+
+
+def test_chromatic_fringe_limits() -> None:
+    """Bord d'image, flux non positif et valeurs non finies : étoile non jugeable."""
+    from lib.quality_processors import ChromaticFringeProcessor as P
+
+    planes = _rgb(4.0)
+    assert P.hue_deviation(planes, 5, 40, 4.0) is None
+    assert P.hue_deviation(planes, 40, 40, float('nan')) is None
+    assert P.hue_deviation([-p for p in planes], 40, 40, 4.0) is None
+    planes[1][40, 40] = np.nan
+    assert P.hue_deviation(planes, 40, 40, 4.0) is None
+
+
+def test_chromatic_fringe_processor_median_and_mono() -> None:
+    """Médiane du quart brillant en RGB ; None en monochrome."""
+    from types import SimpleNamespace
+    from lib.quality_processors import ChromaticFringeProcessor as P
+
+    pair = dict(x_before=40.5, y_before=40.5, fwhm_before_px=4.0, reference_id=1)
+    rgb = SimpleNamespace(context=SimpleNamespace(
+        before=_rgb(4.0, .6), candidate=_rgb(3.0, .6), pairs=[pair], top_down=False),
+        MIN_PEAK_SIGMA=P.MIN_PEAK_SIGMA, MIN_BRIGHT_STARS=P.MIN_BRIGHT_STARS,
+        BRIGHT_STAR_QUANTILE=P.BRIGHT_STAR_QUANTILE, hue_deviation=P.hue_deviation)
+    result = P._process(rgb, argparse.Namespace())
+    assert result['fringe_star_count'] == 1
+    assert result['chromatic_fringe_added'] == pytest.approx(result['fringe_stars'][0]['added'])
+    assert result['chromatic_fringe_added'] > .03
+    rgb.context.before, rgb.context.candidate = _rgb(4.0)[:1], _rgb(3.0)[:1]
+    assert P._process(rgb, argparse.Namespace())['chromatic_fringe_added'] is None

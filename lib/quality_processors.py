@@ -1242,6 +1242,134 @@ class StellarHaloProcessor(QualityProcessor):
         return {"channels": channels}
 
 
+class ChromaticFringeProcessor(QualityProcessor):
+    """Qualité — franges colorées ajoutées au bord des étoiles brillantes.
+
+    Une netteté appliquée canal par canal raidit séparément les bords R, G et
+    B. Un décalage d'origine entre canaux (≈ 0,16 FWHM, soit 0,6 px, sur M51
+    et M82 le 08/12/2026), invisible sur un bord doux, devient alors un liseré
+    bleu d'un côté et orangé de l'autre. Les contrôles d'anneaux, canal par
+    canal, ne le voient pas.
+
+    Pour chaque étoile appariée, distances en multiples de sa FWHM avant
+    traitement :
+
+    - fond de chaque canal : médiane de l'anneau FAR_FWHM ;
+    - profil normalisé n_c : canal moins son fond, divisé par son flux dans
+      le disque FLUX_FWHM (une couleur d'étoile uniforme s'annule) ;
+    - écart de teinte : dans la couronne RING_FWHM, max_c |n_c / n̄ − 1|
+      pondéré par n̄ (moyenne des canaux), sans unité, 0 pour des canaux de
+      même forme ;
+    - frange ajoutée : écart après moins écart avant.
+
+    Valeur retenue : médiane de la frange ajoutée sur le quart le plus brillant
+    (pic de la moyenne des canaux ≥ MIN_PEAK_SIGMA σ du ciel ; au moins
+    MIN_BRIGHT_STARS étoiles). None en monochrome ou sans étoile jugeable.
+
+    Étalonnage (zone centrale, 08/12/2026) : déconvolution Siril ≤ 0,006 sur
+    M30, M51, M82, M101 ; Richardson-Lucy canal par canal, 2 itérations :
+    0,047–0,071, franges visibles sur M51 et M82 ; 5 itérations : 0,09–0,14.
+    Le bruit pèse peu : l'écart avant ne dépend pas de l'éclat des étoiles.
+    """
+
+    stage_key = 'chromatic_fringes'
+    stage_label = 'Qualité — franges colorées au bord des étoiles'
+
+    RING_FWHM = (0.5, 1.5)
+    FLUX_FWHM = 3.0
+    FAR_FWHM = StellarHaloProcessor.HALO_FAR_FWHM
+    MIN_PEAK_SIGMA = StellarHaloProcessor.HALO_MIN_PEAK_SIGMA
+    BRIGHT_STAR_QUANTILE = StellarHaloProcessor.BRIGHT_STAR_QUANTILE
+    MIN_BRIGHT_STARS = StellarHaloProcessor.MIN_BRIGHT_STARS
+    # Pixels de couronne à flux positif nécessaires pour juger une étoile.
+    MIN_RING_PIXELS = 5
+
+    @classmethod
+    def hue_deviation(
+        cls, planes: Sequence[np.ndarray], x: float, y: float, fwhm: float,
+    ) -> tuple[float, float] | None:
+        """Écart de teinte au bord d'une étoile et son pic, ou None si non jugeable.
+
+        Parameters
+        ----------
+        planes : sequence of numpy.ndarray
+            Au moins trois plans 2D de même forme (R, G, B), mêmes unités.
+        x, y : float
+            Centre en pixels du tableau (colonne, ligne).
+        fwhm : float
+            FWHM avant traitement, en pixels.
+
+        Returns
+        -------
+        tuple or None
+            (écart de teinte sans unité, pic de la moyenne des canaux en σ du
+            ciel). None au bord, pour des valeurs non finies, un flux ou un σ
+            non positif, ou une couronne trop pauvre.
+        """
+        if not np.isfinite(fwhm) or fwhm <= 0:
+            return None
+        far_lo, far_hi = (f * fwhm for f in cls.FAR_FWHM)
+        radius = int(np.ceil(far_hi))
+        cx, cy = int(round(x)), int(round(y))
+        shape = planes[0].shape
+        if min(cx, cy) < radius or cx + radius >= shape[1] or cy + radius >= shape[0]:
+            return None
+        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
+        stack = np.stack([np.asarray(p[window], dtype=np.float64) for p in planes])
+        if not np.isfinite(stack).all():
+            return None
+        yy, xx = np.indices(stack.shape[1:])
+        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
+        far = (rr >= far_lo) & (rr < far_hi)
+        ring = (rr >= cls.RING_FWHM[0] * fwhm) & (rr < cls.RING_FWHM[1] * fwhm)
+        core = rr < cls.FLUX_FWHM * fwhm
+        signal = stack - np.median(stack[:, far], axis=1)[:, None, None]
+        mean = signal.mean(axis=0)
+        sigma = 1.4826 * float(np.median(np.abs(mean[far] - np.median(mean[far]))))
+        flux = signal[:, core].sum(axis=1)
+        if sigma <= 0 or (flux <= 0).any():
+            return None
+        peak = float(mean[rr < max(1.0, .5 * fwhm)].max()) / sigma
+        normalized = signal[:, ring] / flux[:, None]
+        average = normalized.mean(axis=0)
+        positive = average > 0
+        if positive.sum() < cls.MIN_RING_PIXELS:
+            return None
+        deviation = np.abs(normalized[:, positive] / average[positive] - 1).max(axis=0)
+        weights = average[positive]
+        return float((weights * deviation).sum() / weights.sum()), peak
+
+    def _process(self, args: argparse.Namespace) -> JSONReport:
+        """Mesure la frange ajoutée sur les étoiles appariées du quart brillant."""
+        before, after = self.context.before, self.context.candidate
+        stars = []
+        if len(before) >= 3 and len(after) == len(before):
+            height = before[0].shape[0]
+            for pair in self.context.pairs:
+                x = pair["x_before"] - .5
+                y = (height - pair["y_before"] - .5 if self.context.top_down
+                     else pair["y_before"] - .5)
+                fwhm = pair["fwhm_before_px"]
+                b = self.hue_deviation(before, x, y, fwhm)
+                a = self.hue_deviation(after, x, y, fwhm)
+                if b is None or a is None or b[1] < self.MIN_PEAK_SIGMA:
+                    continue
+                stars.append(dict(reference_id=pair["reference_id"], peak_sigma=b[1],
+                                  before=b[0], after=a[0], added=a[0] - b[0]))
+        bright = stars
+        if len(stars) >= self.MIN_BRIGHT_STARS:
+            limit = float(np.quantile([s['peak_sigma'] for s in stars],
+                                      self.BRIGHT_STAR_QUANTILE))
+            bright = [s for s in stars if s['peak_sigma'] >= limit]
+            if len(bright) < self.MIN_BRIGHT_STARS:
+                bright = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.MIN_BRIGHT_STARS]
+        return dict(
+            fringe_stars=stars, fringe_star_count=len(bright),
+            chromatic_fringe_added=float(np.median([s['added'] for s in bright]))
+            if bright else None,
+        )
+
+
 def _measured_max(channels: list[JSONReport], key: str) -> float | None:
     """Maximum des canaux mesurés ; None seulement si aucun ne l'est.
 
@@ -1275,13 +1403,14 @@ class ArtifactQualityProcessor(QualityProcessor):
     def parameter_children(cls) -> tuple[type[processor], ...]:
         """Déclare le graphe complet des mesures selon le mode scientifique."""
         return (LegacyNoiseProcessor, StellarRingProcessor, StellarHaloProcessor,
-                ReferenceEvaluationProcessor)
+                ChromaticFringeProcessor, ReferenceEvaluationProcessor)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Assemble les diagnostics indépendants en conservant les champs historiques."""
         noise = self.child(LegacyNoiseProcessor, args)
         rings = self.child(StellarRingProcessor, args)
         halos = self.child(StellarHaloProcessor, args)
+        fringes = self.child(ChromaticFringeProcessor, args)
         channels = [
             dict(before, **ring, **halo) for before, ring, halo
             in zip(noise['channels'], rings['channels'], halos['channels'])
@@ -1297,6 +1426,8 @@ class ArtifactQualityProcessor(QualityProcessor):
             max_ring_rebound_fraction=_measured_max(channels, 'ring_rebound_fraction'),
             max_brightest_rebound_sigma=_measured_max(channels, 'brightest_rebound_sigma'),
             max_flat_ring_fraction=_measured_max(channels, 'flat_ring_fraction'),
+            chromatic_fringes=fringes,
+            max_chromatic_fringe=fringes['chromatic_fringe_added'],
             legacy_noise_ratio=max(c['noise_ratio'] for c in channels),
             high_frequency_residual=channels,
             quality_mode=getattr(args, 'quality_mode', 'reliable'),

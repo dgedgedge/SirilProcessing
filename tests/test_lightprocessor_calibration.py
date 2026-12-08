@@ -263,6 +263,26 @@ def test_generate_siril_script_rebuilds_calibrated_sequence(tmp_path):
     assert "stack r_pp_light_seq" not in script
 
 
+def test_single_frame_group_uses_calibrate_single_on_converted_image(tmp_path):
+    calibration = SequenceCalibrationProcessor(Mock(), tmp_path / "work")
+
+    operations = calibration._generate_commands(
+        sequence_name="light_seq",
+        dark_path="/darks/master_dark.fit",
+        flat_path="/flats/master_flat.fit",
+        stack_params={"drizzle": "on"},
+        single_frame=True,
+    )
+
+    calibrate = operations[3]
+    assert calibrate.name == "calibrate_single"
+    assert calibrate.arguments == (
+        "light_seq_00001", "-dark=/darks/master_dark.fit",
+        "-flat=/flats/master_flat.fit", "-cc=dark", "-cfa", "-equalize_cfa",
+    )
+    assert operations[1].name == "convert"
+
+
 def test_generate_flat_master_script_stacks_calibrated_sequence_without_reconvert(tmp_path):
     processor = MasterFlatProcessor(
         Mock(),
@@ -882,7 +902,8 @@ def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) 
 @pytest.mark.parametrize(
     "local_case", ["matching", "exposure", "temperature", "light", "invalid",
                    "multiple", "empty", "non_fits", "disabled", "gain",
-                   "camera", "binning", "stackcmd", "gain_lower", "gain_higher"],
+                   "camera", "binning", "stackcmd", "gain_lower", "gain_higher",
+                   "offset"],
 )
 def test_local_dark_selection_and_library_fallback(
     tmp_path: Path, local_case: str,
@@ -903,7 +924,7 @@ def test_local_dark_selection_and_library_fallback(
             temperature=0.0 if local_case == "temperature" else -10.0,
         )
     if local_case in ("gain", "camera", "binning", "stackcmd",
-                      "gain_lower", "gain_higher"):
+                      "gain_lower", "gain_higher", "offset"):
         key, value = {
             "gain": ("GAIN", 200),
             "gain_lower": ("GAIN", 124),
@@ -911,9 +932,13 @@ def test_local_dark_selection_and_library_fallback(
             "camera": ("INSTRUME", "OtherCamera"),
             "binning": ("XBINNING", 2),
             "stackcmd": ("STACKCMD", "different"),
+            "offset": ("OFFSET", 35),
         }[local_case]
         with fits.open(dark, mode="update") as hdus:
             hdus[0].header[key] = value
+        if local_case == "offset":
+            with fits.open(light, mode="update") as hdus:
+                hdus[0].header["OFFSET"] = 0
         if local_case == "stackcmd":
             with fits.open(light, mode="update") as hdus:
                 hdus[0].header["STACKCMD"] = "reference"
@@ -942,3 +967,30 @@ def test_local_dark_selection_and_library_fallback(
     if local_case == "disabled":
         expected = None
     assert treatment.find_matching_master_dark(FitsInfo(str(light))) == expected
+
+
+def test_missing_dark_warning_reports_offset(tmp_path: Path, caplog) -> None:
+    """Un dark d'offset différent est refusé et l'avertissement cite l'offset."""
+    from lib.fits_info import FitsInfo
+
+    (tmp_path / "light").mkdir()
+    light = tmp_path / "light" / "light.fit"
+    _write_fits_frame(light, "Light")
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    library = tmp_path / "library"
+    library.mkdir()
+    _write_fits_frame(library / "master.fit", "Dark")
+    with fits.open(library / "master.fit", mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 35
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    treatment = LightProcessor(
+        tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+        calibration_processor=calibration,
+    )
+
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) is None
+    assert "Offset=0" in caplog.text

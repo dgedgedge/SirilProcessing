@@ -15,7 +15,7 @@ Amortissement de Lucy (1994), en bruit gaussien : le rapport d / (u ⊛ P) est
 ramené vers 1 par le facteur U^(N−1) · (N − (N−1) · U), avec
 U = min(1, ((d − u ⊛ P) / (T · σ))²) et N = RL_DAMPING_ORDER. Là où le modèle
 reproduit déjà les données à moins de T σ (fond, nébulosité), la correction
-s'éteint. σ est la MAD normalisée de chaque canal de la zone de recherche,
+s'éteint. σ est la MAD normalisée du plan déconvolué de la zone de recherche,
 T vaut --deconvolution-rl-damping ; le seuil absolu T·σ trouvé sur la zone
 est repris tel quel sur l'image entière. Un σ recalculé sur l'image entière
 dépendrait du cadrage : M33, 5,6e-4 sur la zone centrale (galaxie), 4e-5 sur
@@ -27,6 +27,14 @@ corrigées. Sur une image non débruitée, σ redevient proche du bruit : T = 1
 amortit peu (bruit pur, 20 itérations : ×1,42 contre ×1,46 sans
 amortissement ; T = 3 : ×1,03), et c'est le contrôle du bruit qui arrête la
 recherche des itérations.
+
+Une image RGB est déconvoluée sur sa luminance L (moyenne des trois canaux),
+puis chaque canal est multiplié par L'/L : la teinte de chaque pixel est
+conservée. Déconvoluer chaque canal séparément raidit les bords R, G, B
+indépendamment et rend visible leur léger décalage d'origine (≈ 0,6 px) :
+liseré bleu d'un côté, orangé de l'autre (M51, M82, M30, M101 ; écart de
+teinte ajouté 0,047–0,071 dès 2 itérations, contre ≤ 0,010 pour Siril,
+08/12/2026 ; voir ChromaticFringeProcessor).
 
 Le calcul suit --compute-backend (ou --deconvolution-rl-backend) :
 TorchComputeBackend choisit CUDA, MPS ou CPU avant tout calcul, mémoire
@@ -81,6 +89,10 @@ RL_DAMPING_ORDER = 10
 RL_MAX_FULL_TRIALS = 3
 # Plancher du modèle et des données : évite la division par zéro.
 RL_FLOOR = 1e-12
+# Luminance sous laquelle L'/L n'est pas reporté sur les canaux (fond nul ou
+# négatif après extraction du gradient) : l'écart L' − L y est ajouté. Bien
+# sous le fond de ciel d'une image étalonnée (≈ 1e-3 sur M51 en [0, 1]).
+RL_LUMINANCE_FLOOR = 1e-6
 
 
 def fft_shape(height: int, width: int, psf_size: int) -> tuple[int, int]:
@@ -217,18 +229,51 @@ class RichardsonLucyBackend(TorchComputeBackend):
         return results
 
 
+def luminance_planes(planes: np.ndarray) -> np.ndarray:
+    """Plan à déconvoluer : la luminance (moyenne des canaux) d'un RGB, sinon le plan mono.
+
+    Rend un tableau (1, hauteur, largeur) en float32.
+    """
+    return planes.mean(axis=0, keepdims=True, dtype=np.float32) if len(planes) == 3 else planes
+
+
+def apply_luminance(planes: np.ndarray, luminance: np.ndarray, restored: np.ndarray) -> np.ndarray:
+    """Reporte la luminance déconvoluée sur chaque canal en conservant la teinte.
+
+    Chaque canal est multiplié par L'/L, où L est ``luminance`` et L'
+    ``restored``. Sous RL_LUMINANCE_FLOOR, l'écart L' − L est ajouté à chaque
+    canal, pour éviter une division instable. Sans canal de couleur (mono),
+    rend ``restored``.
+
+    Parameters
+    ----------
+    planes : numpy.ndarray
+        Canaux d'origine, (canaux, hauteur, largeur).
+    luminance, restored : numpy.ndarray
+        Luminance avant et après déconvolution, (hauteur, largeur).
+    """
+    if len(planes) != 3:
+        return restored[None].astype(np.float32, copy=False)
+    safe = luminance > RL_LUMINANCE_FLOOR
+    gain = np.where(safe, restored / np.where(safe, luminance, 1), 1).astype(np.float32)
+    offset = np.where(safe, 0, restored - luminance).astype(np.float32)
+    return planes * gain[None] + offset[None]
+
+
 def deconvolve_fits(
     source: Path | str, outputs: Mapping[int, Path], psf: np.ndarray, damping: float,
     backend: RichardsonLucyBackend, sigmas: Sequence[float] | None = None,
 ) -> JSONReport:
-    """Déconvolue chaque canal d'un FITS et écrit un FITS float32 par instantané.
+    """Déconvolue un FITS (luminance d'un RGB) et écrit un FITS float32 par instantané.
 
     ``psf`` est dans l'orientation de Siril (origine en bas) : les plans d'un
     FITS TOP-DOWN sont retournés pour le calcul, puis remis dans leur ordre.
     Les FITS entiers sont ramenés à [0, 1] comme Siril en 32 bits ; l'en-tête
-    est conservé, sans BZERO/BSCALE. ``sigmas`` impose l'échelle
-    d'amortissement par canal ; à défaut, channel_sigma de chaque canal.
-    Rend σ par canal et le moteur utilisé.
+    est conservé, sans BZERO/BSCALE. Un RGB est déconvolué sur sa luminance,
+    reportée sur les canaux par apply_luminance. ``sigmas`` impose l'échelle
+    d'amortissement du plan déconvolué (une valeur) ; à défaut,
+    channel_sigma de ce plan. Rend σ (liste d'une valeur, clé
+    ``channel_sigma``), le plan déconvolué et le moteur utilisé.
     """
     with fits.open(source, memmap=False) as hdul:
         raw, header = hdul[0].data, hdul[0].header.copy()
@@ -240,21 +285,22 @@ def deconvolve_fits(
     top_down = header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
     if top_down:
         planes = planes[:, ::-1]
+    work = luminance_planes(planes)
     if sigmas is None:
-        sigmas = [channel_sigma(plane) for plane in planes]
-    elif len(sigmas) != len(planes):
-        raise ValueError('Une échelle d\'amortissement par canal requise')
+        sigmas = [channel_sigma(work[0])]
+    elif len(sigmas) != 1:
+        raise ValueError('Une seule échelle d\'amortissement requise (plan déconvolué)')
     sigmas = [float(sigma) for sigma in sigmas]
-    results = [backend.deconvolve(plane, psf, list(outputs), sigma, damping)
-               for plane, sigma in zip(planes, sigmas)]
+    result = backend.deconvolve(work[0], psf, list(outputs), sigmas[0], damping)
     for key in ('BZERO', 'BSCALE'):
         header.remove(key, ignore_missing=True)
     for iteration, path in outputs.items():
-        stack = np.stack([result[iteration] for result in results])
+        stack = apply_luminance(planes, work[0], result[iteration])
         if top_down:
             stack = stack[:, ::-1]
         fits.writeto(path, stack[0] if raw.ndim == 2 else stack, header, overwrite=True)
     return dict(channel_sigma=sigmas, damping_sigma=damping, iterations=sorted(outputs),
+                deconvolved_plane='luminance' if len(planes) == 3 else 'mono',
                 compute_backend=backend.name)
 
 
@@ -320,7 +366,8 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             return self._assess_candidate(
                 source, before_catalog, candidate, label, f'{iterations} itérations',
                 dict(psf_path=str(psf), iterations=iterations, damping_sigma=self.damping,
-                     channel_sigma=run['channel_sigma'], compute_backend=run['compute_backend']),
+                     channel_sigma=run['channel_sigma'], compute_backend=run['compute_backend'],
+                     deconvolved_plane=run.get('deconvolved_plane')),
             )
         except (ValueError, RuntimeError) as error:
             return self._record_failure(label, error, candidate=True)

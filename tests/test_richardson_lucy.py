@@ -149,11 +149,48 @@ def test_engine_is_listed_for_sharpening_only():
 
 
 def test_imposed_damping_scale_is_used(tmp_path: Path):
-    """Échelle imposée (celle de la zone) : reprise telle quelle ; une par canal."""
+    """Échelle imposée (celle de la zone) : reprise telle quelle ; une seule, celle du plan déconvolué."""
     image, psf = blurred_stars(noise=.002)
     path = tmp_path / 'image.fits'
     fits.writeto(path, image)
     report = deconvolve_fits(path, {3: tmp_path / 'out.fits'}, psf, 1., cpu(), [.5])
     assert report['channel_sigma'] == [.5]
-    with pytest.raises(ValueError, match='par canal'):
+    with pytest.raises(ValueError, match='Une seule'):
         deconvolve_fits(path, {3: tmp_path / 'out.fits'}, psf, 1., cpu(), [.5, .5])
+
+
+def test_rgb_is_deconvolved_on_luminance_keeping_hue(tmp_path: Path):
+    """RGB : luminance déconvoluée, L'/L reporté sur chaque canal, teinte conservée.
+
+    Canaux R et B décalés d'un pixel (décalage d'origine) : une déconvolution
+    par canal y raidirait des bords différents ; ici R/G reste celui d'origine.
+    """
+    from lib.quality_processors import ChromaticFringeProcessor
+
+    image, psf = blurred_stars(noise=.001)
+    rgb = np.stack([np.roll(image, 1, axis=1), .8 * image, .6 * np.roll(image, -1, axis=1)])
+    path, out = tmp_path / 'rgb.fits', tmp_path / 'out.fits'
+    fits.writeto(path, rgb)
+    report = deconvolve_fits(path, {10: out}, psf, 0., cpu())
+    assert report['deconvolved_plane'] == 'luminance' and len(report['channel_sigma']) == 1
+    result = fits.getdata(out)
+    luminance = rgb.mean(axis=0)
+    reference = cpu().deconvolve(luminance, psf, [10], sigma=1., damping=0.)[10]
+    np.testing.assert_allclose(result.mean(axis=0), reference, rtol=1e-4, atol=1e-6)
+    np.testing.assert_allclose(result[0] * rgb[1], result[1] * rgb[0], rtol=1e-4, atol=1e-7)
+    before = ChromaticFringeProcessor.hue_deviation(rgb, 48, 66, 3.)
+    after = ChromaticFringeProcessor.hue_deviation(result, 48, 66, 3.)
+    assert after[0] - before[0] < .01
+
+
+def test_luminance_floor_adds_difference():
+    """Sous le plancher de luminance, l'écart L' − L est ajouté, sans division."""
+    from lib.richardson_lucy import RL_LUMINANCE_FLOOR, apply_luminance
+
+    planes = np.array([[[0., .2]], [[0., .4]], [[0., .6]]], dtype=np.float32)
+    luminance = planes.mean(axis=0)[0]
+    restored = np.array([.003, .6], dtype=np.float32)
+    out = apply_luminance(planes, luminance, restored)
+    assert luminance[0] <= RL_LUMINANCE_FLOOR
+    np.testing.assert_allclose(out[:, 0, 0], .003)
+    np.testing.assert_allclose(out[:, 0, 1], [.3, .6, .9], rtol=1e-6)

@@ -943,6 +943,7 @@ class LightProcessor(ParameterizedComponent):
             f"T={light_info.temperature()}°C, "
             f"Exp={light_info.exptime()}s, "
             f"Gain={light_info.gain()}, "
+            f"Offset={light_info.offset() if light_info.offset() is not None else 'absent'}, "
             f"Caméra={light_info.camera()}, "
             f"Binning={light_info.binning()}"
         )

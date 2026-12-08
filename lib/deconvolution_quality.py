@@ -357,6 +357,8 @@ def log_quality_diagnostics(
              thresholds.get('max_brightest_rebound_sigma', .5)),
             ('fraction d’étoiles brillantes à anneau aplati', artifacts.get('max_flat_ring_fraction'),
              thresholds.get('max_flat_ring_fraction', .1)),
+            ('frange colorée ajoutée (médiane du quart brillant)', artifacts.get('max_chromatic_fringe'),
+             thresholds.get('max_chromatic_fringe', .03)),
         ]:
             if value is None:
                 logging.info('%s — %s : UNKNOWN ; échantillon fiable insuffisant', label, name)
@@ -389,6 +391,7 @@ def assess_quality(
     max_ring_rebounds: float = 0.1,
     max_brightest_rebound_sigma: float = 0.5,
     max_flat_rings: float = 0.1,
+    max_chromatic_fringe: float = 0.03,
 ) -> JSONReport:
     """Sépare efficacité et artefacts pour piloter l'arrêt de la recherche de pas.
 
@@ -401,9 +404,13 @@ def assess_quality(
     la remontée du profil après un creux (anneau fin bordant un disque
     sombre). ``max_flat_rings`` borne la fraction d'étoiles brillantes dont
     l'anneau proche a perdu plus de la moitié de son grain (anneau lisse au
-    niveau du ciel). Les motifs ``dark_halos``, ``bright_rings``,
-    ``ring_rebounds`` et ``flat_rings`` sont des artefacts : ils arrêtent la
-    montée du pas. Une
+    niveau du ciel). ``max_chromatic_fringe`` borne l'écart de teinte ajouté
+    au bord des étoiles brillantes (ChromaticFringeProcessor, sans unité) ;
+    0,03 sépare la déconvolution Siril (≤ 0,006) de Richardson-Lucy canal par
+    canal (≥ 0,047 dès 2 itérations, franges visibles). Les motifs
+    ``dark_halos``, ``bright_rings``, ``ring_rebounds``, ``flat_rings`` et
+    ``chromatic_fringes`` sont des artefacts : ils arrêtent la montée du pas.
+    Une
     mesure absente (aucune étoile jugeable) reste UNKNOWN dans les critères,
     sans bloquer.
 
@@ -452,12 +459,16 @@ def assess_quality(
     flat = artifacts.get("max_flat_ring_fraction")
     if flat is not None and flat > max_flat_rings:
         reasons.append("flat_rings")
+    fringe = artifacts.get("max_chromatic_fringe")
+    if fringe is not None and fringe > max_chromatic_fringe:
+        reasons.append("chromatic_fringes")
     if stellar_flux_loss(artifacts)["status"] == "FAIL":
         reasons.append("stellar_flux_loss")
     artifact_failure = any(
         r in reasons
         for r in ("roundness_degraded", "noise_amplification", "stellar_rings", "dark_halos",
-                  "bright_rings", "ring_rebounds", "flat_rings", "stellar_flux_loss")
+                  "bright_rings", "ring_rebounds", "flat_rings", "chromatic_fringes",
+                  "stellar_flux_loss")
     )
     diffuse = artifacts.get('diffuse', {})
     if artifacts.get('stellar_flux', {}).get('blocking') and artifacts['stellar_flux'].get('status') == 'FAIL':
@@ -470,7 +481,7 @@ def assess_quality(
         criteria=quality_criteria(comparison, artifacts, min_gain, max_noise, max_rings,
                                   max_dark_halos, max_bright_rings, max_brightest_ring_sigma,
                                   max_ring_rebounds, max_brightest_rebound_sigma,
-                                  max_flat_rings),
+                                  max_flat_rings, max_chromatic_fringe),
         accepted=not reasons,
         artifact_failure=artifact_failure,
         reasons=reasons,
@@ -485,6 +496,7 @@ def assess_quality(
             max_ring_rebound_fraction=max_ring_rebounds,
             max_brightest_rebound_sigma=max_brightest_rebound_sigma,
             max_flat_ring_fraction=max_flat_rings,
+            max_chromatic_fringe=max_chromatic_fringe,
         ),
     )
 
@@ -622,7 +634,7 @@ def quality_criteria(
     max_noise: float = 1.15, max_rings: float = .1, max_dark_halos: float = .1,
     max_bright_rings: float = .1, max_brightest_ring_sigma: float = .5,
     max_ring_rebounds: float = .1, max_brightest_rebound_sigma: float = .5,
-    max_flat_rings: float = .1,
+    max_flat_rings: float = .1, max_chromatic_fringe: float = .03,
 ) -> JSONReport:
     """Expose PASS/FAIL/UNKNOWN et l’incertitude du gain stellaire par groupes.
 
@@ -677,6 +689,12 @@ def quality_criteria(
             'NO_JUDGEABLE_STAR' if artifacts.get('max_flat_ring_fraction') is None
             else 'FLAT_RING_LIMIT',
             value=artifacts.get('max_flat_ring_fraction'), threshold=max_flat_rings),
+        chromatic_fringes=criterion(
+            'UNKNOWN' if artifacts.get('max_chromatic_fringe') is None
+            else 'PASS' if artifacts['max_chromatic_fringe'] <= max_chromatic_fringe else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('max_chromatic_fringe') is None
+            else 'CHROMATIC_FRINGE_LIMIT',
+            value=artifacts.get('max_chromatic_fringe'), threshold=max_chromatic_fringe),
         diffuse=artifacts.get('diffuse', criterion('UNKNOWN', 'LEGACY_MODE')),
         stellar_flux_loss=stellar_flux_loss(artifacts),
     )

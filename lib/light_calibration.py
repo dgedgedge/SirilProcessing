@@ -565,17 +565,28 @@ class SequenceCalibrationProcessor(processor):
         dark_path: str | None,
         flat_path: str | None,
         stack_params: dict[str, ConfigValue],
+        single_frame: bool = False,
     ) -> list[SirilCommand]:
-        """Construit les appels API de conversion et calibration de la séquence."""
+        """Construit les appels API de conversion et calibration de la séquence.
+
+        Siril refuse ``calibrate`` sur une séquence d'une seule image : le
+        groupe d'une seule pose est calibré par ``calibrate_single`` sur l'image
+        convertie, avec les mêmes options. La sortie ``pp_<séquence>_00001``
+        garde le nom attendu par l'export.
+        """
         process_dir = self.work_dir / "process"
         sequence_dir = self.work_dir / sequence_name
         title, message, calibration_command = self.calibration.build_light_preprocess(
             sequence_name, dark_path=dark_path, flat_path=flat_path)
         logging.info('%s — %s', title, message)
         calibration_call = SirilCommand.from_text(calibration_command)
+        arguments = list(calibration_call.arguments)
         if stack_params.get('drizzle', 'off') != 'off':
-            calibration_call = command(calibration_call.name,
-                                       *(argument for argument in calibration_call.arguments if argument != '-debayer'))
+            arguments = [argument for argument in arguments if argument != '-debayer']
+        if single_frame:
+            calibration_call = command('calibrate_single', f'{sequence_name}_00001', *arguments[1:])
+        else:
+            calibration_call = command(calibration_call.name, *arguments)
         return [command('cd', sequence_dir),
                 command('convert', sequence_name, f'-out={process_dir}'),
                 command('cd', process_dir), calibration_call,
@@ -670,6 +681,7 @@ class SequenceCalibrationProcessor(processor):
             operations = self._generate_commands(
                 sequence_name, str(dark_path) if dark_path else None,
                 str(flat_path) if flat_path else None, stack_params,
+                single_frame=len(light_files) == 1,
             )
             logging.debug("[DRY-RUN] Appels sirilpy prévus:")
             for index, operation in enumerate(operations, 1):
@@ -724,6 +736,7 @@ class SequenceCalibrationProcessor(processor):
                 str(dark_path) if dark_path else None,
                 str(flat_path) if flat_path else None,
                 stack_params,
+                single_frame=len(light_files) == 1,
             )
             logging.info("%s", calibration_stage)
             if dark_path:

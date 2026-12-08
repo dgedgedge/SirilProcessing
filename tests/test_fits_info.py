@@ -219,3 +219,52 @@ def test_gain_tolerance_preserves_strict_groups(
     assert not first.is_equivalent(second)
     assert second.gain_value == gain
     assert second.group_key() == original_key
+
+
+def _calibration_fits(path: Path, offset: object = None, imagetyp: str = "Dark Frame") -> Path:
+    """Écrit un petit FITS de calibration, avec ``OFFSET`` facultatif."""
+    from astropy.io import fits
+    header = fits.Header({
+        "DATE-OBS": "2026-01-04T08:09:49", "EXPTIME": 60.0, "CCD-TEMP": -8.0,
+        "GAIN": 0, "IMAGETYP": imagetyp, "INSTRUME": "TestCamera",
+        "XBINNING": 1, "YBINNING": 1,
+    })
+    if offset is not None:
+        header["OFFSET"] = offset
+    fits.writeto(path, np.zeros((4, 4), np.float32), header, overwrite=True)
+    return path
+
+
+@pytest.mark.parametrize(("offset", "segment"), [(35, "_O35_"), (0, "_O0_"), (None, "_G0_B")])
+def test_offset_is_part_of_group_key(tmp_path: Path, offset: object, segment: str) -> None:
+    """L'offset distingue les groupes ; absent, la clé historique est conservée."""
+    info = FitsInfo(str(_calibration_fits(tmp_path / "dark.fit", offset)))
+
+    assert info.offset() == offset
+    assert segment in info.group_key()
+    assert info.group_key().endswith("_B1x1")
+
+
+def test_offset_mismatch_is_not_equivalent_but_missing_offset_is(tmp_path: Path) -> None:
+    """Offsets différents incompatibles ; un offset absent reste toléré."""
+    light = FitsInfo(str(_calibration_fits(tmp_path / "light.fit", 0, "Light Frame")))
+    dark_35 = FitsInfo(str(_calibration_fits(tmp_path / "d35.fit", 35)))
+    dark_0 = FitsInfo(str(_calibration_fits(tmp_path / "d0.fit", 0)))
+    dark_unknown = FitsInfo(str(_calibration_fits(tmp_path / "dx.fit")))
+
+    assert not light.is_equivalent(dark_35, gain_tolerance=1)
+    assert light.is_equivalent(dark_0, gain_tolerance=1)
+    assert light.is_equivalent(dark_unknown, gain_tolerance=1)
+    assert dark_unknown.is_equivalent(light)
+    assert dark_unknown.offset() is None
+
+
+def test_update_header_writes_offset(tmp_path: Path) -> None:
+    """Le master reçoit l'offset de ses sources."""
+    from astropy.io import fits
+    source = FitsInfo(str(_calibration_fits(tmp_path / "source.fit", 35)))
+    master = FitsInfo(str(_calibration_fits(tmp_path / "master.fit")))
+
+    master.update_header(source)
+
+    assert fits.getheader(tmp_path / "master.fit")["OFFSET"] == 35
