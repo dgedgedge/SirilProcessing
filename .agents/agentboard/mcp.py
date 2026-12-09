@@ -61,7 +61,7 @@ TOOLS: list[dict[str, Any]] = [
          "to": _TEXT, "type": {"type": "string", "enum": list(MESSAGE_TYPES)}}}},
     {"name": "board_delegate",
      "description": (
-         "Choisit le moteur d'une tâche (sans LLM, local, distant) et rend une synthèse. "
+         "Choisit le moteur d'une tâche (sans LLM, Codex, local, distant) et rend une synthèse. "
          "Réponse « remote » : faire la tâche soi-même avec le rôle indiqué. "
          "Tâches : handoff ; commit-message, change-summary (paths?, base?, staged?) ; "
          "analysis (paths, text=question) ; code-prereview (paths) ; doc-prereview "

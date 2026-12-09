@@ -2,7 +2,9 @@
 # Le moteur de la machine (adresse, modèle) est dans ~/.config/agent-board/engine.toml.
 #
 # engines : ordre d'essai. deterministic = sans LLM ; local = moteur local ;
-#   remote = rendre la main à l'assistant, avec le rôle à appliquer.
+#   codex = Codex d'OpenAI, si activé dans [codex] de engine.toml : le contexte
+#   quitte la machine, réservé aux prélectures ; un échec (quota épuisé compris)
+#   passe au moteur suivant ; remote = rendre la main à l'assistant, avec le rôle.
 # Le moteur local n'est utilisé que si `board bench` a validé la tâche pour ce
 #   modèle et cette version de la tâche (empreinte), avec le score min_score.
 # on_busy : remote = rendre la main tout de suite ; defer = reprendre plus tard.
@@ -74,10 +76,10 @@ schema = '''{"type":"object","required":["answer","evidence"],"additionalPropert
 
 [tasks.code-prereview]
 role = "code-reviewer"
-engines = ["local", "remote"]
+engines = ["codex", "local", "remote"]
 context = "files"
 check = "findings"
-on_busy = "defer"
+on_busy = "remote"  # GPU occupé : l'assistant relit
 instructions = """
 Cherche les défauts réels du code fourni : résultat faux, cas limite non traité,
 erreur masquée, ressource non libérée, contradiction avec la docstring. Ignore le
@@ -91,10 +93,10 @@ schema = '''{"type":"object","required":["findings"],"additionalProperties":fals
 
 [tasks.doc-prereview]
 role = "doc-reviewer"
-engines = ["local", "remote"]
+engines = ["codex", "local", "remote"]
 context = "files"
 check = "findings"
-on_busy = "defer"
+on_busy = "remote"  # GPU occupé : l'assistant relit
 instructions = """
 Compare la page Markdown au code fourni. Signale uniquement les affirmations de la
 page contredites par le code : valeur par défaut, nom d'option, unité, chemin,

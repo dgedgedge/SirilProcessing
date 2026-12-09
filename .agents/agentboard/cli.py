@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from . import bench, engine, mcp, views
+from . import bench, codex, engine, mcp, views
 from .checks import MODES, Checks
 from .delegate import Delegation, Request, report as delegation_report
 from .doccheck import check_pages
@@ -262,6 +262,12 @@ def _gpu(repo: Repo) -> int:
     lease = engine.lease_module(repo.root)
     directory = lease.runtime_dir(create=False) if lease else None
     print(f"moteur local : {f'{config.model} ({config.base_url})' if config else 'non configuré'}")
+    try:
+        remote = codex.load()
+        state = f"{remote.model or 'modèle par défaut'} ({remote.binary})" if remote else "désactivé"
+    except engine.EngineError as error:
+        state = f"configuration invalide : {error}"
+    print(f"Codex (contexte envoyé à OpenAI) : {state}")
     if config and lease:
         state = lease.server_sleeping(config.props_url)
         print(f"GPU libéré par le serveur : {'inconnu' if state is None else 'oui' if state else 'non'}")

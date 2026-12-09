@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".agents"))
 
-from agentboard import bench, cli, engine, mcp  # noqa: E402
+from agentboard import bench, cli, codex, engine, mcp  # noqa: E402
 from agentboard.delegate import (Context, Delegation, Request, Result, check, edit, extract,  # noqa: E402
                                  facts, report)
 from agentboard.doccheck import section_span  # noqa: E402
@@ -252,7 +252,7 @@ def test_outcome_rules(delegation: Delegation, configured: Fake) -> None:
     board.outcome(run, "accepted", "")
     with pytest.raises(BoardError, match="déjà"):
         board.outcome(run, "rejected", "x")
-    with pytest.raises(BoardError, match="locale"):
+    with pytest.raises(BoardError, match="déléguée"):
         board.outcome(delegation.run(Request("handoff")).run, "accepted", "")
     with pytest.raises(BoardError):
         board.outcome(99, "accepted", "")
@@ -289,6 +289,7 @@ def test_treatment_preempts_inference(delegation: Delegation, configured: Fake) 
 def test_busy_gpu_defers_then_resumes(
         delegation: Delegation, configured: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
     """GPU réservé : relecture différée, rien n'est envoyé ; reprise ensuite."""
+    delegation.tasks["code-prereview"]["on_busy"] = "defer"  # la politique rend la main
     approve(delegation, "code-prereview")
     request = Request("code-prereview", ("lib/core.py",))
     with gpu_lease.GpuLease():
@@ -477,7 +478,9 @@ def test_policy_is_consistent() -> None:
     for name in delegation.tasks:
         spec = delegation.spec(name)
         assert spec["role"] in roles and spec["on_busy"] in ("remote", "defer")
-        assert set(spec["engines"]) <= {"deterministic", "local", "remote"}
+        assert set(spec["engines"]) <= {"deterministic", "codex", "local", "remote"}
+        if "codex" in spec["engines"]:  # le contexte quitte la machine : prélectures seules
+            assert name.endswith("-prereview") and spec["engines"][0] == "codex"
         if "local" in spec["engines"]:
             assert spec["engines"][-1] == "remote" and name in bench.METHODS
             assert json.loads(spec["schema"])["additionalProperties"] is False
@@ -751,3 +754,154 @@ def test_bench_seeded_section_must_stay_close(
         monkeypatch.setattr(evaluation, "_ask", lambda task, text=text, **options: Result(
             1, "ok", "local", "", {"section": text}))
         assert evaluation.doc_draft()[0][0] == score
+
+
+FAKE_CODEX = """#!{python}
+import json, sys
+from pathlib import Path
+here = Path(__file__).parent
+calls = json.loads((here / "calls.json").read_text()) if (here / "calls.json").exists() else []
+calls.append({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}})
+(here / "calls.json").write_text(json.dumps(calls))
+replies = json.loads((here / "replies.json").read_text())
+reply = replies.pop(0) if replies else {{"findings": []}}
+(here / "replies.json").write_text(json.dumps(replies))
+print(json.dumps({{"type": "thread.started", "thread_id": "x"}}))
+if reply == "quota":
+    message = "You've hit your usage limit. Try again in 3 days."
+    print(json.dumps({{"type": "error", "message": message}}))
+    print(json.dumps({{"type": "turn.failed", "error": {{"message": message}}}}))
+    sys.exit(1)
+text = reply if isinstance(reply, str) else json.dumps(reply)
+print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": text}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 900, "output_tokens": 30}}}}))
+"""
+FINDING = {"findings": [{"file": "lib/core.py", "quote": "return 2 * x",
+                         "problem": "x non numérique : TypeError non signalé"}]}
+
+
+class FakeCodex:
+    """Faux exécutable ``codex`` : réponses programmées, appels conservés."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+
+    @property
+    def replies(self) -> list[Any]:
+        return json.loads((self.folder / "replies.json").read_text())
+
+    @replies.setter
+    def replies(self, values: list[Any]) -> None:
+        (self.folder / "replies.json").write_text(json.dumps(values))
+
+    @property
+    def calls(self) -> list[dict]:
+        path = self.folder / "calls.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+
+@pytest.fixture
+def fake_codex(tmp_path: Path) -> FakeCodex:
+    """Codex activé dans la configuration de la machine, sans moteur local."""
+    folder = tmp_path / "codex"
+    folder.mkdir()
+    script = folder / "codex"
+    script.write_text(FAKE_CODEX.format(python=sys.executable))
+    script.chmod(0o755)
+    (tmp_path / "engine.toml").write_text(
+        f'[codex]\nenabled = true\nbinary = "{script}"\nmodel = "m"\n'
+        '[codex.extra]\nmodel_reasoning_effort = "low"\n')
+    state = FakeCodex(folder)
+    state.replies = []
+    return state
+
+
+def with_local(tmp_path: Path, fake: Fake) -> None:
+    """Ajoute le moteur local à une configuration Codex."""
+    path = tmp_path / "engine.toml"
+    path.write_text(f'base_url = "http://127.0.0.1:{fake.port}/v1"\nmodel = "faux"\n'  # type: ignore[attr-defined]
+                    f"queue_seconds = 0.2\n{path.read_text()}")
+
+
+def prereview(delegation: Delegation) -> Result:
+    """Délègue une prélecture de code."""
+    return delegation.run(Request("code-prereview", ("lib/core.py",)))
+
+
+def test_codex_is_opt_in(delegation: Delegation, tmp_path: Path) -> None:
+    """Sans ``enabled = true`` explicite, Codex n'est jamais lancé."""
+    (tmp_path / "engine.toml").write_text('[codex]\nbinary = "/inexistant"\n')
+    assert codex.load() is None
+    assert prereview(delegation).status == "remote"
+    (tmp_path / "engine.toml").write_text('[codex]\nenabled = true\nbinary = ""\n')
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(codex, "find_binary", lambda: None)
+        result = prereview(delegation)
+    assert result.status == "remote" and "codex : " in result.text and "introuvable" in result.text
+    for line in ('max_seconds = inf', 'extra = { web_search = "live" }'):
+        (tmp_path / "engine.toml").write_text(f'[codex]\nenabled = true\nbinary = "/x"\n{line}\n')
+        with pytest.raises(engine.EngineError):
+            codex.load()
+
+
+def test_codex_prereview_is_isolated_and_audited(
+        delegation: Delegation, fake_codex: FakeCodex) -> None:
+    """Codex isolé, sans bench ; production contrôlée, mesurée et notable."""
+    fake_codex.replies = [FINDING]
+    result = prereview(delegation)
+    assert (result.status, result.engine) == ("ok", "codex") and "tokens Codex" in result.text
+    call = fake_codex.calls[0]
+    argv = call["argv"]
+    for flag in ("--ephemeral", "--ignore-user-config", "--skip-git-repo-check", "--ignore-rules"):
+        assert flag in argv
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
+    assert "shell_tool" in argv and "project_doc_max_bytes=0" in argv
+    assert 'model_reasoning_effort="low"' in argv and argv[argv.index("--model") + 1] == "m"
+    work = Path(argv[argv.index("--cd") + 1])
+    assert work.is_relative_to(delegation.repo.root / codex.WORK_DIR) and not work.exists()
+    assert "return 2 * x" in call["stdin"] and "N'utilise aucun outil" in call["stdin"]
+    row = delegation.board.run(result.run)
+    assert (row["engine"], row["model"], row["prompt_tokens"], row["output_tokens"]) == (
+        "codex", "m", 900, 30)
+    delegation.board.outcome(result.run, "accepted", "")
+    with pytest.raises(BoardError, match="locale"):
+        delegation.apply(result.run)
+
+
+def test_codex_invalid_answer_is_corrected_once(
+        delegation: Delegation, fake_codex: FakeCodex) -> None:
+    """Réponse illisible corrigée une fois ; un constat inventé est écarté."""
+    invented = {"findings": [{"file": "lib/core.py", "quote": "INVENTÉ", "problem": "x"}]}
+    fake_codex.replies = ["{cassé", invented]
+    result = prereview(delegation)
+    assert result.status == "ok" and "écartés" in result.text
+    assert "Corrige" in fake_codex.calls[1]["stdin"]
+    fake_codex.replies = ["{cassé", "{cassé"]
+    assert prereview(delegation).status == "invalid"
+
+
+def test_exhausted_codex_falls_back_to_local_then_assistant(
+        delegation: Delegation, fake_codex: FakeCodex, fake: Fake, tmp_path: Path) -> None:
+    """Quota épuisé : moteur local validé ; GPU occupé : l'assistant, sans différer."""
+    with_local(tmp_path, fake)
+    approve(delegation, "code-prereview")
+    fake_codex.replies = ["quota"]
+    fake.replies = [FINDING]
+    result = prereview(delegation)
+    assert (result.status, result.engine) == ("ok", "local") and len(fake.requests) == 1
+    fake_codex.replies = ["quota"]
+    with gpu_lease.GpuLease():
+        result = prereview(delegation)
+    assert result.status == "remote" and "codex : quota épuisé" in result.text
+    assert "GPU" in result.text and len(fake.requests) == 1
+
+
+def test_codex_events_are_parsed() -> None:
+    """Dernier message, tokens et échec lus dans le flux JSONL."""
+    lines = [{"type": "item.completed", "item": {"type": "agent_message", "text": "a"}},
+             {"type": "item.completed", "item": {"type": "agent_message", "text": "b"}},
+             {"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 2}}]
+    text, reply, failure = codex.parse("\n".join(map(json.dumps, lines)) + "\nbruit\n")
+    assert (text, reply.prompt_tokens, reply.output_tokens, failure) == ("b", 5, 2, "")
+    failed = json.dumps({"type": "turn.failed", "error": {"message": "refus"}})
+    assert codex.parse(failed)[2] == "refus"
