@@ -341,3 +341,28 @@ def test_aliased_reference_shares_sealed_maps_under_copy_path(tmp_path: Path) ->
     args = argparse.Namespace(_quality_reference=alias)
     assert reference_for(snapshot, args) is alias
     assert reference_for(source, argparse.Namespace(_quality_reference=reference)) is reference
+
+
+@pytest.mark.parametrize(
+    ("radesys", "after_radesys", "rejected"),
+    [("ICRS", "ICRS", False), ("FK5", "FK5", True), ("ICRS", "FK5", True)],
+)
+def test_metadata_ignores_equinox_only_in_icrs(
+    tmp_path: Path, radesys: str, after_radesys: str, rejected: bool,
+) -> None:
+    """EQUINOX retiré : sans effet en ICRS, modification du WCS en FK5."""
+    from astropy.io import fits as _fits
+    from lib.restoration_quality import QualityReference
+
+    data = np.zeros((4, 4), np.float32)
+    before = _fits.Header({"CTYPE1": "RA---TAN", "RADESYS": radesys, "EQUINOX": 2000.0})
+    after = _fits.Header({"CTYPE1": "RA---TAN", "RADESYS": after_radesys})
+    source, candidate = tmp_path / "source.fits", tmp_path / "candidate.fits"
+    _fits.writeto(source, data, before)
+    _fits.writeto(candidate, data, after)
+
+    if rejected:
+        with pytest.raises(ValueError, match="WCS"):
+            QualityReference.validate_metadata(source, candidate)
+    else:
+        QualityReference.validate_metadata(source, candidate)

@@ -500,6 +500,13 @@ class QualityReference:
                 )
             )
         }
+        # EQUINOX ne s'applique qu'aux repères FK4/FK5 : en ICRS, Siril peut le
+        # retirer sans changer la solution astrométrique.
+        if all(
+            str(header.get("RADESYS", "")).strip().upper() == "ICRS"
+            for header in (before, after)
+        ):
+            keys.discard("EQUINOX")
         if any(before.get(key) != after.get(key) for key in keys):
             raise ValueError("Orientation, WCS ou unités modifiés par le moteur")
         with fits.open(source) as original, fits.open(candidate) as changed:
