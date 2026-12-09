@@ -19,7 +19,7 @@ import time
 import tomllib
 from typing import Any
 
-from . import engine
+from . import codex, engine
 from .delegate import CASES, CASES_FILE, Delegation, Request, Result
 from .doccheck import section_span
 from .repo import Repo
@@ -53,8 +53,11 @@ class Bench:
         shutil.copy(self.project / "lib/gpu_lease.py", self.root / "lib/gpu_lease.py")
         self._git("init", "-q", "-b", "main")
         self.board = Board(directory / "data", "bench/main")
+        # Seul le moteur local est évalué : Codex, s'il précède, est retiré.
+        tasks = {name: {**spec, "engines": [e for e in spec["engines"] if e != codex.NAME]}
+                 for name, spec in source.tasks.items()}
         self.delegation = Delegation(Repo(self.root), self.board, {
-            "defaults": source.defaults, "tasks": source.tasks})
+            "defaults": source.defaults, "tasks": tasks})
         self._commit()
 
     def _git(self, *args: str) -> None:

@@ -905,3 +905,19 @@ def test_codex_events_are_parsed() -> None:
     assert (text, reply.prompt_tokens, reply.output_tokens, failure) == ("b", 5, 2, "")
     failed = json.dumps({"type": "turn.failed", "error": {"message": "refus"}})
     assert codex.parse(failed)[2] == "refus"
+
+
+def test_bench_evaluates_the_local_engine_only(
+        delegation: Delegation, fake_codex: FakeCodex, fake: Fake, tmp_path: Path) -> None:
+    """Codex activé : le banc interroge le moteur local, jamais Codex."""
+    with_local(tmp_path, fake)
+    folder = tmp_path / "banc"
+    folder.mkdir()
+    runner = bench.Bench(delegation, folder)
+    assert runner.delegation.spec("code-prereview")["engines"] == ["local", "remote"]
+    assert delegation.spec("code-prereview")["engines"][0] == "codex"
+    runner._write("lib/core.py", "LIMIT = 10\n")
+    runner._commit()
+    fake.replies = [{"findings": []}]
+    result = runner.delegation.run(Request("code-prereview", ("lib/core.py",)), trial=True)
+    assert result.engine == "local" and not fake_codex.calls
