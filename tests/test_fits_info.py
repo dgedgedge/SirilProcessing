@@ -268,3 +268,40 @@ def test_update_header_writes_offset(tmp_path: Path) -> None:
     master.update_header(source)
 
     assert fits.getheader(tmp_path / "master.fit")["OFFSET"] == 35
+
+
+def _noisy_dark(path: Path, level: float, noise: float, ramp: float = 0.0,
+                leak: float = 0.0, size: int = 512) -> str:
+    """Dark synthétique : niveau, bruit de pixel, rampe et fuite d'angle en ADU."""
+    from astropy.io import fits
+    rng = np.random.default_rng(7)
+    data = rng.normal(level, noise, (size, size))
+    data += np.linspace(0.0, ramp, size)[None, :]
+    data[: size // 4, : size // 4] += leak
+    header = fits.Header({
+        "IMAGETYP": "dark", "EXPTIME": 10.0, "CCD-TEMP": -6.0, "GAIN": 400,
+        "OFFSET": 35, "INSTRUME": "TestCamera", "DATE-OBS": "2026-12-09T14:00:00",
+    })
+    fits.writeto(path, np.clip(data, 0, 65535).astype(np.uint16), header)
+    return str(path)
+
+
+def test_high_gain_dark_is_valid_despite_noise(tmp_path: Path) -> None:
+    """Bruit de lecture fort face à un offset faible : dark uniforme accepté."""
+    info = FitsInfo(_noisy_dark(tmp_path / "g400.fit", level=184, noise=71))
+
+    is_valid, reason = info.is_valid_dark()
+
+    assert is_valid, reason
+    assert info.analyze_image_statistics()["background_variation"] < 0.2
+
+
+@pytest.mark.parametrize(("ramp", "leak"), [(60.0, 0.0), (0.0, 10.0)])
+def test_light_leak_or_gradient_is_rejected(tmp_path: Path, ramp: float, leak: float) -> None:
+    """Gradient ou fuite d'angle de l'ordre du bruit : dark refusé, quel que soit le gain."""
+    info = FitsInfo(_noisy_dark(tmp_path / "leak.fit", level=144, noise=6, ramp=ramp, leak=leak))
+
+    is_valid, reason = info.is_valid_dark()
+
+    assert not is_valid
+    assert "Non-uniform background" in reason

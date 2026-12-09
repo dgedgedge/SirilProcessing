@@ -42,10 +42,8 @@ class DarkLib:
         "report": False,
         "max_hot_pixels_percent": 1.0,
         "input_dirs": None,
-        "min_median_for_tests": 10.0,
         "max_median_adu": 200.0,
-        "max_mad_factor": 0.15,
-        "max_central_dispersion": 0.4,
+        "max_background_variation": 0.5,
     }
 
     @classmethod
@@ -212,13 +210,6 @@ class DarkLib:
             help="Désactive la génération du rapport détaillé.",
         )
         parser.add_argument(
-            "--min-median-for-tests",
-            dest="min_median_for_tests",
-            type=float,
-            default=defaults["min_median_for_tests"],
-            help="Seuil minimal de médiane (en ADU) au-dessus duquel les tests de robustesse (MAD/median et dispersion centrale) sont effectués lors de la validation des darks. (Défaut: 10.0 ADU)",
-        )
-        parser.add_argument(
             "--max-median-adu",
             dest="max_median_adu",
             type=float,
@@ -233,18 +224,11 @@ class DarkLib:
             help="TEST 2: Pourcentage maximal acceptable de pixels chauds (définis comme mean + 3×std). Au-delà de ce seuil, le dark est rejeté car il contient probablement des étoiles ou de la lumière. (Défaut: 1.0%%)",
         )
         parser.add_argument(
-            "--max-mad-factor",
-            dest="max_mad_factor",
+            "--max-background-variation",
+            dest="max_background_variation",
             type=float,
-            default=defaults["max_mad_factor"],
-            help="TEST 3: Facteur maximal acceptable pour le ratio MAD/médiane (bruit relatif robuste). Ce test n'est effectué que si médiane > min_median_for_tests. Un ratio élevé indique une illumination non uniforme ou un gradient. (Défaut: 0.15)",
-        )
-        parser.add_argument(
-            "--max-central-dispersion",
-            dest="max_central_dispersion",
-            type=float,
-            default=defaults["max_central_dispersion"],
-            help="TEST 4: Dispersion centrale maximale acceptable, calculée comme (p90-p10)/médiane. Ce test n'est effectué que si médiane > min_median_for_tests. Une dispersion élevée indique une illumination variable. (Défaut: 0.4)",
+            default=defaults["max_background_variation"],
+            help="TEST 3: Écart maximal du fond entre les blocs d'une grille 16×16 (p95-p5 des médianes de blocs), en fraction du bruit des pixels (1,4826×MAD). Insensible au gain et à l'offset ; un écart élevé indique une fuite de lumière ou un gradient. (Défaut: 0.5)",
         )
 
     parameter_persistence = dict.fromkeys(
@@ -258,11 +242,9 @@ class DarkLib:
         "input_dirs",
     }
     legacy_parameters = {
-        "min_median_for_tests",
         "max_median_adu",
         "max_hot_pixels_percent",
-        "max_mad_factor",
-        "max_central_dispersion",
+        "max_background_variation",
     }
 
     def __init__(
@@ -314,18 +296,14 @@ class DarkLib:
         )
 
         # Paramètres de validation des darks
-        self.min_median_for_tests = config.get(
-            "min_median_for_tests", defaults["min_median_for_tests"]
-        )
         self.max_median_adu = config.get(
             "max_median_adu", defaults["max_median_adu"]
         )
         self.max_hot_pixels_percent = config.get(
             "max_hot_pixels_percent", defaults["max_hot_pixels_percent"]
         )
-        self.max_mad_factor = config.get("max_mad_factor", defaults["max_mad_factor"])
-        self.max_central_dispersion = config.get(
-            "max_central_dispersion", defaults["max_central_dispersion"]
+        self.max_background_variation = config.get(
+            "max_background_variation", defaults["max_background_variation"]
         )
 
         self.force_recalc = force_recalc
@@ -599,9 +577,7 @@ class DarkLib:
                 is_valid, reason = info.is_valid_dark(
                     max_median_adu=self.max_median_adu,
                     max_hot_pixels_percent=self.max_hot_pixels_percent,
-                    max_mad_factor=self.max_mad_factor,
-                    max_central_dispersion=self.max_central_dispersion,
-                    min_median_for_tests=self.min_median_for_tests,
+                    max_background_variation=self.max_background_variation,
                 )
                 if not is_valid:
                     logging.warning(
@@ -997,7 +973,7 @@ class DarkLib:
                             f"     Médiane: {stats['median']:.1f} ADU, MAD: {stats['mad']:.1f}"
                         )
                         print(
-                            f"     MAD/median: {stats['mad_ratio']:.3f}, Pixels chauds: {stats['hot_pixels_percent_std']:.2f}%"
+                            f"     Écart du fond / bruit : {stats['background_variation']:.3f}, Pixels chauds: {stats['hot_pixels_percent_std']:.2f}%"
                         )
 
         # Statistiques globales
