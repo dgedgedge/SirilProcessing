@@ -265,10 +265,11 @@ def test_generate_siril_script_rebuilds_calibrated_sequence(tmp_path):
 
 
 def test_single_frame_group_uses_calibrate_single_on_converted_image(tmp_path):
+    """Image nommée avec son extension : le point de « T0.0 » n'en tient pas lieu pour Siril."""
     calibration = SequenceCalibrationProcessor(Mock(), tmp_path / "work")
 
     operations = calibration._generate_commands(
-        sequence_name="light_seq",
+        sequence_name="light_T0.0_E60",
         dark_path="/darks/master_dark.fit",
         flat_path="/flats/master_flat.fit",
         stack_params={"drizzle": "on"},
@@ -278,7 +279,7 @@ def test_single_frame_group_uses_calibrate_single_on_converted_image(tmp_path):
     calibrate = operations[3]
     assert calibrate.name == "calibrate_single"
     assert calibrate.arguments == (
-        "light_seq_00001", "-dark=/darks/master_dark.fit",
+        "light_T0.0_E60_00001.fits", "-dark=/darks/master_dark.fit",
         "-flat=/flats/master_flat.fit", "-cc=dark", "-cfa", "-equalize_cfa",
     )
     assert operations[1].name == "convert"

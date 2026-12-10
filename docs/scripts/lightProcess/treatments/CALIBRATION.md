@@ -125,9 +125,11 @@ décision de stacking. Une calibration RGB en cache peut donc nécessiter une
 reconstruction si les sources sont CFA et que le mode demande le CFA natif.
 
 Siril refuse `calibrate` sur une séquence d'une seule image. Un groupe d'une
-seule pose est donc calibré par `calibrate_single <séquence>_00001` sur l'image
-convertie, avec les mêmes arguments ; la sortie `pp_<séquence>_00001` garde le
-nom attendu par l'export.
+seule pose est donc calibré par `calibrate_single <séquence>_00001.fits` sur
+l'image convertie, avec les mêmes arguments ; la sortie `pp_<séquence>_00001`
+garde le nom attendu par l'export. L'extension est indispensable : le nom du
+groupe contient la température (`T0.0`, `T-10.0`), et sans extension Siril
+prend ce point pour celui d'une extension, puis ne trouve pas l'image.
 
 ## Export
 
