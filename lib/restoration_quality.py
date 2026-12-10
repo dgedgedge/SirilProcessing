@@ -8,6 +8,7 @@ Siril (entiers normalisés, flottants conservés), sans modifier les images.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import logging
 from pathlib import Path
@@ -282,6 +283,17 @@ class QualityReference:
         """Partage les cartes en lecture seule entre contextes d’exécution."""
         return self
 
+    def aliased(self, path: Path | str) -> QualityReference:
+        """Même référence, scellée, pour une copie octet pour octet de son image.
+
+        Les cartes sont partagées ; seul le chemin change, pour que
+        reference_for la reconnaisse sur la copie. L'appelant garantit l'identité
+        des fichiers : aucune relecture n'est faite ici.
+        """
+        alias = copy.copy(self)
+        object.__setattr__(alias, "path", Path(path).resolve())
+        return alias
+
     def _local_maps(
         self, plane: np.ndarray, excluded: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -488,6 +500,13 @@ class QualityReference:
                 )
             )
         }
+        # EQUINOX ne s'applique qu'aux repères FK4/FK5 : en ICRS, Siril peut le
+        # retirer sans changer la solution astrométrique.
+        if all(
+            str(header.get("RADESYS", "")).strip().upper() == "ICRS"
+            for header in (before, after)
+        ):
+            keys.discard("EQUINOX")
         if any(before.get(key) != after.get(key) for key in keys):
             raise ValueError("Orientation, WCS ou unités modifiés par le moteur")
         with fits.open(source) as original, fits.open(candidate) as changed:

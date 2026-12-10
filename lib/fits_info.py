@@ -33,6 +33,7 @@ class FitsInfo:
         self.exptime_value: float = None
         self.temperature_value: float = None
         self.gain_value: float = None
+        self.offset_value: int | None = None
         self.imagetyp_value: str = None
         self.camera_value: str = None
         self.xbinning_value = None
@@ -92,6 +93,7 @@ class FitsInfo:
                 if self.header.get("GAIN") is not None
                 else None
             )
+            self.offset_value = self._parse_offset(self.header.get("OFFSET"))
             self.imagetyp_value = (
                 (self.header.get("IMAGETYP") or "").strip().lower()
                 if self.header.get("IMAGETYP")
@@ -197,6 +199,21 @@ class FitsInfo:
         """Retourne le gain numérique enregistré par la caméra, ou None."""
         return self.gain_value
 
+    def offset(self) -> int | None:
+        """Retourne l'offset (``OFFSET``) arrondi à l'entier, ou None s'il manque."""
+        return self.offset_value
+
+    @staticmethod
+    def _parse_offset(value: object) -> int | None:
+        """Convertit ``OFFSET`` en entier ; valeur absente ou illisible : None."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return int(round(number)) if np.isfinite(number) else None
+
     def camera(self) -> str:
         """Retourne le nom normalisé de la caméra, ou None si inconnu."""
         return self.camera_value
@@ -232,7 +249,8 @@ class FitsInfo:
     def group_key(self, temperature_precision: float = 0.5) -> str:
         """
         Retourne la clé de groupement pour cet objet FitsInfo sous forme de chaîne.
-        Format: "TEMP_EXPTIME_GAIN_CAMERA_BINNING"
+        Format: "CAMERA_T<temp>_E<pose>_G<gain>_O<offset>_B<binning>". Le
+        segment ``_O<offset>`` est omis quand l'en-tête n'a pas d'``OFFSET``.
 
         Args:
             temperature_precision: Pas d'arrondi de la température en °C (défaut : 0.5)
@@ -255,8 +273,14 @@ class FitsInfo:
             formatted_gain = str(rounded_gain)
             formatted_camera = self.camera()
             formatted_binning = self.binning()
+            formatted_offset = (
+                f"_O{self.offset_value}" if self.offset_value is not None else ""
+            )
 
-            return f"{formatted_camera}_T{formatted_temp}_E{formatted_exp}_G{formatted_gain}_B{formatted_binning}"
+            return (
+                f"{formatted_camera}_T{formatted_temp}_E{formatted_exp}"
+                f"_G{formatted_gain}{formatted_offset}_B{formatted_binning}"
+            )
         else:
             return None
 
@@ -280,8 +304,9 @@ class FitsInfo:
         Returns
         -------
         bool
-            Compatibilité de caméra, température, exposition, gain, binning
-            et STACKCMD lorsque cette commande est présente des deux côtés.
+            Compatibilité de caméra, température, exposition, gain, binning,
+            puis d'offset et de STACKCMD lorsque ces valeurs sont présentes
+            des deux côtés.
         """
         if not isinstance(other, FitsInfo):
             return False
@@ -294,6 +319,8 @@ class FitsInfo:
         # métadonnées sources ni la définition des groupes de bibliothèque.
         comparison = copy.copy(other)
         comparison.gain_value = self.gain_value
+        if self.offset_value is None or other.offset_value is None:
+            comparison.offset_value = self.offset_value
         if self.group_key(temperature_precision) != comparison.group_key(
             temperature_precision
         ):
@@ -380,6 +407,8 @@ class FitsInfo:
                     "YBINNING": source_info.ybinning_value,
                     "BINNING": source_info.binning(),
                 }
+                if source_info.offset_value is not None:
+                    updates["OFFSET"] = source_info.offset_value
 
                 # Ajouter le nombre de darks utilisés si défini
                 if self.ndarks_value is not None:
@@ -497,17 +526,7 @@ class FitsInfo:
                 iqr = stats["p75"] - stats["p25"]
                 stats["iqr"] = float(iqr)
 
-                # Calculer les ratios robustes pour validation
-                if stats["median"] > 0:
-                    stats["mad_ratio"] = float(
-                        mad / stats["median"]
-                    )  # Bruit relatif robuste
-                    stats["central_dispersion"] = float(
-                        (stats["p90"] - stats["p10"]) / stats["median"]
-                    )  # Dispersion centrale robuste
-                else:
-                    stats["mad_ratio"] = 0.0
-                    stats["central_dispersion"] = 0.0
+                stats.update(self.background_uniformity(data, mad))
 
                 # Calculer le pourcentage de pixels "chauds" basé sur mean + n×std (méthode classique)
                 # Seuil : mean + 3×std (détection standard des outliers en traitement d'image)
@@ -623,23 +642,74 @@ class FitsInfo:
             logging.error(f"Error calculating plane regression: {e}")
             return None
 
+    BACKGROUND_GRID = 16
+
+    @classmethod
+    def background_uniformity(cls, data: np.ndarray, mad: float) -> dict[str, float]:
+        """Mesure l'écart du fond à grande échelle, rapporté au bruit des pixels.
+
+        L'image est découpée en une grille fixe de 16 × 16 blocs, indépendante
+        de sa taille. L'écart ``p95 - p5`` des médianes de blocs révèle une
+        fuite de lumière ou un gradient ; il est divisé par le bruit des pixels
+        (``1,4826 × MAD``), au moins égal au pas de quantification. Une médiane
+        de bloc est arrondie au pas de quantification : un pas d'écart peut
+        venir de ce seul arrondi, il est retiré avant la division. Sans ce
+        retrait, un dark uniforme à bruit de quelques pas (faible gain, pose
+        courte) atteindrait 0,674 et serait rejeté. Le rapport ne dépend ni du
+        gain ni de l'offset. ``background_sampling`` est l'écart
+        p95 - p5 attendu du seul bruit pour des blocs de cette taille
+        (3,29 × 1,2533 / √n) : il est ajouté au seuil et devient négligeable sur
+        une image complète.
+
+        Parameters
+        ----------
+        data : np.ndarray
+            Plan d'image 2D (les axes précédents éventuels sont ignorés).
+        mad : float
+            Écart absolu médian de l'image.
+
+        Returns
+        -------
+        dict[str, float]
+            ``pixel_noise``, ``background_spread`` (écart brut, en ADU),
+            ``background_variation`` (écart moins un pas, rapporté au bruit) et
+            ``background_sampling``.
+        """
+        plane = data.reshape(-1, *data.shape[-2:])[0]
+        grid = cls.BACKGROUND_GRID
+        block_height, block_width = plane.shape[0] // grid, plane.shape[1] // grid
+        if block_height == 0 or block_width == 0:
+            return {"pixel_noise": 1.4826 * mad, "background_spread": 0.0,
+                    "background_variation": 0.0, "background_sampling": 0.0}
+        cropped = plane[: block_height * grid, : block_width * grid]
+        blocks = np.median(
+            cropped.reshape(grid, block_height, grid, block_width)
+            .swapaxes(1, 2).reshape(grid, grid, -1),
+            axis=2,
+        )
+        spread = float(np.percentile(blocks, 95) - np.percentile(blocks, 5))
+        levels = np.unique(plane[::4, ::4])
+        steps = np.diff(levels)
+        quantum = float(steps.min()) if steps.size else 1.0
+        noise = max(1.4826 * mad, quantum)
+        return {"pixel_noise": float(1.4826 * mad), "background_spread": spread,
+                "background_variation": max(spread - quantum, 0.0) / noise,
+                "background_sampling": 3.29 * 1.2533 / np.sqrt(block_height * block_width)}
+
     def is_valid_dark(
         self,
         max_median_adu: float = 200.0,
         max_hot_pixels_percent: float = 1.0,
-        max_mad_factor: float = 0.15,  # MAD/median pour bruit relatif robuste
-        max_central_dispersion: float = 0.4,  # (p90-p10)/median pour dispersion centrale robuste
-        min_median_for_tests: float = 10.0,
-    ) -> tuple[bool, str]:  # Seuil minimal de médiane pour activer les tests robustes
+        max_background_variation: float = 0.5,
+    ) -> tuple[bool, str]:
         """
         Vérifie si l'image est un dark valide (capot fermé) en analysant ses statistiques.
 
         Args:
             max_median_adu: Médiane maximale acceptable (ADU)
             max_hot_pixels_percent: Pourcentage maximal de pixels chauds acceptables (mean + 3×std)
-            max_mad_factor: Facteur maximal acceptable pour MAD/median (bruit relatif robuste)
-            max_central_dispersion: Facteur maximal pour (p90-p10)/median (dispersion centrale robuste)
-            min_median_for_tests: Seuil minimal de médiane au-dessus duquel les tests de robustesse sont effectués (défaut: 10.0 ADU)
+            max_background_variation: Écart maximal du fond entre blocs, en
+                fraction du bruit des pixels (voir ``background_uniformity``)
 
         Returns:
             tuple: (is_valid, reason) - True si valide, sinon False avec raison
@@ -665,23 +735,16 @@ class FitsInfo:
                 f"Too many hot pixels: {stats['hot_pixels_percent_std']:.2f}% > {max_hot_pixels_percent}% (probable stars/light)",
             )
 
-        # Test 3: Bruit relatif robuste - MAD/median
-        if stats["median"] > min_median_for_tests and stats["mad"] > 0:
-            mad_ratio = stats["mad"] / stats["median"]
-            if mad_ratio > max_mad_factor:
-                return (
-                    False,
-                    f"High relative noise: MAD/median ({stats['median']}) = {mad_ratio:.3f} > {max_mad_factor} (non-uniform illumination or gradient)",
-                )
-
-        # Test 4: Dispersion centrale robuste - (p90-p10)/median
-        if stats["median"] > min_median_for_tests:
-            central_dispersion = (stats["p90"] - stats["p10"]) / stats["median"]
-            if central_dispersion > max_central_dispersion:
-                return (
-                    False,
-                    f"High central dispersion: (p90-p10)/median ({stats['median']}) = {central_dispersion:.3f} > {max_central_dispersion} (variable illumination)",
-                )
+        # Test 3: Fond non uniforme (fuite de lumière, gradient), indépendant du gain
+        limit = max_background_variation + stats["background_sampling"]
+        if stats["background_variation"] > limit:
+            return (
+                False,
+                f"Non-uniform background: block median spread {stats['background_spread']:.1f} ADU"
+                f" = {stats['background_variation']:.3f} × pixel noise"
+                f" ({stats['pixel_noise']:.1f} ADU) > {limit:.3f}"
+                " (light leak or gradient)",
+            )
 
         return True, "Valid dark frame"
 

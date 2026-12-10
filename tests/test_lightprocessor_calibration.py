@@ -1,4 +1,5 @@
 from lib.siril_api import format_commands as _format_commands, SirilCommand as _SirilCommand
+import argparse
 from argparse import Namespace
 import importlib.util
 from pathlib import Path
@@ -263,6 +264,26 @@ def test_generate_siril_script_rebuilds_calibrated_sequence(tmp_path):
     assert "stack r_pp_light_seq" not in script
 
 
+def test_single_frame_group_uses_calibrate_single_on_converted_image(tmp_path):
+    calibration = SequenceCalibrationProcessor(Mock(), tmp_path / "work")
+
+    operations = calibration._generate_commands(
+        sequence_name="light_seq",
+        dark_path="/darks/master_dark.fit",
+        flat_path="/flats/master_flat.fit",
+        stack_params={"drizzle": "on"},
+        single_frame=True,
+    )
+
+    calibrate = operations[3]
+    assert calibrate.name == "calibrate_single"
+    assert calibrate.arguments == (
+        "light_seq_00001", "-dark=/darks/master_dark.fit",
+        "-flat=/flats/master_flat.fit", "-cc=dark", "-cfa", "-equalize_cfa",
+    )
+    assert operations[1].name == "convert"
+
+
 def test_generate_flat_master_script_stacks_calibrated_sequence_without_reconvert(tmp_path):
     processor = MasterFlatProcessor(
         Mock(),
@@ -459,7 +480,7 @@ def test_stack_selection_only_after_registration(tmp_path, monkeypatch, method, 
                 assert 'seqapplyreg' not in script_content
                 assert '\nregister ' not in script_content
                 assert '-maximize' not in script_content
-                stack_method = 'median' if method == 'median' else 'rej 3.0 3.0'
+                stack_method = 'median' if method == 'median' else 'rej w 3.0 5.0'
                 assert f'stack r_r_target_name_ {stack_method} -output_norm -out=' in script_content
                 report = json.loads((tmp_path/'out/target_name_combined.drizzle.json').read_text())
                 assert report['quality_selection']['independent_retained'] == retained
@@ -561,6 +582,69 @@ def test_stacking_processor_force_cleans_previous_artifacts(tmp_path):
         force_stacking=True,
     )
     assert result is None
+
+
+@pytest.mark.parametrize("params, expected", [
+    ({"rejection": "sigma", "rejection_low": 3.0, "rejection_high": 4.0}, ("s", "3.0", "4.0")),
+    ({"rejection": "linear", "rejection_low": 2.0, "rejection_high": 2.5}, ("l", "2.0", "2.5")),
+    ({"rejection": "winsor", "rejection_low": 3.0, "rejection_high": 5.0}, ("w", "3.0", "5.0")),
+    ({"rejection": "percentile", "rejection_low": 0.2, "rejection_high": 0.1}, ("p", "0.2", "0.1")),
+    ({}, ("w", "3.0", "5.0")),
+])
+def test_stack_command_passes_rejection_type_and_thresholds(tmp_path, monkeypatch, params, expected):
+    """La méthode choisie atteint Siril ; défaut winsorisé 3/5 contre l'anneau sombre (#68)."""
+    import lib.drizzle
+
+    sources = [tmp_path / "a.fits", tmp_path / "b.fits"]
+    for source in sources:
+        _write_fits_frame(source, "Light")
+    captured = []
+    monkeypatch.setattr(lib.drizzle, "run_stack",
+                        lambda *args, **kwargs: captured.append(args[8]) or False)
+
+    SessionStackingProcessor(siril=Mock()).stack_outputs(
+        sources, tmp_path / "out", tmp_path / "work", "M33", {"method": "average", **params})
+
+    assert captured[0].name == "stack"
+    assert tuple(str(value) for value in captured[0].arguments[1:5]) == ("rej", *expected)
+
+
+def test_stack_command_refuses_unknown_rejection_type(tmp_path, monkeypatch):
+    """Un nom de rejet inconnu n'est pas remplacé en silence par le défaut de Siril."""
+    import lib.drizzle
+
+    sources = [tmp_path / "a.fits", tmp_path / "b.fits"]
+    for source in sources:
+        _write_fits_frame(source, "Light")
+    monkeypatch.setattr(lib.drizzle, "run_stack", Mock(return_value=False))
+
+    with pytest.raises(ValueError, match="Méthode de rejet inconnue"):
+        SessionStackingProcessor(siril=Mock()).stack_outputs(
+            sources, tmp_path / "out", tmp_path / "work", "M33",
+            {"method": "average", "rejection": "gesd"})
+    lib.drizzle.run_stack.assert_not_called()
+
+
+@pytest.mark.parametrize("flags, valid", [
+    (["--rejection-method", "percentile"], False),
+    (["--rejection-method", "percentile", "--rejection-param1", "0.2",
+      "--rejection-param2", "0.1"], True),
+    (["--rejection-method", "percentile", "--stack-method", "median"], True),
+    ([], True),
+])
+def test_stack_parameters_refuse_percentile_thresholds_siril_rejects(tmp_path, flags, valid):
+    """Seuils percentile hors de ]0, 1] : refus avant la calibration, pas dans Siril."""
+    from lib.config import Config
+
+    config = Config(tmp_path / "settings.json")
+    parser = argparse.ArgumentParser()
+    config.register(SessionStackingProcessor, parser)
+    args = config.parse_args(parser, flags)
+    if valid:
+        assert SessionStackingProcessor.stack_parameters(args)["rejection_high"] == args.rejection_param2
+    else:
+        with pytest.raises(ValueError, match="compris entre 0 et 1"):
+            SessionStackingProcessor.stack_parameters(args)
 
 
 def test_stacking_processor_rebuilds_transient_stack_dirs(tmp_path):
@@ -882,7 +966,8 @@ def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) 
 @pytest.mark.parametrize(
     "local_case", ["matching", "exposure", "temperature", "light", "invalid",
                    "multiple", "empty", "non_fits", "disabled", "gain",
-                   "camera", "binning", "stackcmd", "gain_lower", "gain_higher"],
+                   "camera", "binning", "stackcmd", "gain_lower", "gain_higher",
+                   "offset"],
 )
 def test_local_dark_selection_and_library_fallback(
     tmp_path: Path, local_case: str,
@@ -903,7 +988,7 @@ def test_local_dark_selection_and_library_fallback(
             temperature=0.0 if local_case == "temperature" else -10.0,
         )
     if local_case in ("gain", "camera", "binning", "stackcmd",
-                      "gain_lower", "gain_higher"):
+                      "gain_lower", "gain_higher", "offset"):
         key, value = {
             "gain": ("GAIN", 200),
             "gain_lower": ("GAIN", 124),
@@ -911,9 +996,13 @@ def test_local_dark_selection_and_library_fallback(
             "camera": ("INSTRUME", "OtherCamera"),
             "binning": ("XBINNING", 2),
             "stackcmd": ("STACKCMD", "different"),
+            "offset": ("OFFSET", 35),
         }[local_case]
         with fits.open(dark, mode="update") as hdus:
             hdus[0].header[key] = value
+        if local_case == "offset":
+            with fits.open(light, mode="update") as hdus:
+                hdus[0].header["OFFSET"] = 0
         if local_case == "stackcmd":
             with fits.open(light, mode="update") as hdus:
                 hdus[0].header["STACKCMD"] = "reference"
@@ -942,3 +1031,177 @@ def test_local_dark_selection_and_library_fallback(
     if local_case == "disabled":
         expected = None
     assert treatment.find_matching_master_dark(FitsInfo(str(light))) == expected
+
+
+def test_missing_dark_warning_reports_offset(tmp_path: Path, caplog) -> None:
+    """Un dark d'offset différent est refusé et l'avertissement cite l'offset."""
+    from lib.fits_info import FitsInfo
+
+    (tmp_path / "light").mkdir()
+    light = tmp_path / "light" / "light.fit"
+    _write_fits_frame(light, "Light")
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    library = tmp_path / "library"
+    library.mkdir()
+    _write_fits_frame(library / "master.fit", "Dark")
+    with fits.open(library / "master.fit", mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 35
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    treatment = LightProcessor(
+        tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+        calibration_processor=calibration,
+    )
+
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) is None
+    assert "Offset=0" in caplog.text
+
+
+def _legacy_calibrated_dir(root: Path, offsets: list[object]) -> tuple[Path, Path]:
+    """Dossier calibré nommé sans offset, et son nom attendu avec la clé actuelle."""
+    from lib.fits_info import FitsInfo
+    root.mkdir(parents=True, exist_ok=True)
+    reference = root / "reference.fit"
+    _write_fits_frame(reference, "Light")
+    legacy_key = FitsInfo(str(reference)).group_key()
+    with fits.open(reference, mode="update") as hdul:
+        hdul[0].header["OFFSET"] = 35
+    current_key = FitsInfo(str(reference)).group_key()
+    reference.unlink()
+    legacy = root / f"20260913_e180_{legacy_key}_calibrated"
+    legacy.mkdir()
+    for index, offset in enumerate(offsets, 1):
+        path = legacy / f"pp_light_{legacy_key}_{index:05d}.fit"
+        _write_fits_frame(path, "Light")
+        if offset is not None:
+            with fits.open(path, mode="update") as hdul:
+                hdul[0].header["OFFSET"] = offset
+    return legacy, root / f"20260913_e180_{current_key}_calibrated"
+
+
+def test_legacy_calibrated_dir_takes_the_offset_key(tmp_path: Path) -> None:
+    """Poses d'un même offset : le dossier prend le nom de la clé actuelle."""
+    legacy, expected = _legacy_calibrated_dir(tmp_path / "out", [35, 35])
+
+    planned = SequenceCalibrationProcessor.normalize_calibrated_dir_names(
+        tmp_path / "out", dry_run=True)
+    assert planned == [(legacy, expected)] and legacy.is_dir()
+
+    assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out") == [
+        (legacy, expected)]
+    assert expected.is_dir() and not legacy.exists()
+    assert len(SequenceCalibrationProcessor.list_calibrated_outputs(expected)) == 2
+    assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out") == []
+
+
+@pytest.mark.parametrize("case", ["target_exists", "mixed_offsets"])
+def test_legacy_calibrated_dir_is_set_aside_without_deletion(tmp_path: Path, case: str) -> None:
+    """Nom déjà pris ou offsets mélangés : écarté de la collecte, jamais supprimé."""
+    legacy, expected = _legacy_calibrated_dir(
+        tmp_path / "out", [35, 35] if case == "target_exists" else [35, 40])
+    if case == "target_exists":
+        expected.mkdir()
+    obsolete = legacy.with_name(legacy.name + SequenceCalibrationProcessor.OBSOLETE_SUFFIX)
+
+    assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out") == [
+        (legacy, obsolete)]
+    assert len(SequenceCalibrationProcessor.list_calibrated_outputs(obsolete)) == 2
+    assert [d.name for d in (tmp_path / "out").rglob("*_calibrated")] == (
+        [expected.name] if case == "target_exists" else [])
+
+
+def test_calibrated_dir_without_offset_keeps_its_name(tmp_path: Path) -> None:
+    """Sans OFFSET dans les poses, la clé actuelle est déjà celle du dossier."""
+    legacy, _ = _legacy_calibrated_dir(tmp_path / "out", [None])
+    empty = tmp_path / "out" / "20260913_e180_X_T-10.0_E180_G125_B1x1_calibrated"
+    empty.mkdir()
+
+    assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out") == []
+    assert legacy.is_dir() and empty.is_dir()
+    assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "absent") == []
+
+
+def test_light_process_plans_legacy_calibrated_dir_rename(
+    tmp_path: Path,
+    light_process_sh: Path,
+    light_process_env: dict[str, str],
+) -> None:
+    """Le traitement d'une session renomme l'ancien dossier avant la calibration."""
+    session_dir = tmp_path / "M_33" / "20260913_e180"
+    (session_dir / "light").mkdir(parents=True)
+    _write_fits_frame(session_dir / "light" / "light_001.fit", "Light")
+    dark_lib = tmp_path / "dark_lib"
+    dark_lib.mkdir()
+    _write_fits_frame(dark_lib / "master_dark.fit", "dark")
+    output = tmp_path / "out" / "20260913_e180" / "01_calibration" / "01_session" / "20260913_e180"
+    legacy, expected = _legacy_calibrated_dir(output, [35])
+
+    result = subprocess.run(
+        [str(light_process_sh), str(session_dir), "--dark-lib", str(dark_lib),
+         "--output", str(tmp_path / "out"), "--work-dir", str(tmp_path / "work"),
+         "--dry-run", "--no-flat", "--log-level", "INFO"],
+        cwd=light_process_sh.parent.parent, env=light_process_env,
+        text=True, capture_output=True, check=False,
+    )
+
+    log = result.stdout + result.stderr
+    assert result.returncode == 0, log
+    assert f"Renommage prévu du dossier calibré (offset ajouté à la clé de groupe) : {legacy} -> {expected}" in log
+    assert legacy.is_dir() and not expected.exists()
+
+
+@pytest.mark.parametrize("with_sequence", [True, False])
+def test_renamed_calibrated_dir_is_reusable(tmp_path: Path, with_sequence: bool) -> None:
+    """Poses et séquence prennent le préfixe de la nouvelle clé : la réutilisation les trouve."""
+    from lib.siril import SirilSequence
+    legacy, expected = _legacy_calibrated_dir(tmp_path / "out", [35, 35])
+    legacy_key = legacy.name.removeprefix("20260913_e180_").removesuffix("_calibrated")
+    current_key = expected.name.removeprefix("20260913_e180_").removesuffix("_calibrated")
+    if with_sequence:
+        sequence = SequenceCalibrationProcessor.save_calibrated_sequence(f"light_{legacy_key}", legacy)
+        stored = SirilSequence.read(sequence)
+        stored.images[1].included = False
+        stored.write()
+
+    SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out")
+
+    assert all(current_key in p.name for p in expected.iterdir())
+    names = [f"pp_light_{current_key}_.seq", f"pp_light_{current_key}.seq"]
+    if with_sequence:
+        kept = next(expected / n for n in names if (expected / n).exists())
+        renamed = SirilSequence.read(kept)
+        assert renamed.name == f"pp_light_{current_key}_"
+        assert [i.included for i in renamed.images] == [True, False]
+        assert all(i.filename.exists() for i in renamed.images)
+    else:
+        rebuilt = SequenceCalibrationProcessor.save_calibrated_sequence(f"light_{current_key}", expected)
+        assert len(SirilSequence.read(rebuilt).images) == 2
+
+
+def test_light_process_refuses_invalid_rejection_before_purging_target(
+    tmp_path: Path,
+    light_process_sh: Path,
+    light_process_env: dict[str, str],
+) -> None:
+    """Seuils percentile refusés par Siril : arrêt au lancement, cible non purgée."""
+    session_dir = tmp_path / "M_33" / "20260913_e180"
+    (session_dir / "light").mkdir(parents=True)
+    _write_fits_frame(session_dir / "light" / "light_001.fit", "Light")
+    marker = tmp_path / "out" / "20260913_e180" / "garder.txt"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("travail précédent")
+
+    result = subprocess.run(
+        [str(light_process_sh), str(session_dir), "--output", str(tmp_path / "out"),
+         "--work-dir", str(tmp_path / "work"), "--no-dark", "--no-flat", "--purge-target",
+         "--rejection-method", "percentile"],
+        cwd=light_process_sh.parent.parent, env=light_process_env,
+        text=True, capture_output=True, check=False,
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "compris entre 0 et 1" in result.stderr
+    assert marker.read_text() == "travail précédent"

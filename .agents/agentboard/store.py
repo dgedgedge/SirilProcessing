@@ -30,6 +30,8 @@ CATEGORIES = ("code", "doc", "tests", "other")
 OUTCOMES = ("accepted", "edited", "rejected")  # utile, utile corrigé, à refaire
 RUN_STATUSES = ("ok", "invalid", "error", "deferred", "remote", "resumed")
 LOCAL = "local"  # préfixe des acteurs exécutés par le moteur local
+# Moteurs dont la production est rendue à l'assistant puis notée (issue).
+DELEGATES = (LOCAL, "codex")
 MESSAGE_TYPES = ("request", "result", "blocker", "info")
 
 _DDL = """
@@ -533,7 +535,7 @@ class Board:
                 (*values, limit)).fetchall()
 
     def outcome(self, run: int, outcome: str, note: str) -> None:
-        """Enregistre l'usage réel d'une production locale, une seule fois.
+        """Enregistre l'usage réel d'une production déléguée, une seule fois.
 
         Une production reprise ou rejetée exige un motif : il sert à décider si
         la tâche reste déléguée.
@@ -541,8 +543,8 @@ class Board:
         self._choice(outcome, OUTCOMES, "issue")
         note = self._text(note, MAX_BODY, "motif", outcome != "accepted")
         row = self.run(run)
-        if row["status"] != "ok" or row["engine"] != LOCAL:
-            raise BoardError(f"r{run} n'est pas une production locale")
+        if row["status"] != "ok" or row["engine"] not in DELEGATES:
+            raise BoardError(f"r{run} n'est pas une production déléguée")
         with self._write() as db:
             changed = db.execute(
                 "UPDATE runs SET outcome=?, outcome_by=?, outcome_note=?"

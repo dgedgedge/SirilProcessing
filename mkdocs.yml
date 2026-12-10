@@ -78,6 +78,7 @@ nav:
               - Photométrie: docs/scripts/postProcess/photometry.md
               - Correction optique conditionnelle: docs/scripts/postProcess/aberration-stage.md
               - Restauration: docs/scripts/postProcess/restoration.md
+              - Déconvolution: docs/scripts/postProcess/deconvolution.md
               - Rapports de restauration: docs/scripts/postProcess/restoration-reports.md
               - Contrôles de qualité: docs/scripts/postProcess/quality.md
               - Processeurs des contrôles: docs/scripts/postProcess/quality-processors.md
@@ -131,7 +132,7 @@ nav:
       - Agents IA:
           - Organisation: docs/agents/README.md
           - Tableau inter-agents: docs/agents/BOARD.md
-          - Délégation et modèle local: docs/agents/DELEGATION.md
+          - Délégation, modèle local et Codex: docs/agents/DELEGATION.md
           - Compatibilité et mesures: docs/agents/COMPATIBILITY.md
       - Outils, données et licences: docs/THIRD_PARTY.md
       - Tests: tests/README.md

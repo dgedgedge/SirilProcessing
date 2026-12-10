@@ -38,7 +38,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Version figée : sur ubuntu-latest (26.04), `playwright install --with-deps`
+    # réclame des paquets de polices absents de cette distribution.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/tmp/docs-browsers

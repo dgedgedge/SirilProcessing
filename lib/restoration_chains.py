@@ -81,7 +81,8 @@ class RestorationChainProcessor(processor):
         précéder un débruitage, mais jamais être associé à une autre netteté.
         L'ordre inverse concerne uniquement les autres moteurs de netteté.
         Les moteurs seuls et l'identité sont planifiés sur la même référence.
-        post_process peut interrompre ce plan si le premier candidat suffit.
+        post_process peut réordonner puis interrompre ce plan après
+        GraXpert seul (RestorationEarlyStop).
         """
         from lib.denoising import NoiseReductionProcessor
         from lib.deconvolution import DeconvolutionProcessor
@@ -223,38 +224,15 @@ class RestorationChainProcessor(processor):
     def score_details(
         comparison: JSONReport, artifacts: JSONReport, operations: tuple[str, ...],
     ) -> JSONReport:
-        """Décompose le score existant, après validation des critères finaux.
+        """Décompose le score de sélection, après validation des critères finaux.
 
-        Les FWHM sont des ratios après/avant positifs et les gains/fractions sans
-        unité. Les termes FWHM ne comptent que pour une chaîne de netteté. La
-        mesure de gain utile absente contribue zéro sans être présentée comme
-        une mesure nulle. L’ordre des opérations arithmétiques reste inchangé.
+        Délègue à :func:`lib.deconvolution_quality.selection_score_details`,
+        partagée avec le classement des essais de netteté ; les termes FWHM ne
+        comptent que pour une chaîne de netteté.
         """
-        mean = comparison["after_fwhm_px"]["mean"] / comparison["before_fwhm_px"]["mean"]
-        median = comparison["paired_ratio"]["median"]
-        gain = artifacts.get("noise", {}).get("proven_gain")
-        rings = artifacts["max_ring_fraction"]
-        noise = artifacts["max_noise_ratio"]
-        sharpen = "sharpen" in operations
-        score = 2 * (1 - mean) + 2 * (1 - median) if sharpen else 0
-        score += max(0, gain) if gain is not None else 0
-        score -= 0.2 * rings
-        score -= 0.2 * max(0, noise - 1) if noise is not None else 0
-        return dict(
-            formula="2*(1-ratio_FWHM_moyenne) + 2*(1-ratio_FWHM_mediane) "
-                    "+ max(0,gain_bruit_utile) - 0.2*anneaux "
-                    "- 0.2*max(0,ratio_bruit-1) ; termes FWHM seulement avec netteté",
-            fwhm_mean_ratio=mean, fwhm_median_ratio=median,
-            useful_noise_gain=gain, max_ring_fraction=rings, max_noise_ratio=noise,
-            contributions=dict(
-                fwhm_mean=2 * (1 - mean) if sharpen else 0,
-                fwhm_median=2 * (1 - median) if sharpen else 0,
-                useful_noise_gain=max(0, gain) if gain is not None else 0,
-                rings=-0.2 * rings,
-                excess_noise=-0.2 * max(0, noise - 1) if noise is not None else 0,
-            ),
-            total=float(score),
-        )
+        from lib.deconvolution_quality import selection_score_details
+
+        return selection_score_details(comparison, artifacts, "sharpen" in operations)
 
     def _final_evaluation(
         self,
@@ -401,7 +379,7 @@ class RestorationChainProcessor(processor):
         écriture JSON ; cache_hits distingue les réutilisations sans nouveau coût.
         """
         args = copy(self._get_args(args))
-        RestorationEarlyStop.thresholds(args)
+        RestorationEarlyStop.threshold(args)
         if getattr(args, "quality_mode", "reliable") == "legacy":
             raise ValueError(
                 "La comparaison des chaînes exige quality-mode reliable ; "
@@ -465,25 +443,27 @@ class RestorationChainProcessor(processor):
         best = 0.0
         variants = self.variants(args)
         early_enabled = getattr(args, "restoration_early_stop", True)
-        preferred = next((chain for chain in variants if tuple(
-            f"{operation}:{name}" for operation, name, _ in chain
-        ) == RestorationEarlyStop.PREFERRED_CHAIN), None)
-        if early_enabled and preferred is not None:
-            # La référence ne lance aucun moteur ; le premier calcul est AR → GraXpert.
-            variants = [(), preferred] + [chain for chain in variants if chain and chain != preferred]
+        decision_index = follow_index = stop_index = denoiser = None
+        if early_enabled:
+            variants, decision_index, follow_index, denoiser = RestorationEarlyStop.plan(variants)
         result['early_stop'] = dict(
             enabled=early_enabled, triggered=False,
-            preferred_chain=list(RestorationEarlyStop.PREFERRED_CHAIN),
+            preferred_denoiser=denoiser,
+            minimum_score=RestorationEarlyStop.threshold(args),
+            follow_up_chains=[list(RestorationEarlyStop.names(chain)) for chain in
+                              RestorationEarlyStop.follow_ups(variants, denoiser)]
+            if decision_index is not None else [],
+            assessments=[],
             planned_variant_count=len(variants), evaluated_variant_count=0,
             skipped_variant_count=0,
-            reason='pending' if early_enabled and preferred is not None else (
+            reason='pending' if decision_index is not None else (
                 'preferred_chain_unavailable' if early_enabled else 'disabled'
             ),
         )
         operation_labels = {"denoise": "Débruitage", "sharpen": "Netteté"}
         engine_labels = {
             "siril": "Siril", "cosmic_clarity": "Cosmic Clarity", "graxpert": "GraXpert",
-            "aberration_remover": "Aberration Remover",
+            "aberration_remover": "Aberration Remover", "richardson_lucy": "Richardson-Lucy",
         }
         logging.info(
             "Comparaison des chaînes complètes : %d variantes ; contrôles locaux puis finaux sur %s ; ordre inverse=%s",
@@ -491,7 +471,11 @@ class RestorationChainProcessor(processor):
             source,
             getattr(args, "restoration_reverse_order", False),
         )
-        for index, chain in enumerate(variants):
+        index = -1
+        # Boucle sur index : un échec du débruitage prioritaire réordonne les
+        # variantes restantes pour le débruitage suivant (RestorationEarlyStop).
+        while (index := index + 1) < len(variants):
+            chain = variants[index]
             current, steps, rejected = source, [], None
             names = [operation + ":" + name for operation, name, _ in chain]
             description = " → ".join(
@@ -740,29 +724,56 @@ class RestorationChainProcessor(processor):
             result["variants"].append(RestorationReportStorage.summary(variant))
             early_stop = result['early_stop']
             early_stop['evaluated_variant_count'] = len(result['variants'])
-            stop_now = False
-            if early_enabled and tuple(names) == RestorationEarlyStop.PREFERRED_CHAIN:
-                verdict = RestorationEarlyStop.assess(variant, args)
+            if index == decision_index:
+                verdict = RestorationEarlyStop.assess(variant, denoiser, args)
                 early_stop['assessment'] = verdict
-                stop_now = verdict['eligible'] is True
-                early_stop['triggered'] = stop_now
-                early_stop['reason'] = 'sufficient_quality' if stop_now else 'full_search_required'
-                if stop_now:
-                    early_stop['skipped_variant_count'] = len(variants) - len(result['variants'])
+                early_stop['assessments'].append(verdict)
+                score = verdict['preferred_score']
+                score_text = 'non mesuré' if score is None else f'{score:.4f}'
+                label = engine_labels.get(denoiser.split(':', 1)[1], denoiser)
+                if verdict['eligible']:
+                    stop_index = follow_index if follow_index is not None else index
+                    early_stop['reason'] = f"{denoiser.split(':', 1)[1]}_score_reached"
                     logging.info(
-                        "Restauration — arrêt anticipé : tous les critères PASS ; "
-                        "gain FWHM médiane=%.2f %% ; gain bruit utile=%.2f %% ; "
-                        "%d variantes non exécutées",
-                        100 * verdict['fwhm_gain'], 100 * verdict['useful_noise_gain'],
-                        early_stop['skipped_variant_count'],
+                        "Restauration — %s seul atteint le seuil (%s ≥ %.4f) ; %s",
+                        label, score_text, verdict['minimum_score'],
+                        "essais débruitage → netteté puis arrêt"
+                        if follow_index is not None else "arrêt",
                     )
                 else:
-                    logging.info(
-                        "Restauration — poursuite de tous les essais : "
-                        "conditions d’arrêt anticipé non satisfaites",
-                    )
-                    for message in RestorationEarlyStop.continuation_messages(variant, verdict):
-                        logging.info("Restauration — motif de poursuite : %s", message)
+                    remaining, decision, follow, following = RestorationEarlyStop.plan(
+                        variants[index + 1:], after=denoiser)
+                    if decision is None:
+                        early_stop['reason'] = 'full_search_required'
+                        logging.info(
+                            "Restauration — poursuite de tous les essais : %s seul "
+                            "(%s) sous le seuil %.4f", label, score_text,
+                            verdict['minimum_score'],
+                        )
+                    else:
+                        variants = variants[:index + 1] + remaining
+                        decision_index = index + 1 + decision
+                        follow_index = None if follow is None else index + 1 + follow
+                        denoiser = following
+                        early_stop.update(
+                            preferred_denoiser=denoiser,
+                            follow_up_chains=[
+                                list(RestorationEarlyStop.names(item)) for item in
+                                RestorationEarlyStop.follow_ups(remaining, denoiser)],
+                        )
+                        logging.info(
+                            "Restauration — %s seul (%s) sous le seuil %.4f ; essai de %s",
+                            label, score_text, verdict['minimum_score'],
+                            engine_labels.get(denoiser.split(':', 1)[1], denoiser),
+                        )
+            stop_now = index == stop_index
+            if stop_now:
+                early_stop['triggered'] = True
+                early_stop['skipped_variant_count'] = len(variants) - len(result['variants'])
+                logging.info(
+                    "Restauration — arrêt anticipé : %d variantes non exécutées",
+                    early_stop['skipped_variant_count'],
+                )
             result["duration_seconds"] = time.monotonic() - started
             RestorationReportStorage.write(report, result)
             if stop_now:

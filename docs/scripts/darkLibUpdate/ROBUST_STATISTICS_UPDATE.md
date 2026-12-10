@@ -1,131 +1,111 @@
-# Simplification de la Validation des Darks avec Métriques Robustes
+# Validation des darks : statistiques robustes
 
 [Documentation](../../README.md) › [darkLibUpdate](README.md)
 
-## Problème identifié
+La validation écarte les darks pris capot ouvert ou éclairés par une fuite de
+lumière. Elle n'est effectuée que pour les groupes dont le master doit être mis
+à jour ([déclenchement](VALIDATION_OPTIMIZATION.md)) et se désactive avec
+`--no-validate-darks`. Chaque dark est analysé par
+`FitsInfo.analyze_image_statistics()` (`lib/fits_info.py`), puis soumis aux
+tests de `FitsInfo.is_valid_dark()`, dans l'ordre ; le premier échec rejette le
+fichier, avec sa raison, dans le journal et le [rapport](RAPPORT_OPTIMISE.md).
 
-Le système de validation précédent était trop complexe :
-- **Régression plane trop lente** : calculs lourds pour de grandes images
-- **Tests redondants** : plusieurs métriques mesurant des aspects similaires  
-- **Logique complexe** : validation difficile à comprendre et maintenir
+## 1. Statistiques calculées
 
-## Solution implémentée : Métriques simplifiées et robustes
+Sur toutes les données du HDU principal, converties en float64 : médiane, moyenne, écart-type, minimum,
+maximum, percentiles 10, 25, 75, 90, 95 et 99, MAD (écart absolu médian, en
+ADU) et IQR. S'y ajoutent :
 
-### 1. Bruit relatif robuste : MAD/median
-```python
-mad_ratio = mad / median
-```
-- **Insensible aux outliers** : MAD ignore les pixels chauds isolés
-- **Normalisé par la médiane** : ratio indépendant du niveau de signal
-- **Détecte l'illumination non-uniforme** : gradient, vignettage, etc.
-- **Seuil recommandé** : < 0.15
+- `hot_pixels_percent_std` : pourcentage de pixels au-dessus de
+  `moyenne + 3 × écart-type` ;
+- les mesures d'uniformité du fond décrites au § 3 (`pixel_noise`,
+  `background_spread`, `background_variation`, `background_sampling`).
 
-### 2. Dispersion centrale robuste : (p90-p10)/median  
-```python
-central_dispersion = (p90 - p10) / median
-```
-- **Mesure 80% des données** : ignore les 10% extrêmes de chaque côté
-- **Plus robuste que l'IQR** : couvre une gamme plus large de la distribution
-- **Détecte la variabilité globale** : illumination variable, gradients
-- **Seuil recommandé** : < 0.4
+## 2. Tests appliqués
 
-### 3. Détection des pixels chauds : mean + 3×std
-```python
-hot_threshold = mean + 3 * std
-hot_pixels_percent = 100 * np.sum(data > hot_threshold) / data.size
-```
-- **Méthode classique** : standard en traitement d'image
-- **Sensible aux outliers** : détecte efficacement les pixels anormaux
-- **Usage spécifique** : comptage des étoiles, défauts capteur
-- **Seuil recommandé** : < 1.0%
+| Test | Rejet si | Option | Défaut | Détecte |
+|---|---|---|---|---|
+| 1. Médiane | médiane > seuil (ADU) | `--max-median-adu` | 200 | lumière résiduelle |
+| 2. Pixels chauds | `hot_pixels_percent_std` > seuil (%) | `--max-hot-pixels-percent` | 1,0 | étoiles, lumière |
+| 3. Fond non uniforme | `background_variation` > seuil + `background_sampling` | `--max-background-variation` | 0,5 | fuite de lumière, gradient |
 
-## Modifications apportées
+Ces trois options n'ont pas d'équivalent court ; elles sont sauvegardées avec
+`-S` comme les autres réglages ([configuration persistante](VALIDATION_CONFIG_GUIDE.md)).
 
-### lib/fits_info.py
-- ✅ **analyze_image_statistics()** : ajout mad_ratio et central_dispersion précalculés
-- ✅ **is_valid_dark()** : validation simplifiée avec 4 tests indépendants
-- ✅ **Suppression régression plane** : élimination du calcul coûteux et complexe
-- ✅ **Suppression Test 5** : élimination du test p99 vs IQR (redondant)
-- ✅ **Métriques robustes** : MAD/median + (p90-p10)/median + mean+3σ
+Messages de rejet :
 
-### lib/darkprocess.py
-- ✅ **generate_processing_report()** : affichage des métriques simplifiées
-- ✅ **Messages mis à jour** : MAD/median, (p90-p10)/median, pixels chauds mean+3σ
-
-## Comparaison des performances
-
-### Exemple avec données simulées (10,000 pixels + 10 outliers)
-```
-STD (sensible aux outliers):    11.1 ADU
-MAD (robuste aux outliers):      3.4 ADU
-
-Ratio STD/Median:  0.222 (instable)
-Ratio MAD/Median:  0.067 (stable)
-
-Seuil de validation MAD: 0.8 (recommandé)
+```text
+Median too high: <médiane> > <seuil> ADU (probable light leak)
+Too many hot pixels: <pourcentage>% > <seuil>% (probable stars/light)
+Non-uniform background: block median spread <écart> ADU = <variation> × pixel noise (<bruit> ADU) > <limite> (light leak or gradient)
 ```
 
-### Avantages de l'approche simplifiée
-1. **Performance** : suppression de la régression plane et test p99 redondant
-2. **Robustesse** : métriques insensibles aux outliers (MAD, percentiles)
-3. **Simplicité** : 4 tests indépendants et compréhensibles  
-4. **Efficacité** : détection précise des différents types de problèmes
-5. **Maintenabilité** : code simple, tests unitaires faciles
-6. **Couverture complète** : les 4 tests restants couvrent tous les cas d'usage
+## 3. Uniformité du fond
 
-## Utilisation
+Le premier plan de l'image est découpé en une grille fixe de **16 × 16 blocs**,
+quelle que soit sa taille ; les lignes et colonnes au-delà d'un multiple de 16
+blocs sont ignorées. Pour `n` pixels par bloc :
 
-### Validation individuelle
+```text
+background_spread    = p95 − p5 des 256 médianes de blocs           (ADU)
+pixel_noise          = 1,4826 × MAD                                  (ADU)
+background_variation = max(background_spread − pas, 0) / max(pixel_noise, pas)
+background_sampling  = 3,29 × 1,2533 / √n  ≈ 4,12 / √n
+```
+
+Le pas de quantification est le plus petit écart entre niveaux distincts d'un
+pixel sur quatre dans chaque direction (1 si un seul niveau) ; il évite une
+division par zéro sur un dark de MAD nulle. Une médiane de bloc est arrondie à
+ce pas : un pas d'écart peut venir du seul arrondi et est retiré. Sans ce
+retrait, un dark uniforme dont le bruit ne vaut que quelques pas (faible gain,
+pose courte) atteindrait 0,674 et serait rejeté. `background_sampling` est l'écart
+p95 − p5 attendu du seul bruit pour des blocs de cette taille : il est ajouté
+au seuil et devient négligeable sur une image complète (≈ 0,027 pour un capteur
+de 2 000 × 3 000 pixels). Une image de moins de 16 pixels de côté donne une
+variation nulle.
+
+Le rapport compare un écart à grande échelle au bruit des pixels : il ne dépend
+ni du gain, ni de l'offset, ni du niveau du fond. Les anciens tests MAD/médiane
+(> 0,15) et `(p90 − p10)/médiane` (> 0,4) rejetaient au contraire tout dark de
+gain élevé, dont le bruit est grand devant le niveau de fond (gain 400 : MAD
+48 ADU pour une médiane de 184 ADU, fond pourtant uniforme). Leurs options
+n'existent plus ; leurs valeurs restées dans une configuration sauvegardée
+(`min_median_for_tests`, `max_mad_factor`, `max_central_dispersion`) sont
+ignorées sans erreur.
+
+## 4. Valeurs observées
+
+- Darks réels de la bibliothèque (09/12/2026, avant le retrait d'un pas, qui ne
+  peut que réduire la variation) : `background_variation` ≤ 0,056.
+- Essai synthétique, 2 000 × 3 000 pixels, bruit gaussien d'écart-type 71 ADU
+  autour de 184 ADU : variation ≈ 0 (≤ 0,014 selon le tirage ; accepté, limite 0,527) ; même image avec
+  une rampe horizontale de 150 ADU : variation 1,63 (rejeté).
+- Dark uniforme de bruit 0,6 à 2 ADU autour de 101 ADU : variation 0 (0,674
+  avant le retrait d'un pas).
+
+## 5. Limites
+
+- Un dark écrêté à zéro (offset trop bas : médiane 0, MAD 0) n'est détecté ni
+  par le test 1 ni par le test 3 ; sa variation vaut 0. Des darks de gain 1,
+  pose 120 s, offset 0 (09/12/2026) ont une médiane nulle. Ce défaut est à
+  repérer à l'acquisition.
+- Le test 2 suppose une distribution proche de la normale ; un capteur très
+  riche en pixels chauds peut demander un seuil plus haut.
+- Seul le premier plan d'un FITS à plusieurs plans est examiné par le test 3.
+- Le retrait d'un pas de quantification réduit la sensibilité quand le bruit ne
+  vaut que quelques pas : le seuil effectif monte d'un pas rapporté au bruit.
+  Sur un dark de bruit ≈ 1 pas, une fuite de 1,5 ADU donne 0,34 et est acceptée
+  (1,01 et rejetée sans ce retrait).
+
+## 6. Utilisation
+
 ```bash
-python3 bin/darkLibUpdate.py --validate-darks --input-dirs /path/to/darks
+# Validation (active par défaut) et rapport détaillé
+python3 bin/darkLibUpdate.py -i /path/to/darks -R
+
+# Seuil d'uniformité plus strict
+python3 bin/darkLibUpdate.py -i /path/to/darks --max-background-variation 0.3
 ```
 
-### Rapport détaillé
-```bash
-python3 bin/darkLibUpdate.py --report --input-dirs /path/to/darks
-```
-
-### Seuils personnalisés (dans le code)
-```python
-is_valid, reason = fits_info.is_valid_dark(
-    max_median_adu=200.0,               # Médiane max
-    max_hot_pixels_percent=1.0,         # % pixels chauds max (mean+3σ)
-    max_mad_factor=0.15,                # MAD/median max (bruit relatif)
-    max_central_dispersion=0.4          # (p90-p10)/median max (dispersion centrale)
-)
-```
-
-## Tests de validation
-
-### 1. Médiane maximale
-- **Critère** : `median ≤ 200 ADU`
-- **Détecte** : lumière parasite, capot mal fermé
-
-### 2. Pixels chauds
-- **Critère** : `hot_pixels_percent_std ≤ 1.0%`
-- **Méthode** : `mean + 3×std`
-- **Détecte** : étoiles, défauts capteur
-
-### 3. Bruit relatif robuste  
-- **Critère** : `MAD/median ≤ 0.15`
-- **Détecte** : illumination non-uniforme, gradients
-
-### 4. Dispersion centrale robuste
-- **Critère** : `(p90-p10)/median ≤ 0.4`
-- **Détecte** : variabilité globale, vignettage
-
-## Résultats attendus
-
-- ✅ **Performance améliorée** : validation encore plus rapide (suppression Test 5 redondant)
-- ✅ **Détection robuste** : métriques insensibles aux outliers isolés
-- ✅ **Validation précise** : 4 tests complémentaires couvrant tous les cas
-- ✅ **Maintenance simple** : code clair et tests indépendants
-
-## Tests effectués
-
-1. **Dark valide** : MAD/median=0.041, (p90-p10)/median=0.143 → ✅ Accepté
-2. **Dark gradient** : MAD/median=0.247 > 0.15 → ❌ Rejeté (illumination non-uniforme)
-3. **Dark pixels chauds** : 1.20% > 1.0% → ❌ Rejeté (probable étoiles)
-4. **Dark p99 élevé** : Ancien Test 5 supprimé, autres tests suffisants → ✅ Validation cohérente
-
-La validation est maintenant **rapide, robuste et optimale**.
+Les tests unitaires correspondants sont dans `tests/test_fits_info.py` et
+`tests/test_darkprocess.py`.

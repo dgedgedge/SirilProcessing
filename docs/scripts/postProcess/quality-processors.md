@@ -26,6 +26,8 @@ RestorationEvaluationProcessor
 └── ArtifactQualityProcessor
     ├── LegacyNoiseProcessor             diagnostic historique des hautes fréquences
     ├── StellarRingProcessor             profils radiaux et nouveaux anneaux
+    ├── StellarHaloProcessor             halos sombres, anneaux brillants, rebonds, aplats
+    ├── ChromaticFringeProcessor         franges colorées au bord des étoiles (RGB)
     └── ReferenceEvaluationProcessor
         ├── GeometryQualityProcessor    dimensions, finitude et métadonnées
         ├── SkyNoiseProcessor           dispersion et incertitude sur tuiles fixes
@@ -47,6 +49,76 @@ ses anciennes règles de bruit et d'anneaux. La comparaison de chaînes utilise
 le mode `reliable`. Les critères d'acceptation et le classement restent dans les
 moteurs et l'orchestrateur de restauration ; aucun processeur de mesure ne
 choisit une image gagnante.
+
+<a id="stellar-halo-processor"></a>
+
+### 1.1. Halos et anneaux autour des étoiles brillantes
+
+`StellarHaloProcessor` voit les artefacts d'une déconvolution trop poussée ou
+d'une PSF sans ailes, que `StellarRingProcessor` ne voit pas : son fond est pris
+à 2,5–3 FWHM, dans l'artefact lui-même. Pour chaque étoile appariée, les
+distances sont en multiples de sa FWHM avant traitement :
+
+- fond et bruit σ du ciel : médiane et MAD normalisée de l'anneau 6–8 FWHM ;
+- profils : médianes d'anneaux de 1 px entre 1 et 5 FWHM, moins le fond ;
+- halo sombre ajouté : `min(0, profil avant) − min(0, profil après)`, en σ ;
+- anneau brillant ajouté : maximum de `profil après − profil avant` au-delà
+  de 1,5 FWHM, rapporté à `√(σ² + (0,1 × profil avant)²)` ; la tolérance
+  locale ignore les variations noyées dans la lumière de l'étoile ;
+- remontée ajoutée : plus forte remontée du profil vers l'extérieur après un
+  minimum, `max_j (p_j − min_{i<j} p_i)`, après moins avant, en σ. Elle voit
+  l'anneau fin qui borde un disque sombre sans passer sous le ciel ;
+- aplat : grain de l'anneau 1,3–3 FWHM (MAD de l'écart au filtre médian d'une
+  FWHM) rapporté à celui de l'anneau lointain, après sur avant.
+
+Seules les étoiles dont le pic dépasse 10 σ sont jugées. Les fractions
+comptent les étoiles au-delà de 1 σ : sur toutes les étoiles jugées pour le
+halo sombre, sur le quart le plus brillant (au moins cinq étoiles) pour
+l'anneau brillant, la remontée et l'aplat (grain conservé sous 50 %). Les
+médianes des cinq plus brillantes complètent l'anneau et la remontée. Les
+champs par canal (`dark_halo_fraction`, `bright_ring_fraction`,
+`brightest_ring_sigma`, `ring_rebound_fraction`, `brightest_rebound_sigma`,
+`flat_ring_fraction`, `texture_kept_median`) sont agrégés par
+`ArtifactQualityProcessor` en maxima `max_…` sur les canaux mesurés : un
+canal sans étoile jugeable ne masque pas l'échec d'un autre ; le maximum vaut
+`null` seulement si aucun canal n'est mesuré. Les seuils et motifs de rejet appartiennent à la netteté :
+voir [contrôles d'acceptation](deconvolution.md#contrôles-dacceptation).
+
+<a id="chromatic-fringe-processor"></a>
+
+### 1.2. Franges colorées au bord des étoiles
+
+`ChromaticFringeProcessor` voit le liseré bleu d'un côté de l'étoile et orangé
+de l'autre que laisse une netteté appliquée canal par canal : chaque canal
+raidit son bord séparément, et un léger décalage d'origine entre canaux
+(≈ 0,16 FWHM, soit 0,6 px, sur M51 et M82), invisible sur un bord doux,
+devient visible. Les contrôles canal par canal ne le voient pas. Pour chaque
+étoile appariée, les distances sont en multiples de sa FWHM avant traitement :
+
+- fond de chaque canal : médiane de l'anneau 6–8 FWHM ;
+- profil normalisé `n_c` : canal moins son fond, divisé par son flux dans le
+  disque de 3 FWHM ; une couleur d'étoile uniforme s'annule ;
+- écart de teinte : dans la couronne 0,5–1,5 FWHM, `max_c |n_c / n̄ − 1|`,
+  moyenne pondérée par `n̄` (moyenne des canaux) sur les pixels où `n̄ > 0` ;
+  sans unité, 0 pour des canaux de même forme ;
+- frange ajoutée : écart après moins écart avant.
+
+Une étoile n'est jugée que si, avant et après, elle est entièrement dans
+l'image, ses pixels sont finis, le flux de chaque canal et le σ du ciel (MAD
+normalisée de la moyenne des canaux dans l'anneau 6–8 FWHM) sont positifs, et
+la couronne compte au moins cinq pixels à `n̄ > 0`. Son pic (maximum de la
+moyenne des canaux dans un rayon de `max(1 px, 0,5 FWHM)`) doit atteindre 10 σ
+avant traitement. La valeur retenue, `chromatic_fringe_added`, est la médiane
+de la frange ajoutée sur le quart le plus brillant de ces étoiles, complété
+aux cinq plus brillantes s'il en compte moins ; sous cinq étoiles jugées, sur
+toutes. Elle vaut `null` en monochrome ou sans étoile jugeable. Le
+sous-rapport `chromatic_fringes` contient aussi `fringe_stars` (par étoile :
+`reference_id`, `peak_sigma`, `before`, `after`, `added`) et
+`fringe_star_count` (nombre d'étoiles retenues pour la médiane, pas d'étoiles
+jugées) ; `ArtifactQualityProcessor` expose la valeur en
+`max_chromatic_fringe`. Le bruit pèse peu : l'écart avant ne dépend pas de
+l'éclat des étoiles. Seuil, étalonnage et motif de rejet : voir
+[contrôles d'acceptation](deconvolution.md#contrôles-dacceptation).
 
 ## 2. Interfaces et données partagées
 

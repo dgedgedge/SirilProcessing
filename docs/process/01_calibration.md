@@ -46,7 +46,8 @@ Une **session** est un répertoire fourni à la commande. Elle contient une ou
 plusieurs **sous-sessions** d’acquisition, par exemple une par nuit. Chaque
 sous-session est calibrée séparément :
 
-1. Les poses sont regroupées par caméra, température, durée, gain et binning.
+1. Les poses sont regroupées par caméra, température, durée, gain, offset
+   (s'il est connu) et binning.
 2. Un master dark compatible est cherché à côté des poses, puis dans la
    bibliothèque. Il retire le signal thermique et sert à corriger les pixels
    défectueux. Sans dark compatible, le groupe échoue, sauf si les darks sont

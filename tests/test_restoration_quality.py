@@ -321,3 +321,48 @@ def test_weak_wings_can_contaminate_historic_dark_pixels(galaxy):
     assert (historic & weak_wings).sum() > 100
     reference = QualityReference(source)
     assert (reference.object_mask & weak_wings).sum() > 100
+
+
+def test_aliased_reference_shares_sealed_maps_under_copy_path(tmp_path: Path) -> None:
+    """Une copie identique de l'image reprend les cartes, scellées, sous son chemin."""
+    from shutil import copyfile
+    from lib.restoration_quality import reference_for
+
+    rng = np.random.default_rng(3)
+    source, snapshot = tmp_path / "source.fits", tmp_path / "snapshot.fits"
+    fits.writeto(source, (0.1 + rng.normal(0, 0.001, (128, 128))).astype("float32"))
+    copyfile(source, snapshot)
+    reference = QualityReference(source)
+    alias = reference.aliased(snapshot)
+    assert alias.path == snapshot.resolve() and reference.path == source.resolve()
+    assert alias.sky_mask is reference.sky_mask and alias.data is reference.data
+    with pytest.raises(AttributeError, match="immuable"):
+        alias.path = source
+    args = argparse.Namespace(_quality_reference=alias)
+    assert reference_for(snapshot, args) is alias
+    assert reference_for(source, argparse.Namespace(_quality_reference=reference)) is reference
+
+
+@pytest.mark.parametrize(
+    ("radesys", "after_radesys", "rejected"),
+    [("ICRS", "ICRS", False), ("FK5", "FK5", True), ("ICRS", "FK5", True)],
+)
+def test_metadata_ignores_equinox_only_in_icrs(
+    tmp_path: Path, radesys: str, after_radesys: str, rejected: bool,
+) -> None:
+    """EQUINOX retiré : sans effet en ICRS, modification du WCS en FK5."""
+    from astropy.io import fits as _fits
+    from lib.restoration_quality import QualityReference
+
+    data = np.zeros((4, 4), np.float32)
+    before = _fits.Header({"CTYPE1": "RA---TAN", "RADESYS": radesys, "EQUINOX": 2000.0})
+    after = _fits.Header({"CTYPE1": "RA---TAN", "RADESYS": after_radesys})
+    source, candidate = tmp_path / "source.fits", tmp_path / "candidate.fits"
+    _fits.writeto(source, data, before)
+    _fits.writeto(candidate, data, after)
+
+    if rejected:
+        with pytest.raises(ValueError, match="WCS"):
+            QualityReference.validate_metadata(source, candidate)
+    else:
+        QualityReference.validate_metadata(source, candidate)

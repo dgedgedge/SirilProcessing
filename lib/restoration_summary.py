@@ -18,8 +18,7 @@ class RestorationSummary:
         "quality_mode",
         "restoration_previews",
         "restoration_early_stop",
-        "restoration_early_stop_fwhm_gain",
-        "restoration_early_stop_noise_gain",
+        "restoration_early_stop_score",
         "aberration_model",
         "aberration_strength",
         "aberration_dark_ringing",
@@ -539,8 +538,11 @@ class RestorationSummary:
             )
         early = cls._mapping(result.get('early_stop'))
         if early.get('triggered'):
+            denoiser = str(early.get('preferred_denoiser') or 'denoise:graxpert')
+            label = {'denoise:graxpert': 'GraXpert',
+                     'denoise:cosmic_clarity': 'Cosmic Clarity'}.get(denoiser, denoiser)
             lines.append(
-                "ARRÊT ANTICIPÉ : qualité suffisante après AR → GraXpert ; "
+                f"ARRÊT ANTICIPÉ : {label} seul atteint le seuil de score ; "
                 f"{early.get('evaluated_variant_count')} variantes évaluées sur "
                 f"{early.get('planned_variant_count')} ; "
                 f"{early.get('skipped_variant_count')} variantes non exécutées. "

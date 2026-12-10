@@ -175,6 +175,10 @@ class LightProcessor(ParameterizedComponent):
                             logging.info("Répertoire supprimé (relance --force): %s", directory)
                         except OSError as error:
                             logging.warning("Impossible de supprimer %s: %s", directory, error)
+            # Avant la calibration et la collecte --force-stacking : un dossier
+            # nommé sans offset doublerait sinon les poses du dossier actuel.
+            SequenceCalibrationProcessor.normalize_calibrated_dir_names(
+                child_output_dir, dry_run=args.dry_run)
 
             log_file = child_work_dir / f"{subsession.name}_lightProcess.log"
             handler = add_session_file_logging(log_file, args.log_level)
@@ -943,6 +947,7 @@ class LightProcessor(ParameterizedComponent):
             f"T={light_info.temperature()}°C, "
             f"Exp={light_info.exptime()}s, "
             f"Gain={light_info.gain()}, "
+            f"Offset={light_info.offset() if light_info.offset() is not None else 'absent'}, "
             f"Caméra={light_info.camera()}, "
             f"Binning={light_info.binning()}"
         )

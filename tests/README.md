@@ -19,6 +19,11 @@ phase et son absence sur le parcours macOS.
 `test_postprocess_resume.py` couvre aussi la reprise d'un ancien échec AutoGHS
 sans rapport global, les chaînes incohérentes et fichiers modifiés, et la
 persistance du point de reprise avant un nouvel échec du rendu.
+La reprise `--restoration-only` y est vérifiée : étapes amont réutilisées
+telles quelles, restauration puis AutoGHS relancés sur l'entrée enregistrée,
+nouvelle reprise possible après une interruption d'AutoGHS, et refus avant tout
+calcul si le rapport global manque, si l'entrée initiale a changé, si l'entrée
+de la restauration est absente ou plus récente que le rapport global.
 
 Tous les tests du projet se trouvent dans `tests/`. Le fichier `pytest.ini`
 définit ce répertoire comme point de découverte par défaut et rend les imports
@@ -226,6 +231,13 @@ vérifie aussi que le recadrage ne change pas la fraction minimale d’apparieme
 Les tests appellent directement les méthodes des moteurs de type `processor`.
 Les doubles de calcul sont injectés dans ces moteurs ; `test_restoration.py` contrôle leur
 orchestration sur la même entrée.
+
+`test_richardson_lucy.py` couvre le moteur Richardson-Lucy amorti : affinement
+avec conservation du flux, amortissement là où le modèle explique les données,
+bords non gonflés, refus des entrées invalides et du budget FFT dépassé,
+orientation et en-têtes FITS, égalité GPU/CPU, échec explicite d'un moteur de
+calcul indisponible, présence du moteur en netteté seulement et échelle
+d'amortissement imposée.
 
 Pour mesurer la couverture des deux modules sans créer d’artefact suivi par Git :
 
@@ -532,13 +544,13 @@ Le comparateur vérifie également le regroupement HTML des critères en une
 seule colonne, avec des lignes nommées et des verdicts textuels colorés, tout
 en conservant les colonnes analytiques du CSV.
 
-`test_restoration_early_stop.py` couvre les seuils stricts de 30 % et 35 %,
-l'arrondi flottant à la frontière de FWHM, les mesures manquantes/non finies,
-les FAIL non bloquants, UNKNOWN et critères futurs ou absents, la validation
-des paramètres et la priorité CLI/JSON avec instantanés indépendants. Les
-parcours intégrés sur FITS synthétiques vérifient la chaîne prioritaire,
-l'arrêt effectif, les comptes rendus texte/HTML, la poursuite exhaustive sans
-recalcul des préfixes, le rejet local et la désactivation explicite.
+`test_restoration_early_stop.py` couvre le seuil de score de GraXpert seul
+(atteint ou non, valeurs invalides), le plan qui place GraXpert seul puis ses
+suites de netteté (Siril d'abord, sans netteté Cosmic Clarity) en tête, son
+nouveau calcul pour Cosmic Clarity seul quand GraXpert échoue, et les options
+propres au service. Le parcours intégré vérifie l'arrêt après GraXpert et ses
+suites, la seconde possibilité Cosmic Clarity, la recherche complète sous le
+seuil et la désactivation explicite.
 
 La branche stellaire doit rester une transformation globale de l'histogramme,
 conformément aux consignes communes. Les tests vérifient l'égalité de sortie

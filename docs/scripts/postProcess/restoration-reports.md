@@ -85,8 +85,22 @@ du mode de comparaison séparée par étape. Pour obtenir des rapports compacts,
 il faut relancer la restauration avec la nouvelle version ; une reprise limitée
 à AutoGHS conserve le rapport de restauration existant.
 
-Le champ `early_stop` décrit aussi les recherches arrêtées pour qualité
-suffisante après AR → GraXpert : seules les variantes exécutées sont publiées,
-avec le nombre de variantes restant non exécutées. La synthèse et l'index
-précisent ce caractère partiel du classement. Voir
-[la politique de recherche](restoration.md#restoration-early-stop).
+Le champ `early_stop` décrit l'[arrêt anticipé](restoration.md#restoration-early-stop) :
+débruitage seul évalué (`preferred_denoiser`), seuil (`minimum_score`), suites
+prévues (`follow_up_chains`), verdict de chaque débruitage seul
+(`assessments`), motif (`reason`) et nombres de variantes prévues, évaluées et
+non exécutées. Seules les variantes exécutées sont publiées. La synthèse texte
+(« ARRÊT ANTICIPÉ : GraXpert seul atteint le seuil de score… ») et l'index
+précisent ce caractère partiel du classement.
+
+Les critères locaux et finaux d'une netteté exposent `stellar_flux_loss`
+(PASS, FAIL ou UNKNOWN, variation médiane la plus basse des canaux et perte
+admise, négative) à côté du critère bilatéral `stellar_flux`. Un FAIL ajoute
+le motif de rejet `stellar_flux_loss`, toujours bloquant pour une netteté en
+mode fiable (non mesuré en mode `legacy`) ;
+les diagnostics d'étoiles brillantes ajoutent de même `dark_halos`,
+`bright_rings`, `ring_rebounds`, `flat_rings` et `chromatic_fringes`. Voir les
+[contrôles d'acceptation](deconvolution.md#contrôles-dacceptation). Les
+dossiers d'essai du moteur Richardson-Lucy amorti contiennent `richardson_lucy`
+dans leur nom, par exemple `…_sharpen_richardson_lucy/`, et l'index HTML le
+présente comme la déconvolution du projet (PyTorch).

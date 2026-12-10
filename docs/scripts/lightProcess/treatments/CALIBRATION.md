@@ -24,7 +24,11 @@ axes. Les fichiers identifiés comme darks ou bias sont ignorés dans les lights
 Les rejets sont comptés dans les statistiques de sous-session.
 
 La clé de groupe rassemble caméra, température arrondie selon la précision
-configurée (pas de **0,5 °C** par défaut), exposition, gain et binning.
+configurée (pas de **0,5 °C** par défaut), exposition, gain, offset et binning,
+au même format que les masters darks
+([clé de groupe](../../darkLibUpdate/GUIDE.md#cle-de-groupe)). L'offset vient du
+mot-clé `OFFSET` arrondi à l'entier ; sans ce mot-clé, le segment `_O<offset>`
+est omis de la clé.
 `--temperature-precision` règle ce pas et la tolérance de recherche des masters
 darks ; cette option est déclarée par `SequenceCalibrationProcessor`.
 Chaque groupe est calibré séparément.
@@ -49,8 +53,10 @@ est absent, invalide ou incompatible, la recherche continue dans la bibliothèqu
 Le script parcourt récursivement la bibliothèque à la recherche d’un FITS valide identifié comme dark et compatible avec la clé du
 light, avec une différence maximale de **1 entre les gains arrondis à
 l’entier**, pour les lights comme pour les flats. Cette tolérance ne change
-pas les groupes de lights ni ceux de la bibliothèque. Si les deux en-têtes portent une commande `STACKCMD`, leur compatibilité
-est aussi vérifiée. Le premier fichier compatible rencontré est utilisé ;
+pas les groupes de lights ni ceux de la bibliothèque. Si les deux en-têtes
+portent un `OFFSET`, les offsets doivent être égaux ; s'il manque d'un côté,
+l'offset n'est pas comparé. De même, si les deux en-têtes portent une commande
+`STACKCMD`, leur compatibilité est aussi vérifiée. Le premier fichier compatible rencontré est utilisé ;
 aucun classement par date ou nombre de darks n’est appliqué à cette recherche.
 
 Sans correspondance, le groupe ne peut pas être calibré avec dark et est
@@ -118,10 +124,38 @@ ou `force`, cet argument est omis pour conserver le CFA natif jusqu’à la
 décision de stacking. Une calibration RGB en cache peut donc nécessiter une
 reconstruction si les sources sont CFA et que le mode demande le CFA natif.
 
+Siril refuse `calibrate` sur une séquence d'une seule image. Un groupe d'une
+seule pose est donc calibré par `calibrate_single <séquence>_00001` sur l'image
+convertie, avec les mêmes arguments ; la sortie `pp_<séquence>_00001` garde le
+nom attendu par l'export.
+
 ## Export
 
 Python copie les sorties `pp_light_*.fit(s)` de `process/` dans le dossier
-`<sous-session>_<groupe>_calibrated`. Il exporte également leur séquence, via les
+`<sous-session>_<groupe>_calibrated`. Le nom du groupe comprenant l'offset,
+les dossiers calibrés créés avant son ajout à la clé portent un nom sans
+`_O<offset>`. Avant de traiter chaque sous-session, et donc avant la calibration
+et la collecte de `--force-stacking`, qui reprend les `pp_*.fit(s)` de tous les
+dossiers `*_calibrated`, un tel dossier est renommé
+([`normalize_calibrated_dir_names`](../../../../lib/light_calibration.py)) :
+
+| Cas | Effet |
+|---|---|
+| Poses `pp_*` d'un même `OFFSET` (Siril le recopie de la light) | Dossier, poses et séquence `.seq` renommés d'après la clé actuelle : poses reprises, sans recalibration. La sélection Siril est conservée ; une `.seq` illisible ou non réécrite garde son ancien nom (avertissement) et la séquence est reconstruite à partir des poses, toutes incluses |
+| Nom cible déjà pris | Suffixe `.obsolete` : écarté de la collecte, jamais supprimé ; le dossier cible est repris tel quel |
+| Plusieurs offsets, ou poses avec et sans `OFFSET` | Suffixe `.obsolete` ; les groupes sont recalibrés, un dossier par offset |
+| Poses sans `OFFSET` | Nom inchangé : c'est déjà celui de la clé |
+| Aucune pose `pp_*` | Ignoré |
+
+Sans ce renommage, le groupe serait recalibré dans un second dossier et
+`--force-stacking` empilerait deux fois les mêmes poses. En simulation
+(`--dry-run`), le renommage est seulement annoncé. Les poses et la séquence
+sont renommées avant le dossier : si le renommage du dossier échoue après
+elles, le lancement suivant le termine. Un renommage refusé par le système
+(erreur) ou impossible faute de nom libre, la cible et `.obsolete` existant
+déjà (avertissement), laisse le dossier en place : s'il persiste, le supprimer
+à la main. Python exporte
+également la séquence des sorties, via les
 objets [SirilSequence et SequenceImage](../reference/SIRIL_SEQUENCE.md).
 Cette conservation relève de
 [`SequenceCalibrationProcessor.save_calibrated_sequence`](../../../../lib/light_calibration.py) :

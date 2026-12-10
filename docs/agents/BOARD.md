@@ -53,6 +53,7 @@ sinon `<assistant>/main` si un assistant est détecté, sinon `user`.
 | `resume [--role R]` | État de reprise, 5 éléments par rubrique |
 | `list [--kind K] [--status S] [--all] [--json]` | Éléments actifs, ou tous |
 | `show ID` | Détail et historique |
+| `html [--output FICHIER] [--all]` | Page HTML autonome : rubriques, détail complet, messages, historique ; `tmp/board/board.html` par défaut |
 | `log [--since DATE] [--item ID] [--limit N]` | Audit ; 50 événements par défaut |
 | `messages [--role R] [--all]` | Messages en attente, ou tous |
 | `add TYPE TITRE [--body] [--category] [--paths …] [--assignee] [--acceptance] [--parent] [--blocking]` | Crée ; catégorie `other` par défaut |
@@ -70,8 +71,8 @@ sinon `<assistant>/main` si un assistant est détecté, sinon `user`.
 | `pending` | Reprend les délégations différées |
 | `runs [N] [--limit N]` | Délégations (20 par défaut), ou détail de l'une |
 | `delegation [--days N]` | Bilan des délégations ; 30 jours par défaut |
-| `bench [TÂCHES] [--details]` | [Évalue](DELEGATION.md#62-évaluation-préalable) le moteur local ; tout par défaut |
-| `gpu` | État du moteur local et de la réservation GPU |
+| `bench [TÂCHES] [--details]` | [Évalue](DELEGATION.md#62-évaluation-préalable) le moteur local seul, jamais Codex ; tout par défaut |
+| `gpu` | État du moteur local, de Codex et de la réservation GPU |
 | `usage [--days N]` | Tokens ; 7 jours par défaut |
 | `backup [CIBLE]` / `where` | Copie la base / affiche son chemin |
 | `mcp` | Serveur MCP stdio |
@@ -82,6 +83,16 @@ ou d'environnement. `verify` rend le code de la commande exécutée.
 `--base` attend une révision Git existante ; toute autre valeur, y compris une option
 de Git, est une erreur (code 2) et non une différence vide. Pour `delegate`, elle
 n'est lue que si un diff est transmis au moteur local.
+
+La page `html` regroupe les éléments par rubrique : bloquants, relectures, en
+cours, tâches, différés retenus, autres différés, décisions, passations, puis clos
+avec `--all`. Décisions et passations, consignées une fois pour toutes, sont
+toujours affichées. Chaque carte donne le corps, le critère de clôture, les fichiers,
+les messages et l'historique. Une pastille signale les éléments dont un fichier
+diffère de la base consolidée. Les références `#N` mènent à la carte citée, et
+un champ filtre les cartes. La page ne charge aucune ressource externe et ses liens
+vers les fichiers sont relatifs. Elle ne modifie pas le tableau, et l'écriture
+remplace le fichier en une fois.
 
 ## 4. Contrôles réutilisables
 
@@ -135,7 +146,7 @@ relèvent de la relecture.
 
 Une réponse est coupée à 4000 caractères. Le serveur n'exécute aucune commande
 pour l'agent et n'écrit aucun fichier du dépôt ; `board_delegate` lit les fichiers
-désignés et interroge le moteur local. `board_write` et `board_delegate` exigent un
+désignés et interroge le moteur retenu (local ou Codex). `board_write` et `board_delegate` exigent un
 acteur `assistant/rôle` et refusent `user` ; le nom annoncé par le client (par exemple
 `claude-code`) est journalisé. Aucune interrogation périodique n'est prévue : un agent
 lit le tableau à la reprise.

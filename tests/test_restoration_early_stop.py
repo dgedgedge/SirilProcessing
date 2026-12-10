@@ -1,8 +1,7 @@
-"""Seuils stricts et parcours prioritaire avec reprise exhaustive et cache."""
+"""Arrêt anticipé : GraXpert seul, à défaut Cosmic Clarity seul, puis ses nettetés (sauf Cosmic Clarity)."""
 from __future__ import annotations
 
 import argparse
-from copy import deepcopy
 from pathlib import Path
 
 from astropy.io import fits
@@ -17,147 +16,136 @@ from lib.restoration_early_stop import RestorationEarlyStop as Policy
 from lib.type_defs import JSONReport
 
 
-@pytest.fixture
-def passing_audit() -> JSONReport:
-    """Décrit une chaîne validée à 31 % de gain FWHM et 36 % de bruit utile."""
-    return dict(
-        status='accepted', selection_score=1.6,
-        score_details=dict(fwhm_median_ratio=.69, useful_noise_gain=.36),
-        criteria={name: dict(status='PASS') for name in Policy.REQUIRED_CRITERIA},
-    )
+def accepted(score: float) -> JSONReport:
+    """Variante acceptée au score donné."""
+    return dict(status='accepted', selection_score=score)
 
 
-@pytest.mark.parametrize('ratio,noise,eligible', [
-    (.69, .36, True), (.7, .36, False), (.69, .35, False),
-    (.70001, .36, False), (.69999, .35001, True),
-    (None, .36, False), (.69, None, False),
-    (float('nan'), .36, False), (.69, float('inf'), False),
-    (0, .36, False), (-1, .36, False), (True, .36, False),
+@pytest.mark.parametrize(('variant', 'eligible'), [
+    (accepted(.35), True), (accepted(.4), True), (accepted(.3499), False),
+    (dict(status='excluded'), False), (dict(status='rejected', selection_score=.9), False),
+    (accepted(float('nan')), False), (accepted(True), False), (dict(status='accepted'), False),
 ])
-def test_strict_thresholds(
-    passing_audit: JSONReport, ratio: float | None, noise: float | None, eligible: bool,
-) -> None:
-    """L'égalité aux seuils, les valeurs manquantes et non finies ne déclenchent rien."""
-    passing_audit['score_details'].update(fwhm_median_ratio=ratio, useful_noise_gain=noise)
-    assert Policy.assess(passing_audit, argparse.Namespace())['eligible'] is eligible
+def test_graxpert_score_must_reach_threshold(variant: JSONReport, eligible: bool) -> None:
+    """Le seuil est inclusif ; un rejet, une erreur ou un score non fini poursuivent."""
+    verdict = Policy.assess(variant, 'denoise:graxpert', argparse.Namespace())
+    assert verdict['eligible'] is eligible and verdict['minimum_score'] == .35
+    assert verdict['preferred'] == 'denoise:graxpert'
 
 
-@pytest.mark.parametrize('status', ['FAIL', 'UNKNOWN', None])
-def test_diagnostic_criteria_must_pass(passing_audit: JSONReport, status: str | None) -> None:
-    """Même non bloquant pour l'acceptation, un diagnostic interdit l'arrêt anticipé."""
-    passing_audit['criteria']['diffuse'] = dict(status=status, blocking=False)
-    result = Policy.assess(passing_audit, argparse.Namespace())
-    assert not result['eligible']
-    assert 'diffuse' in result['non_pass_criteria']
+@pytest.mark.parametrize('value', [0, -.1, float('nan'), float('inf'), True, '0.35'])
+def test_invalid_threshold(value: object) -> None:
+    """Un seuil invalide est refusé avant tout traitement d'image."""
+    with pytest.raises(ValueError, match='restoration_early_stop_score'):
+        Policy.threshold(argparse.Namespace(restoration_early_stop_score=value))
 
 
-def test_missing_and_future_criteria(passing_audit: JSONReport) -> None:
-    """Les critères attendus manquants et les futurs diagnostics inconnus sont refusés."""
-    missing = deepcopy(passing_audit)
-    del missing['criteria']['stars']
-    result = Policy.assess(missing, argparse.Namespace())
-    assert result['missing_criteria'] == ['stars']
-    assert not result['eligible']
-    passing_audit['criteria']['future'] = dict(status='UNKNOWN')
-    assert not Policy.assess(passing_audit, argparse.Namespace())['eligible']
+def test_plan_puts_graxpert_then_its_sharpeners_first() -> None:
+    """Référence, GraXpert seul, GraXpert → Siril puis les autres nettetés sauf
+    Cosmic Clarity, puis le reste ; sans GraXpert, Cosmic Clarity seul le remplace."""
+    gx, cc, si = ('denoise', 'graxpert'), ('denoise', 'cosmic_clarity'), ('denoise', 'siril')
+    ss, sc, rl = ('sharpen', 'siril'), ('sharpen', 'cosmic_clarity'), ('sharpen', 'richardson_lucy')
+    variants = [(), (cc,), (si,), (gx,), (ss,), (sc,), (rl,), (cc, ss), (gx, sc), (gx, rl),
+                (gx, ss), (ss, gx), (cc, sc), (cc, rl)]
+    plan, decision, follow, denoiser = Policy.plan(variants)
+    assert plan[:5] == [(), (gx,), (gx, ss), (gx, rl), (cc,)]
+    assert sorted(plan, key=repr) == sorted(variants, key=repr)
+    assert (decision, follow, denoiser) == (1, 3, 'denoise:graxpert')
+    plan, decision, follow, _ = Policy.plan([v for v in variants if v != (gx, ss)])
+    assert plan[:3] == [(), (gx,), (gx, rl)] and (decision, follow) == (1, 2)
+    plan, decision, follow, _ = Policy.plan([v for v in variants if len(v) < 2 or v[0] != gx])
+    assert (decision, follow) == (1, None)
+    # Seconde possibilité : variantes restantes après GraXpert seul, réordonnées.
+    remaining = [v for v in plan if v not in ((), (gx,))]
+    plan, decision, follow, denoiser = Policy.plan(remaining, after='denoise:graxpert')
+    assert plan[:3] == [(cc,), (cc, ss), (cc, rl)] and (cc, sc) in plan[3:]
+    assert (decision, follow, denoiser) == (0, 2, 'denoise:cosmic_clarity')
+    assert Policy.plan(remaining, after='denoise:cosmic_clarity') == (remaining, None, None, None)
+    without = [v for v in variants if gx not in v and cc not in v]
+    assert Policy.plan(without) == (without, None, None, None)
 
 
-@pytest.mark.parametrize('value', [-.1, 1, float('nan'), float('inf'), True, '0.3'])
-def test_invalid_thresholds(value: object) -> None:
-    """Les seuils invalides sont refusés avant tout traitement d'image."""
-    with pytest.raises(ValueError, match='restoration_early_stop_fwhm_gain'):
-        Policy.thresholds(argparse.Namespace(restoration_early_stop_fwhm_gain=value))
-
-
-def test_config_cli_priority_and_snapshot(tmp_path: Path) -> None:
-    """Les options appartiennent au service et respectent CLI > JSON > défauts."""
+def test_options_belong_to_the_service(tmp_path: Path) -> None:
+    """CLI > JSON > défaut ; les anciens seuils FWHM et bruit ne sont plus des options."""
     config = Config(tmp_path / 'settings.json')
     config.set('restoration_early_stop', False)
+    config.set('restoration_early_stop_score', .4)
     config.set('restoration_early_stop_fwhm_gain', .4)
     parser = argparse.ArgumentParser()
     config.register(RestorationChainProcessor, parser)
+    args = config.parse_args(parser, [])
+    assert not args.restoration_early_stop and args.restoration_early_stop_score == .4
     args = config.parse_args(parser, ['--restoration-early-stop',
-                                     '--restoration-early-stop-noise-gain', '.45'])
+                                     '--restoration-early-stop-score', '.3'])
     config.bind_parameters(args)
-    first = Policy()
-    assert first._get_args().restoration_early_stop is True
-    assert Policy.thresholds(first._get_args()) == (.4, .45)
-    assert RestorationChainProcessor()._get_args().restoration_early_stop is True
-    args = config.parse_args(parser, ['--no-restoration-early-stop'])
-    config.bind_parameters(args)
-    assert not Policy()._get_args().restoration_early_stop
-    assert first._get_args().restoration_early_stop
+    assert Policy()._get_args().restoration_early_stop is True
+    assert Policy.threshold(Policy()._get_args()) == .3
+    assert not hasattr(args, 'restoration_early_stop_fwhm_gain')
+    with pytest.raises(SystemExit):
+        config.parse_args(parser, ['--restoration-early-stop-fwhm-gain', '.4'])
 
 
-@pytest.mark.parametrize('mode', ['stop', 'fail', 'unknown', 'local_rejection', 'disabled',
-                                   'fwhm_boundary', 'noise_boundary', 'missing'])
-def test_priority_full_fallback_and_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passing_audit: JSONReport, mode: str,
+# Codes des faux moteurs : la valeur du pixel (0, 0) encode le parcours.
+CODES = {('denoise', 'graxpert'): 2, ('denoise', 'cosmic_clarity'): 3,
+         ('denoise', 'siril'): 4, ('sharpen', 'siril'): 5, ('sharpen', 'cosmic_clarity'): 6,
+         ('sharpen', 'richardson_lucy'): 7}
+
+
+@pytest.mark.parametrize('mode', ['stop', 'stop_without_siril', 'cosmic_second',
+                                  'below_threshold', 'disabled'])
+def test_search_stops_after_preferred_denoiser_then_sharpeners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    """Le candidat complet est premier ; les autres essais réutilisent ses préfixes.
-
-    De vrais FITS portent la signature de leur parcours, sans lancer Siril ou
-    un réseau neuronal. Un rejet local ne lance pas GraXpert sur le candidat
-    refusé ; le débruitage seul reste essayé sur l'original.
-    """
+    """De vrais FITS portent la signature de leur parcours, sans moteur réel."""
     source = tmp_path / 'source.fits'
     data = np.random.default_rng(42).normal(.1, .001, (96, 96)).astype('float32')
     data[0, 0] = 0
     fits.writeto(source, data)
-    calls: list[tuple[int, int]] = []
+    calls: list[int] = []
 
     def engine(code: int) -> type[processor]:
-        """Fabrique un moteur avec signature de pixels et journal des entrées."""
+        """Fabrique un moteur qui accepte et signe sa sortie."""
         class Fake(processor):
-            """Moteur déterministe acceptant ou refusant son candidat."""
+            """Moteur déterministe."""
 
             @classmethod
             def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
-                """Le faux moteur n'expose aucun paramètre scientifique."""
+                """Aucun paramètre."""
 
-            def post_process(
-                self, input_path: Path, output_path: Path,
-                args: argparse.Namespace | None = None,
-            ) -> JSONReport:
-                """Encode l'entrée effective puis le code du traitement dans le FITS."""
+            def post_process(self, input_path: Path, output_path: Path,
+                             args: argparse.Namespace | None = None) -> JSONReport:
+                """Encode l'entrée puis le code du traitement."""
                 pixels = fits.getdata(input_path).copy()
-                previous = int(round(float(pixels[0, 0])))
-                calls.append((code, previous))
-                if mode == 'local_rejection' and code == 1:
-                    return dict(status='rejected', output_image=str(input_path),
-                                rejection_reasons=['insufficient_matches'])
-                pixels[0, 0] = previous * 10 + code
+                pixels[0, 0] = int(round(float(pixels[0, 0]))) * 10 + code
+                calls.append(int(pixels[0, 0]))
                 destination = output_path.with_suffix('.fits')
                 fits.writeto(destination, pixels, fits.getheader(input_path))
                 return dict(status='accepted', output_image=str(destination))
+        # Le cache des calculs distingue les moteurs par module et nom de classe.
+        Fake.__name__ = Fake.__qualname__ = f'Fake{code}'
         return Fake
 
-    ar, graxpert, cosmic = engine(1), engine(2), engine(3)
+    fakes = {key: engine(code) for key, code in CODES.items()}
 
     def engines(cls: type, args: argparse.Namespace) -> list:
-        """Expose AR et deux débruiteurs, sans moteur supplémentaire."""
-        return [('aberration_remover', ar)] if cls.operation == 'sharpen' else [
-            ('graxpert', graxpert), ('cosmic_clarity', cosmic)]
+        """Trois débruitages et trois nettetés, Siril absent pour un mode."""
+        return [(name, fake) for (operation, name), fake in fakes.items()
+                if operation == cls.operation
+                and not (mode == 'stop_without_siril' and (operation, name) == ('sharpen', 'siril'))]
+
+    # GraXpert → Richardson-Lucy (27) meilleur que GraXpert → Siril (25).
+    scores = {2: .4, 3: .1, 4: .15, 25: .45, 26: .3, 27: .5}
+    if mode in ('below_threshold', 'cosmic_second'):
+        scores.update({2: .34, 25: .3, 27: .3, 4: .5})
+    if mode == 'cosmic_second':
+        scores.update({3: .36, 35: .45, 37: .42})
 
     def final(self: RestorationChainProcessor, original: Path, candidate: Path,
               reference: object, work: Path, args: argparse.Namespace,
               operations: tuple[str, ...]) -> JSONReport:
-        """Accepte les sorties ; le candidat de référence conserve ses vraies conditions."""
-        result = deepcopy(passing_audit)
+        """Score selon le parcours encodé."""
         value = int(round(float(fits.getdata(candidate)[0, 0])))
-        if value == 12:
-            if mode == 'fwhm_boundary':
-                result['score_details']['fwhm_median_ratio'] = .7
-            elif mode == 'noise_boundary':
-                result['score_details']['useful_noise_gain'] = .35
-            elif mode == 'missing':
-                del result['criteria']['stellar_flux']
-            if mode in ('fail', 'unknown'):
-                result['criteria']['diffuse'] = dict(
-                    status='FAIL' if mode == 'fail' else 'UNKNOWN', blocking=False)
-        else:
-            result['selection_score'] = .1
-        return result
+        return dict(accepted(scores.get(value, .2)), score_details={}, criteria={})
 
     monkeypatch.setattr(RestorationComparisonProcessor, 'engines', classmethod(engines))
     monkeypatch.setattr(RestorationChainProcessor, '_final_evaluation', final)
@@ -166,45 +154,36 @@ def test_priority_full_fallback_and_cache(
                               restoration_previews=False)
     result = RestorationChainProcessor().post_process(source, report, args)
     early = result['early_stop']
-    if mode == 'stop':
-        assert calls == [(1, 0), (2, 1)]
-        assert early['triggered']
-        assert early['skipped_variant_count'] == 4
-        assert len(result['variants']) == 2
-        assert fits.getdata(result['output_image'])[0, 0] == 12
-        assert 'ARRÊT ANTICIPÉ' in Path(result['summary_path']).read_text()
-        assert 'Arrêt anticipé' in (report.parent / 'index.html').read_text()
-    else:
-        assert not early['triggered']
-        assert early['skipped_variant_count'] == 0
-        assert len(result['variants']) == early['planned_variant_count'] == 6
-        assert len(calls) == len(set(calls))
-        assert (2, 0) in calls
-        if mode == 'local_rejection':
-            assert (2, 1) not in calls
-        else:
-            assert (2, 1) in calls
-    if mode != 'disabled':
-        assert calls[0] == (1, 0)
-    else:
-        assert calls[0] == (2, 0)
+    evaluated = [tuple(variant['chain']) for variant in result['variants']]
+    output = int(round(float(fits.getdata(result['output_image'])[0, 0])))
+    assert early['evaluated_variant_count'] == len(evaluated)
     assert fits.getdata(source)[0, 0] == 0
-    assert early['evaluated_variant_count'] == len(result['variants'])
-
-
-def test_continuation_messages_are_explicit(passing_audit: JSONReport) -> None:
-    """Les diagnostics FAIL, absences et seuils manqués sont nommés sans ambiguïté."""
-    passing_audit['criteria']['diffuse'] = dict(status='FAIL', blocking=False,
-                                               reason='DIFFUSE_AUDIT')
-    del passing_audit['criteria']['stars']
-    passing_audit['score_details']['fwhm_median_ratio'] = .7
-    passing_audit['score_details']['useful_noise_gain'] = None
-    verdict = Policy.assess(passing_audit, argparse.Namespace())
-    messages = '\n'.join(Policy.continuation_messages(passing_audit, verdict))
-    assert 'diffuse : FAIL' in messages
-    assert 'diagnostique non bloquant' in messages
-    assert 'PASS requis' in messages
-    assert 'stars : absent' in messages
-    assert '30 % ; strictement supérieur à 30 %' in messages
-    assert 'gain bruit utile : non mesuré' in messages
-    assert '35 % requis' in messages
+    if mode in ('stop', 'stop_without_siril'):
+        assert early['triggered'] and early['reason'] == 'graxpert_score_reached'
+        assert calls[0] == 2 and 3 not in calls and 4 not in calls and 26 not in calls
+        follow_ups = [('denoise:graxpert', f'sharpen:{name}')
+                      for name in ('siril', 'richardson_lucy')]
+        if mode == 'stop_without_siril':
+            follow_ups = follow_ups[1:]
+        assert evaluated[1:] == [('denoise:graxpert',), *follow_ups]
+        assert early['follow_up_chains'] == [list(chain) for chain in follow_ups]
+        assert calls == [2, *([25] if mode == 'stop' else []), 27] and output == 27
+        assert early['skipped_variant_count'] == early['planned_variant_count'] - len(evaluated)
+        assert 'ARRÊT ANTICIPÉ : GraXpert seul' in Path(result['summary_path']).read_text()
+    elif mode == 'cosmic_second':
+        assert early['triggered'] and early['reason'] == 'cosmic_clarity_score_reached'
+        assert [v['preferred'] for v in early['assessments']] == [
+            'denoise:graxpert', 'denoise:cosmic_clarity']
+        assert evaluated[1:] == [('denoise:graxpert',), ('denoise:cosmic_clarity',),
+                                 ('denoise:cosmic_clarity', 'sharpen:siril'),
+                                 ('denoise:cosmic_clarity', 'sharpen:richardson_lucy')]
+        assert calls == [2, 3, 35, 37] and output == 35
+        assert early['preferred_denoiser'] == 'denoise:cosmic_clarity'
+        assert 'ARRÊT ANTICIPÉ : Cosmic Clarity seul' in Path(result['summary_path']).read_text()
+    else:
+        assert not early['triggered'] and early['skipped_variant_count'] == 0
+        assert len(evaluated) == early['planned_variant_count']
+        assert early['reason'] == ('disabled' if mode == 'disabled' else 'full_search_required')
+        assert output == (4 if mode == 'below_threshold' else 27)
+        if mode == 'below_threshold':
+            assert evaluated[1:3] == [('denoise:graxpert',), ('denoise:cosmic_clarity',)]

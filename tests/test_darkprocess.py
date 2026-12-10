@@ -91,3 +91,54 @@ def test_common_stacking_defaults_and_long_cli_name(
         args = config.parse_args(parser, positional + flags)
         assert args.rejection_method == 'winsorizedsigma'
         assert args.stack_method == 'average'
+
+
+def _master(path: Path, offset: int | None) -> Path:
+    """Écrit un master dark minimal, avec ``OFFSET`` facultatif."""
+    from astropy.io import fits
+    import numpy as np
+    header = fits.Header({
+        "DATE-OBS": "2026-01-04T08:09:49", "EXPTIME": 60.0, "CCD-TEMP": -8.0,
+        "GAIN": 0, "IMAGETYP": "Dark Frame", "INSTRUME": "TestCamera",
+        "XBINNING": 1, "YBINNING": 1,
+    })
+    if offset is not None:
+        header["OFFSET"] = offset
+    fits.writeto(path, np.full((4, 4), 0.5, np.float32), header)
+    return path
+
+
+def _library(tmp_path: Path) -> DarkLib:
+    darklib = DarkLib.__new__(DarkLib)
+    darklib.dark_library_path = str(tmp_path)
+    darklib.temperature_precision = 0.5
+    return darklib
+
+
+def test_master_dark_names_follow_header_offset(tmp_path: Path) -> None:
+    """Renommer d'après l'en-tête, sans toucher au contenu ni aux noms justes."""
+    from astropy.io import fits
+    old = _master(tmp_path / "TestCamera_T-8.0_E60_G0_B1x1.fit", 35)
+    unknown = _master(tmp_path / "other.fit", None)
+    darklib = _library(tmp_path)
+
+    planned = darklib.normalize_master_dark_names(dry_run=True)
+    assert old.exists() and len(planned) == 2
+
+    darklib.normalize_master_dark_names()
+
+    renamed = tmp_path / "TestCamera_T-8.0_E60_G0_O35_B1x1.fit"
+    assert not unknown.exists()
+    assert fits.getheader(renamed)["OFFSET"] == 35
+    # Le nom libéré revient au master sans OFFSET, dont la clé n'a pas d'offset.
+    assert "OFFSET" not in fits.getheader(old)
+    assert darklib.normalize_master_dark_names() == []
+
+
+def test_master_dark_rename_never_overwrites(tmp_path: Path) -> None:
+    """Un nom cible déjà occupé laisse les deux fichiers intacts."""
+    taken = _master(tmp_path / "TestCamera_T-8.0_E60_G0_O35_B1x1.fit", 35)
+    duplicate = _master(tmp_path / "copy.fit", 35)
+
+    assert _library(tmp_path).normalize_master_dark_names() == []
+    assert taken.exists() and duplicate.exists()

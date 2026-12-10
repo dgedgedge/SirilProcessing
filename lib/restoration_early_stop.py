@@ -1,151 +1,132 @@
-"""Arrêt anticipé conditionnel après Aberration Remover puis GraXpert.
+"""Arrêt anticipé quand un débruitage seul atteint un score commun à toutes les images.
 
-La politique lit les critères finaux existants, sans modifier leurs verdicts.
-Un critère diagnostique FAIL ou UNKNOWN interdit l'arrêt même s'il ne rejette
-pas le candidat. Voir docs/scripts/postProcess/restoration.md.
+Débruitages candidats, dans l'ordre : GraXpert, puis Cosmic Clarity si
+GraXpert seul n'atteint pas le seuil (rejet, erreur ou score insuffisant).
+Le plan évalue l'image de référence, le premier débruitage seul, puis chaque
+netteté disponible après lui (Siril d'abord, puis Richardson-Lucy… dans
+l'ordre du plan), sauf la netteté Cosmic Clarity : son gain de FWHM retire
+environ 30 % du flux stellaire (lot du 06/12/2026), elle n'est essayée que
+dans la recherche complète. Si le débruitage seul est accepté avec un score au
+moins égal au seuil, la recherche s'arrête après ses chaînes débruitage →
+netteté. Sinon, les variantes restantes sont réordonnées pour le débruitage
+suivant ; si aucun n'atteint le seuil, toutes les chaînes sont évaluées. Le
+choix final reste le meilleur score parmi les variantes évaluées. Voir
+docs/scripts/postProcess/restoration.md.
 """
 from __future__ import annotations
 
 import argparse
 import math
+from collections.abc import Sequence
+from typing import TypeVar
 
 from lib.parameterized_component import ParameterizedComponent
 from lib.type_defs import JSONReport, JSONValue
 
+Chain = TypeVar('Chain', bound=tuple)
+
 
 class RestorationEarlyStop(ParameterizedComponent):
-    """Déclare les paramètres et vérifie la suffisance du premier candidat.
+    """Déclare les options et décide de l'arrêt après un débruitage seul.
 
-    Le gain de FWHM est ``1 - ratio médian après/avant``. Le gain de bruit est
-    le ``useful_noise_gain`` déjà mesuré, pas un gain déduit du score global.
-    Tous les critères finaux actuels doivent être explicitement PASS, y compris
-    les diagnostics non bloquants. Les mesures absentes ne valent jamais zéro.
+    Le seuil par défaut, 0,35, vient d'un lot de neuf images : GraXpert seul y
+    obtient 0,374 à 0,442 et la meilleure chaîne sans GraXpert au plus 0,309.
+    Le score est sans unité (ratios de FWHM et gain de bruit relatif), donc
+    comparable d'une image à l'autre. Avec ``--no-restoration-early-stop``,
+    toutes les chaînes sont évaluées.
     """
 
-    PREFERRED_CHAIN = ('sharpen:aberration_remover', 'denoise:graxpert')
-    DEFAULT_FWHM_GAIN = 0.30
-    DEFAULT_NOISE_GAIN = 0.35
-    REQUIRED_CRITERIA = frozenset({
-        'noise', 'rings', 'diffuse', 'fwhm_mean', 'fwhm_median',
-        'roundness', 'fwhm_significance', 'stars', 'stellar_flux',
-        'useful_noise_gain', 'global_noise_reduction',
-    })
+    PREFERRED_DENOISERS = ('denoise:graxpert', 'denoise:cosmic_clarity')
+    FIRST_SHARPENER = 'sharpen:siril'
+    # Nettetés exclues des suites du raccourci (essayées en recherche complète).
+    SKIPPED_SHARPENERS = ('sharpen:cosmic_clarity',)
+    DEFAULT_SCORE = 0.35
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
-        """Expose activation et seuils relatifs, résolus par Config comme les moteurs."""
+        """Expose activation et seuil, résolus par Config comme les moteurs."""
         if any(action.dest == 'restoration_early_stop' for action in parser._actions):
             return
         parser.add_argument(
             '--restoration-early-stop', action=argparse.BooleanOptionalAction,
             default=True,
-            help='Essayer AR puis GraXpert en priorité et arrêter si tous les critères passent',
+            help='Arrêter si GraXpert seul, à défaut Cosmic Clarity seul, atteint le '
+                 'seuil de score, après les essais débruitage → netteté (sauf netteté '
+                 'Cosmic Clarity) ; --no-restoration-early-stop teste toutes les chaînes',
         )
         parser.add_argument(
-            '--restoration-early-stop-fwhm-gain', type=float,
-            default=cls.DEFAULT_FWHM_GAIN,
-            help='Gain médian de FWHM strictement requis pour arrêter (fraction, défaut 0.30)',
-        )
-        parser.add_argument(
-            '--restoration-early-stop-noise-gain', type=float,
-            default=cls.DEFAULT_NOISE_GAIN,
-            help='Gain de bruit utile strictement requis pour arrêter (fraction, défaut 0.35)',
+            '--restoration-early-stop-score', type=float, default=cls.DEFAULT_SCORE,
+            help='Score du débruitage seul à atteindre pour l\'arrêt anticipé '
+                 f'(sans unité, défaut {cls.DEFAULT_SCORE})',
         )
 
     @classmethod
-    def thresholds(cls, args: argparse.Namespace) -> tuple[float, float]:
-        """Valide et retourne les deux seuils finis dans [0, 1[ avant tout calcul."""
-        values = []
-        for name, default in (
-            ('restoration_early_stop_fwhm_gain', cls.DEFAULT_FWHM_GAIN),
-            ('restoration_early_stop_noise_gain', cls.DEFAULT_NOISE_GAIN),
-        ):
-            value = getattr(args, name, default)
-            if (isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not math.isfinite(value) or not 0 <= value < 1):
-                raise ValueError(f'{name} doit être un nombre fini dans [0, 1[')
-            values.append(float(value))
-        return values[0], values[1]
-
-    @staticmethod
-    def _number(value: JSONValue) -> float | None:
-        """Lit une mesure numérique finie ; booléens et absences restent invalides."""
+    def threshold(cls, args: argparse.Namespace) -> float:
+        """Valide et retourne le seuil, un nombre fini strictement positif."""
+        value = getattr(args, 'restoration_early_stop_score', cls.DEFAULT_SCORE)
         if (isinstance(value, bool) or not isinstance(value, (int, float))
-                or not math.isfinite(value)):
-            return None
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError('restoration_early_stop_score doit être un nombre fini > 0')
         return float(value)
 
-    @classmethod
-    def assess(cls, audit: JSONReport, args: argparse.Namespace) -> JSONReport:
-        """Enregistre les conditions d'arrêt sur le contrôle final de la chaîne.
+    @staticmethod
+    def names(chain: Sequence[tuple]) -> tuple[str, ...]:
+        """Nomme une chaîne par ses étapes ``opération:moteur``."""
+        return tuple(f'{operation}:{name}' for operation, name, *_ in chain)
 
-        Les seuils sont stricts : 30 % ou 35 % exactement ne suffisent pas.
-        Le ratio de FWHM doit être positif. Une donnée absente, un critère
-        inconnu ou un échec entraîne la poursuite de la comparaison complète.
-        Les critères futurs sont également contrôlés, sans liste d'exemption.
+    @classmethod
+    def follow_ups(cls, variants: Sequence[Chain], denoiser: str) -> list[Chain]:
+        """Chaînes ``denoiser`` → netteté du plan, Siril en tête, sans SKIPPED_SHARPENERS."""
+        chains = [chain for chain in variants
+                  if len(names := cls.names(chain)) == 2
+                  and names[0] == denoiser and names[1].startswith('sharpen:')
+                  and names[1] not in cls.SKIPPED_SHARPENERS]
+        return sorted(chains, key=lambda chain: cls.names(chain)[1] != cls.FIRST_SHARPENER)
+
+    @classmethod
+    def plan(
+        cls, variants: Sequence[Chain], after: str | None = None,
+    ) -> tuple[list[Chain], int | None, int | None, str | None]:
+        """Ordonne référence, débruitage seul, ses suites, puis le reste.
+
+        Le débruitage est le premier de PREFERRED_DENOISERS présent seul dans
+        ``variants`` et placé après ``after`` (None : depuis le premier). Rend
+        (plan, index de décision, index de la dernière suite, débruitage).
+        L'index de décision est celui du débruitage seul ; l'index de la
+        dernière suite vaut None sans netteté disponible. Sans débruitage
+        candidat, l'ordre est conservé et les trois derniers éléments valent
+        None. Pour réordonner les variantes restantes après un échec,
+        ``variants`` ne contient que celles-ci (sans référence).
         """
-        min_fwhm, min_noise = cls.thresholds(args)
-        details = audit.get('score_details')
-        details = details if isinstance(details, dict) else {}
-        ratio = cls._number(details.get('fwhm_median_ratio'))
-        gain = 1 - ratio if ratio is not None and ratio > 0 else None
-        noise = cls._number(details.get('useful_noise_gain'))
-        criteria = audit.get('criteria')
-        criteria = criteria if isinstance(criteria, dict) else {}
-        missing = sorted(cls.REQUIRED_CRITERIA.difference(criteria))
-        non_pass = sorted(
-            name for name, check in criteria.items()
-            if not isinstance(check, dict) or check.get('status') != 'PASS'
-        )
-        conditions = dict(
-            accepted=audit.get('status') == 'accepted',
-            all_criteria_pass=not missing and not non_pass,
-            # Comparer les ratios évite que 1 - 0.7 dépasse 0.30 par arrondi.
-            fwhm_gain=ratio is not None and 0 < ratio < 1 - min_fwhm,
-            useful_noise_gain=noise is not None and noise > min_noise,
-        )
+        order = list(cls.PREFERRED_DENOISERS)
+        candidates = order[order.index(after) + 1:] if after in order else order
+        for denoiser in candidates:
+            preferred = next((chain for chain in variants
+                              if cls.names(chain) == (denoiser,)), None)
+            if preferred is None:
+                continue
+            follows = cls.follow_ups(variants, denoiser)
+            first = [chain for chain in variants if not chain] + [preferred]
+            ordered = first + follows
+            ordered += [chain for chain in variants if chain not in ordered]
+            return (ordered, len(first) - 1,
+                    len(first) + len(follows) - 1 if follows else None, denoiser)
+        return list(variants), None, None, None
+
+    @classmethod
+    def assess(cls, variant: JSONReport, denoiser: str, args: argparse.Namespace) -> JSONReport:
+        """Compare le score final du débruitage seul ``denoiser`` au seuil.
+
+        Un rejet local ou final, une erreur ou un score absent ou non fini
+        n'atteignent jamais le seuil.
+        """
+        threshold = cls.threshold(args)
+        value: JSONValue = variant.get('selection_score')
+        score = (float(value) if variant.get('status') == 'accepted'
+                 and not isinstance(value, bool) and isinstance(value, (int, float))
+                 and math.isfinite(value) else None)
         return dict(
-            eligible=all(conditions.values()), conditions=conditions,
-            fwhm_gain=gain, useful_noise_gain=noise,
-            minimum_fwhm_gain=min_fwhm, minimum_noise_gain=min_noise,
-            missing_criteria=missing, non_pass_criteria=non_pass,
+            eligible=score is not None and score >= threshold,
+            preferred=denoiser, preferred_score=score,
+            minimum_score=threshold,
         )
-
-    @classmethod
-    def continuation_messages(cls, audit: JSONReport, assessment: JSONReport) -> list[str]:
-        """Nomme chaque condition empêchant l'arrêt, sans changer son verdict.
-
-        Les critères diagnostiques restent distingués des critères bloquants
-        pour l'acceptation. Les mesures absentes ne sont jamais affichées à zéro.
-        """
-        messages = []
-        conditions = assessment['conditions']
-        if not conditions['accepted']:
-            reasons = audit.get('rejection_reasons') or audit.get('reason') or audit.get('error')
-            messages.append(f"candidat non accepté : statut={audit.get('status', 'UNKNOWN')} ; "
-                            f"motif={reasons or 'non renseigné'}")
-        criteria = audit.get('criteria', {})
-        for name in assessment['missing_criteria']:
-            messages.append(f'critère {name} : absent, validation impossible')
-        for name in assessment['non_pass_criteria']:
-            check = criteria.get(name)
-            check = check if isinstance(check, dict) else {}
-            role = ('diagnostique non bloquant pour l’acceptation'
-                    if check.get('blocking') is False else
-                    'bloquant pour l’acceptation' if check.get('blocking') is True
-                    else 'rôle bloquant non renseigné')
-            messages.append(
-                f"critère {name} : {check.get('status') or 'UNKNOWN'} ; {role} ; "
-                f"motif={check.get('reason') or 'non renseigné'} ; "
-                "PASS requis pour l’arrêt anticipé"
-            )
-        for condition, key, threshold, label in (
-            ('fwhm_gain', 'fwhm_gain', 'minimum_fwhm_gain', 'gain FWHM médiane'),
-            ('useful_noise_gain', 'useful_noise_gain', 'minimum_noise_gain', 'gain bruit utile'),
-        ):
-            if not conditions[condition]:
-                value = assessment[key]
-                text = 'non mesuré' if value is None else f'{100*value:.6g} %'
-                messages.append(f'{label} : {text} ; strictement supérieur à '
-                                f'{100*assessment[threshold]:.6g} % requis')
-        return messages

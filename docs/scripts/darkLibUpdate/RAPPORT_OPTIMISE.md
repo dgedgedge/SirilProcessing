@@ -30,16 +30,20 @@ python bin/darkLibUpdate.py -i /darks --no-validate-darks -R
 
 ## Structure du nouveau rapport
 
+Les noms de groupes suivent la [clé de groupe](GUIDE.md#cle-de-groupe) ; les
+tests et messages de rejet sont décrits dans
+[la validation des darks](ROBUST_STATISTICS_UPDATE.md). Exemple :
+
 ### 1. Masters darks mis à jour
 ```
 --- MASTER DARKS MIS À JOUR (2) ---
-✅ Temp15.0_Exp300.0_Gain100.0_CAM1
-   Fichier: Temp15.0_Exp300.0_Gain100.0_CAM1.fit
+✅ TestCamera_T-10.0_E300_G100_O50_B1x1
+   Fichier: TestCamera_T-10.0_E300_G100_O50_B1x1.fit
    Fichiers utilisés: 8/10
    Fichiers rejetés: 2
 
-✅ Temp20.0_Exp120.0_Gain200.0_CAM1  
-   Fichier: Temp20.0_Exp120.0_Gain200.0_CAM1.fit
+✅ TestCamera_T-10.0_E120_G200_O50_B1x1
+   Fichier: TestCamera_T-10.0_E120_G200_O50_B1x1.fit
    Fichiers utilisés: 5/5
 ```
 
@@ -47,16 +51,16 @@ python bin/darkLibUpdate.py -i /darks --no-validate-darks -R
 ```
 --- FICHIERS REJETÉS PAR VALIDATION (3) ---
 
-Groupe: Temp15.0_Exp300.0_Gain100.0_CAM1
+Groupe: TestCamera_T-10.0_E300_G100_O50_B1x1
   ❌ dark_001.fit
-     Raison: Test 2 failed: too many hot pixels
-     Médiane: 1250.3 ADU, MAD: 45.2
-     MAD/median: 0.036, Pixels chauds: 2.45%
+     Raison: Too many hot pixels: 2.45% > 1.0% (probable stars/light)
+     Médiane: 125.3 ADU, MAD: 45.2
+     Écart du fond / bruit : 0.031, Pixels chauds: 2.45%
      
   ❌ dark_007.fit
-     Raison: Test 1 failed: median too high
+     Raison: Median too high: 2100.8 > 200.0 ADU (probable light leak)
      Médiane: 2100.8 ADU, MAD: 52.1
-     MAD/median: 0.025, Pixels chauds: 0.12%
+     Écart du fond / bruit : 0.840, Pixels chauds: 0.12%
 ```
 
 ### 3. Statistiques globales
@@ -76,7 +80,7 @@ Taux de réussite: 86.7%
 self.validation_data = {
     'updated_masters': [
         {
-            'group_key': 'Temp15.0_Exp300.0_Gain100.0_CAM1',
+            'group_key': 'TestCamera_T-10.0_E300_G100_O50_B1x1',
             'master_path': '/path/master.fit',
             'total_files': 10,
             'used_files': 8,
@@ -84,10 +88,10 @@ self.validation_data = {
         }
     ],
     'rejected_files': {
-        'Temp15.0_Exp300.0_Gain100.0_CAM1': [
+        'TestCamera_T-10.0_E300_G100_O50_B1x1': [
             {
                 'filepath': '/path/dark_001.fit',
-                'reason': 'Test 2 failed: too many hot pixels',
+                'reason': 'Too many hot pixels: 2.45% > 1.0% (probable stars/light)',
                 'statistics': {...}
             }
         ]

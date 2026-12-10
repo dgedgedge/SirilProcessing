@@ -209,7 +209,7 @@ class ProcessingHtmlReport:
                     'ils ne constituent pas des images finales rendues.')
         if 'denoise' in directory.name or 'sharpen' in directory.name:
             engines = [
-                name for name in ('siril', 'cosmic_clarity', 'graxpert')
+                name for name in ('siril', 'richardson_lucy', 'cosmic_clarity', 'graxpert')
                 if name in directory.name
             ]
             return ('Essai : ' + directory.name,
@@ -218,7 +218,8 @@ class ProcessingHtmlReport:
                 'Le débruitage réduit le bruit ; la netteté cherche une amélioration des profils '
                 'stellaires. Les critères locaux et finaux décident de l’acceptation. '
                 'Siril utilise le débruitage VST ou une déconvolution Richardson–Lucy selon '
-                'l’opération ; Cosmic Clarity et GraXpert utilisent leurs modèles neuronaux. '
+                'l’opération ; richardson_lucy est la déconvolution Richardson–Lucy amortie '
+                'du projet (PyTorch) ; Cosmic Clarity et GraXpert utilisent leurs modèles neuronaux. '
                 'Seuls les moteurs nommés dans l’audit sont exécutés. Consulter les comptes '
                 'rendus pour distinguer une sortie acceptée d’une entrée conservée.')
         return directory.name, ('Dossier de produits du traitement. Les fichiers et audits ci-dessous '

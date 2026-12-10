@@ -19,11 +19,11 @@ import time
 import tomllib
 from typing import Any
 
-from . import engine, views
+from . import codex, engine, views
 from .checks import SECRET
 from .doccheck import section_span, unknown_references
 from .repo import Repo, RepoError, matches
-from .store import LOCAL, Board, BoardError
+from .store import DELEGATES, LOCAL, Board, BoardError
 
 MAX_FILE_BYTES = 400_000
 PENDING_DAYS = 7  # âge maximal d'une délégation différée reprise
@@ -135,11 +135,12 @@ class Delegation:
         parts.append(spec["instructions"].strip())
         return "\n\n".join(parts)
 
-    def fingerprint(self, task: str, config: engine.EngineConfig) -> str:
+    def fingerprint(self, task: str, config: engine.EngineConfig | codex.CodexConfig) -> str:
         """Empreinte de la tâche, de ses contrôles et cas, et du moteur.
 
-        Un changement exige une évaluation. Les contrôles sont communs : modifier
-        l'un d'eux concerne toutes les tâches.
+        Un changement exige une évaluation (moteur local) et remet à zéro le
+        suivi d'efficacité. Les contrôles sont communs : modifier l'un d'eux
+        concerne toutes les tâches.
         """
         spec = self.spec(task)
         cases: list[Any] = []
@@ -150,7 +151,10 @@ class Delegation:
             except (OSError, ValueError) as error:
                 raise BoardError(f"{CASES_FILE} illisible : {error}") from error
             cases = [known.get("revision"), known.get(CASES.get(task, ""))]
-        data = json.dumps([spec, self.system(spec), config.model, config.extra, CHECKS_DIGEST,
+        # Préfixe Codex seulement : les empreintes du moteur local restent inchangées.
+        model = config.model if isinstance(config, engine.EngineConfig) else (
+            f"{codex.NAME}:{config.model}")
+        data = json.dumps([spec, self.system(spec), model, config.extra, CHECKS_DIGEST,
                            cases], sort_keys=True)
         return hashlib.sha256(data.encode()).hexdigest()
 
@@ -250,6 +254,18 @@ class Delegation:
         key = self.fingerprint(task, config)
         if self.board.valid(f"eval:{task}:{config.model}", key) is None:
             return "tâche non validée par board bench pour ce modèle"
+        return self.inefficient(task, key)
+
+    def inefficient(self, task: str, key: str) -> str:
+        """Motif d'arrêt d'une tâche dont les productions récentes ne servent pas.
+
+        Parameters
+        ----------
+        task : str
+            Tâche.
+        key : str
+            Empreinte de la tâche pour le moteur considéré.
+        """
         spec = self.spec(task)
         rows = [r for r in self.board.runs(task=task, limit=200)
                 if r["policy"] == key and (r["outcome"] or r["status"] == "invalid")]
@@ -272,10 +288,11 @@ class Delegation:
         Returns
         -------
         Result
-            ``ok`` (production), ``deferred`` (à reprendre) ou ``remote``.
+            ``ok`` (production), ``invalid``, ``deferred`` (à reprendre) ou
+            ``remote``. Un échec de Codex (quota, erreur) passe au moteur suivant.
         """
         spec = self.spec(request.task)
-        reason = "politique"
+        reason, earlier = "politique", []  # earlier : échecs de Codex, rendus au distant
         for name in spec["engines"]:
             if name == "deterministic":
                 text = facts(self.repo, self.board)
@@ -283,6 +300,14 @@ class Delegation:
                                     output={"text": text})
             if name == "remote":
                 break
+            if name == codex.NAME:
+                result, failure = self._codex(request, spec, trial)
+                if result is not None:
+                    return result
+                if failure:
+                    earlier.append(f"codex : {failure}")
+                reason = "politique"
+                continue
             try:
                 config = engine.load()
                 if config is None:
@@ -290,10 +315,81 @@ class Delegation:
                     continue
                 reason = "" if trial else self.eligible(request.task, config)
                 if not reason:
-                    return self._local(request, spec, config)
+                    return self._local(request, spec, config, "; ".join(earlier))
             except engine.EngineError as error:
                 reason = str(error)
-        return self._remote(request, spec, reason)
+        return self._remote(request, spec, "; ".join(filter(None, [*earlier, reason])))
+
+    def _codex(self, request: Request, spec: Mapping[str, Any],
+               trial: bool) -> tuple[Result | None, str]:
+        """Exécute la tâche sur Codex, contrôle la réponse, corrige une fois au plus.
+
+        Codex n'est pas soumis à ``board bench`` (chaque évaluation consomme le
+        quota du compte) mais au suivi d'efficacité de la tâche.
+
+        Returns
+        -------
+        tuple
+            Résultat ``ok`` ou ``invalid`` enregistré ; sinon ``None`` et le motif
+            de passage au moteur suivant (vide si Codex n'est pas configuré).
+
+        Raises
+        ------
+        BoardError
+            Fichier refusé ou contexte trop volumineux.
+        """
+        try:
+            config = codex.load()
+        except engine.EngineError as error:
+            return None, str(error)
+        if config is None:
+            return None, ""
+        refusal = "" if trial else self.inefficient(
+            request.task, self.fingerprint(request.task, config))
+        if refusal:
+            return None, refusal
+        context = self.context(request, spec)
+        schema = json.loads(spec["schema"])
+        prompt = (f"{self.system(spec)}\n\n{context.prompt}\n\nN'utilise aucun outil. "
+                  "Réponds uniquement par l'objet JSON demandé.")
+        totals: dict[str, Any] = {"prompt_tokens": 0, "output_tokens": 0, "seconds": 0.0}
+        raw, output, faults, attempt = "", {}, [], 0
+        reply = engine.Reply()
+        for attempt in range(1, spec["attempts"] + 1):
+            ask = prompt if not faults else (
+                f"{prompt}\n\n=== TA RÉPONSE PRÉCÉDENTE ===\n{raw}\n\n"
+                f"Corrige : {' ; '.join(faults[:5])}")
+            try:
+                reply = codex.request(config, ask, schema, self.repo.root)
+            except engine.EngineError as error:
+                if attempt == 1:
+                    return None, str(error)
+                faults = [f"correction impossible : {error}"]
+                break
+            raw = reply.text
+            totals["seconds"] += reply.seconds
+            for name in ("prompt_tokens", "output_tokens"):
+                value, total = getattr(reply, name), totals[name]
+                totals[name] = None if value is None or total is None else total + value
+            output, faults = check(spec["check"], raw, context, self.repo, request)
+            if not faults:
+                break
+        measures = {"model": reply.model, "attempts": attempt, **totals}
+        if faults:
+            return self._record(request, spec, "invalid", codex.NAME,
+                                reason="; ".join(faults)[:400],
+                                text=f"production Codex refusée ({faults[0]}) ; "
+                                     f"moteur distant, rôle {spec['role']}",
+                                output=output, raw=raw, context=context, config=config,
+                                **measures), ""
+        notes = []
+        if context.truncated:
+            notes.append(f"contexte tronqué : {', '.join(context.truncated[:5])}")
+        if output.pop("_dropped", 0):
+            notes.append("constats sans citation exacte écartés")
+        text = "\n".join([render(output), *notes])
+        return self._record(request, spec, "ok", codex.NAME, text=text, output=output, raw=raw,
+                            context=context, config=config, **measures), ""
 
     def _remote(self, request: Request, spec: Mapping[str, Any], reason: str,
                 **measures: object) -> Result:
@@ -302,13 +398,21 @@ class Delegation:
             f"moteur distant, rôle {spec['role']} : {reason}"), **measures)
 
     def _local(self, request: Request, spec: Mapping[str, Any],
-               config: engine.EngineConfig) -> Result:
-        """Exécute la tâche sur le moteur local, ou diffère, ou rend la main."""
+               config: engine.EngineConfig, earlier: str = "") -> Result:
+        """Exécute la tâche sur le moteur local, ou diffère, ou rend la main.
+
+        ``earlier`` : échec d'un moteur essayé avant, ajouté au motif d'un retour
+        à l'assistant.
+        """
+        def remote(reason: str, **measures: object) -> Result:
+            return self._remote(request, spec, "; ".join(filter(None, [earlier, reason])),
+                                **measures)
+
         context = self.context(request, spec)
         lease = engine.lease_module(self.repo.root)
         directory = lease.runtime_dir() if lease else None
         if lease is None or directory is None:
-            return self._remote(request, spec, "coordination GPU indisponible")
+            return remote("coordination GPU indisponible")
         start = time.monotonic()
         busy_text = ""
         with ExitStack() as stack:
@@ -316,7 +420,7 @@ class Delegation:
                 granted = stack.enter_context(lease.inference_slot(
                     directory, config.props_url, config.queue_seconds))
             except OSError as error:
-                return self._remote(request, spec, f"coordination GPU indisponible : {error}")
+                return remote(f"coordination GPU indisponible : {error}")
             waited = time.monotonic() - start
             if not granted:
                 busy_text = "GPU réservé ou inférence en cours"
@@ -335,14 +439,14 @@ class Delegation:
                 except engine.Preempted as error:
                     busy_text = f"interrompu : {error}"
                 except engine.EngineError as error:
-                    return self._remote(request, spec, f"moteur local : {error}",
+                    return remote(f"moteur local : {error}",
                                         model=config.model, wait_s=waited,
                                         seconds=time.monotonic() - start - waited)
         if spec["on_busy"] == "defer":
             return self._record(request, spec, "deferred", LOCAL, model=config.model,
                                 reason=busy_text, wait_s=waited,
                                 text=f"différé ({busy_text}) ; reprise : board pending")
-        return self._remote(request, spec, busy_text, model=config.model, wait_s=waited)
+        return remote(busy_text, model=config.model, wait_s=waited)
 
     def _infer(self, request: Request, spec: Mapping[str, Any], config: engine.EngineConfig,
                context: Context, busy: Callable[[int], str], waited: float) -> Result:
@@ -394,7 +498,8 @@ class Delegation:
 
     def _record(self, request: Request, spec: Mapping[str, Any], status: str, name: str, *,
                 text: str, output: Mapping[str, Any] | None = None, raw: str = "",
-                context: Context | None = None, config: engine.EngineConfig | None = None,
+                context: Context | None = None,
+                config: engine.EngineConfig | codex.CodexConfig | None = None,
                 **columns: object) -> Result:
         """Enregistre la délégation et ses pièces, et borne le texte rendu."""
         files = {p.partition("::")[0]: self.repo.digest(p.partition("::")[0]) for p in (
@@ -417,9 +522,10 @@ class Delegation:
         body = text if len(text) <= limit else (
             text[:limit] + f"\n… {len(text) - limit} caractères de plus : board_query run={run}")
         head = f"r{run} {status} {name}"
-        if name == LOCAL and status == "ok":
+        if name in DELEGATES and status == "ok":
+            kind = "locaux" if name == LOCAL else name.capitalize()
             head += (f" {columns.get('model')} {float(str(columns.get('seconds'))):.0f} s, "
-                     f"{columns.get('prompt_tokens')}+{columns.get('output_tokens')} tokens locaux")
+                     f"{columns.get('prompt_tokens')}+{columns.get('output_tokens')} tokens {kind}")
         shown = f"{head}\n{body}"
         if run:
             self.board.update_run(run, returned_chars=len(shown))
@@ -682,6 +788,8 @@ def report(board: Board, days: int) -> str:
     Les tokens rendus sont estimés à quatre caractères par token. Le gain net ne
     compte que les productions acceptées ou corrigées ; il suppose que
     l'assistant aurait lu le même contexte et produit une sortie équivalente.
+    Les productions Codex comptent avec les productions locales (colonne
+    ``loc.``) ; leurs tokens sont ceux du compte OpenAI.
     """
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
     lines = [f"{'tâche':16} {'dem.':>5} {'loc.':>5} {'rep.':>5} {'diff':>5} {'acc':>4} {'cor':>4} "
@@ -690,7 +798,7 @@ def report(board: Board, days: int) -> str:
     for row in board.runs(since=since):
         groups.setdefault(row["task"], []).append(row)
     for task, rows in sorted(groups.items()):
-        ok = [r for r in rows if r["status"] == "ok" and r["engine"] == LOCAL]
+        ok = [r for r in rows if r["status"] == "ok" and r["engine"] in DELEGATES]
         counts = {o: sum(r["outcome"] == o for r in ok) for o in ("accepted", "edited", "rejected")}
         takeover = sum(r["status"] in ("remote", "invalid") for r in rows)
         local = sum((r["prompt_tokens"] or 0) + (r["output_tokens"] or 0) for r in rows)

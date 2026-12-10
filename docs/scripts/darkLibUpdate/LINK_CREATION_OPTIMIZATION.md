@@ -63,18 +63,18 @@
 
 ### Validation avec rejets
 ```
-INFO: Validating dark files for group Temp15.0_Exp300.0_Gain100.0_CAM1 before stacking...
-WARNING: Invalid dark rejected: /path/dark_001.fit - Test 2 failed: too many hot pixels
-WARNING: Invalid dark rejected: /path/dark_007.fit - Test 1 failed: median too high  
-INFO: Group Temp15.0_Exp300.0_Gain100.0_CAM1: 2 invalid dark(s) rejected, 8 valid dark(s) remaining.
+INFO: Validating dark files for group TestCamera_T-10.0_E300_G100_O50_B1x1 before stacking...
+WARNING: Invalid dark rejected: /path/dark_001.fit - Too many hot pixels: 2.45% > 1.0% (probable stars/light)
+WARNING: Invalid dark rejected: /path/dark_007.fit - Median too high: 2100.8 > 200.0 ADU (probable light leak)
+INFO: Group TestCamera_T-10.0_E300_G100_O50_B1x1: 2 invalid dark(s) rejected, 8 valid dark(s) remaining.
 INFO: Header updated with group metadata, stack command, and number of frames (8).
 ```
 
 ### Validation avec trop peu de fichiers valides
 ```
-INFO: Validating dark files for group Temp15.0_Exp300.0_Gain100.0_CAM1 before stacking...
-WARNING: Invalid dark rejected: /path/dark_001.fit - Test 3 failed: excessive noise
-WARNING: Group Temp15.0_Exp300.0_Gain100.0_CAM1 contains only 1 valid file(s) after validation. Stacking ignored (Siril requires at least 2).
+INFO: Validating dark files for group TestCamera_T-10.0_E300_G100_O50_B1x1 before stacking...
+WARNING: Invalid dark rejected: /path/dark_001.fit - Non-uniform background: block median spread 139.0 ADU = 1.645 × pixel noise (84.5 ADU) > 0.527 (light leak or gradient)
+WARNING: Group TestCamera_T-10.0_E300_G100_O50_B1x1 contains only 1 valid file(s) after validation. Stacking ignored (Siril requires at least 2).
 ```
 
 ### Master dark à jour (pas de validation ni création de liens)

@@ -29,7 +29,7 @@ présentes concernant d’autres traitements sont conservées. Sans `-S`, aucune
 Restent propres à l’exécution : les chemins d’entrée et de rapport, le niveau
 de journalisation, `--gradient-output`, `--photometry-object`,
 `--photometry-coordinates`, `--photometry-force`, `--photometry-output` et
-`--deconvolution-output`, `--autoghs-only` et `--color-only`. Ces paramètres ne sont pas mémorisés par `-S`.
+`--deconvolution-output`, `--autoghs-only`, `--color-only` et `--restoration-only`. Ces paramètres ne sont pas mémorisés par `-S`.
 Les anciens noms `--photometry-siril-path` et `--photometry-siril-mode` sont des
 alias des réglages Siril communs.
 
@@ -149,6 +149,7 @@ avec `-S` ; les détails figurent dans [Annotation finale](annotations.md).
 |---|---|---|
 | `--autoghs-only` | désactivé | Reprendre à StarNet/AutoGHS, puis saturation, exports et annotation ; saturation activée pour cet appel sauf `--disable-final-color` explicite ; non mémorisable |
 | `--color-only` | désactivé | Reprendre seulement la couleur, la fusion et les exports sur les couches GHS existantes ; non mémorisable |
+| `--restoration-only` | désactivé | Reprendre à la restauration : gradient, photométrie et Aberration Remover précédents réutilisés, puis restauration, AutoGHS, couleur, exports et annotation ; exclusif des deux options précédentes ; non mémorisable ; [conditions et limite](README.md#relance-restauration) |
 | `--enable-final-color` / `--disable-final-color` | activé | Activer/désactiver la [couleur finale adaptative](final-color.md) après GHS ; mémorisable avec `-S` |
 | `--final-color-backend` | non définie | Surcharge PyTorch `auto`, `cpu`, `cuda` ou `mps` ; sinon politique commune |
 | `--final-color-strength` | `3.0` | Excès de gain chromatique maximal, dans `[0,3]` ; 0 redonne le rendu GHS sans renforcement ; mémorisable |
@@ -250,10 +251,23 @@ inaccessible n'arrête pas le rendu. `--star-visible-fraction 0` désactive la
 recherche supplémentaire, comme une intensité ou fraction de calage nulle.
 Voir [sélection et limites de mesure](stellar-appearance.md).
 
-## Recherche prioritaire de restauration
+<a id="recherche-prioritaire-de-restauration"></a>
 
-Le raccourci historique AR → GraXpert n'est plus utilisé dans la séquence
-standard : AR a sa propre [étape optique](aberration-stage.md), activée par
-`--enable-aberration` et désactivable par `--disable-aberration`. Les anciennes
-options `--restoration-early-stop` et leurs seuils restent acceptées pour les
-configurations historiques ; elles ne réintroduisent pas AR dans la restauration.
+## Restauration et déconvolution
+
+| Option | Défaut | Rôle |
+|---|---|---|
+| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Arrêt après GraXpert seul, à défaut Cosmic Clarity seul, s'il atteint le seuil, après ses suites de netteté ; [politique](restoration.md#restoration-early-stop) |
+| `--restoration-early-stop-score` | `0.35` | Score de sélection du débruitage seul à atteindre, nombre fini > 0 |
+
+Les anciens seuils de gain FWHM et de gain de bruit de l'arrêt anticipé
+n'existent plus ; leurs clés mémorisées (`restoration_early_stop_fwhm_gain`,
+`restoration_early_stop_noise_gain`) sont ignorées. Aberration Remover a sa propre
+[étape optique](aberration-stage.md), activée par `--enable-aberration` et
+désactivable par `--disable-aberration` ; il ne participe pas à ce raccourci.
+
+Les options `--deconvolution-…` (PSF, recherche du pas Siril, moteur
+Richardson-Lucy amorti `--deconvolution-rl…`, correction du halo sombre) sont
+regroupées dans [la référence de la déconvolution](deconvolution.md#deconvolution-options).
+Les options de qualité et des chaînes sont dans
+[Qualité astrophotographique](quality.md#paramètres).

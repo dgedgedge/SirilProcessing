@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from . import bench, engine, mcp, views
+from . import bench, codex, engine, html_view, mcp, views
 from .checks import MODES, Checks
 from .delegate import Delegation, Request, report as delegation_report
 from .doccheck import check_pages
@@ -53,6 +53,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p = command("show", "détail et historique d'un élément")
     p.add_argument("id", type=int)
+    p = command("html", "page HTML détaillée et lisible du tableau")
+    p.add_argument("--output", type=Path,
+                   help=f"fichier produit (défaut : {html_view.DEFAULT_OUTPUT})")
+    p.add_argument("--all", action="store_true", help="inclure les éléments clos")
     p = command("log", "journal d'audit")
     p.add_argument("--since", default="", help="date ISO, ex. 2026-11-29")
     p.add_argument("--item", type=int)
@@ -187,6 +191,8 @@ def _board_command(args: argparse.Namespace, repo: Repo, board: Board) -> int:
     elif name == "show":
         print(views.detail(board.item(args.id)))
         print("\n".join(map(views.event, board.log(item=args.id))))
+    elif name == "html":
+        print(html_view.write(repo, board, args.output, include_closed=args.all))
     elif name == "log":
         print("\n".join(map(views.event, board.log(args.since, args.item, args.limit))))
     elif name == "messages":
@@ -262,6 +268,12 @@ def _gpu(repo: Repo) -> int:
     lease = engine.lease_module(repo.root)
     directory = lease.runtime_dir(create=False) if lease else None
     print(f"moteur local : {f'{config.model} ({config.base_url})' if config else 'non configuré'}")
+    try:
+        remote = codex.load()
+        state = f"{remote.model or 'modèle par défaut'} ({remote.binary})" if remote else "désactivé"
+    except engine.EngineError as error:
+        state = f"configuration invalide : {error}"
+    print(f"Codex (contexte envoyé à OpenAI) : {state}")
     if config and lease:
         state = lease.server_sleeping(config.props_url)
         print(f"GPU libéré par le serveur : {'inconnu' if state is None else 'oui' if state else 'non'}")

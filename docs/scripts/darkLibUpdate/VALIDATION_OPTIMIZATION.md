@@ -83,9 +83,9 @@ python bin/darkLibUpdate.py -i /darks -v -f
 
 ### Validation activée et master dark à mettre à jour
 ```
-INFO: Validating dark files for group TempXX_ExpYY_GainZZ before stacking...
-WARNING: Invalid dark rejected: /path/dark001.fit - Test 2 failed: too many hot pixels
-INFO: Group TempXX_ExpYY_GainZZ: 1 invalid dark(s) rejected, 4 valid dark(s) remaining.
+INFO: Validating dark files for group <CAMÉRA>_T<temp>_E<pose>_G<gain>_O<offset>_B<binning> before stacking...
+WARNING: Invalid dark rejected: /path/dark001.fit - Too many hot pixels: 2.45% > 1.0% (probable stars/light)
+INFO: Group <CAMÉRA>_T<temp>_E<pose>_G<gain>_O<offset>_B<binning>: 1 invalid dark(s) rejected, 4 valid dark(s) remaining.
 ```
 
 ### Validation activée mais master dark à jour
@@ -96,7 +96,7 @@ INFO: Master dark already exists and is newer or same date (2025-10-03). Update 
 
 ### Validation désactivée
 ```
-INFO: Processing group: TempXX_ExpYY_GainZZ
+INFO: Processing group: <CAMÉRA>_T<temp>_E<pose>_G<gain>_O<offset>_B<binning>
 ```
 *Pas de validation même si mise à jour nécessaire*
 

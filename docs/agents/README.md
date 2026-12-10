@@ -7,7 +7,7 @@ Cette rubrique décrit l'organisation du travail avec les assistants IA de VS Co
 placées dans le dépôt ; elle ne les recopie pas.
 
 - [Tableau inter-agents](BOARD.md) : communication, états, commandes, MCP.
-- [Délégation et modèle local](DELEGATION.md) : moteurs, tâches, évaluation, configuration.
+- [Délégation, modèle local et Codex](DELEGATION.md) : moteurs, tâches, évaluation, configuration, destinataires du contexte.
 - [Compatibilité, choix et mesures](COMPATIBILITY.md).
 
 ## 1. Sources

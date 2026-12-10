@@ -257,6 +257,51 @@ def test_source_change_and_missing_ghs_are_rejected(tmp_path: Path) -> None:
         PostProcessResume.load_color(source, report)
 
 
+@pytest.mark.parametrize('status', ['SUCCESS', 'TARGETS_NOT_REACHED'])
+def test_star_field_render_is_rejected_with_a_dedicated_message(
+        tmp_path: Path, status: str) -> None:
+    """Après un rendu champ stellaire, la reprise couleur nomme la cause, quel que soit le statut."""
+    source, _, _, report = prepared_layers(tmp_path)
+    PostProcessResume.manifest_path(report).unlink()
+    report.write_text(json.dumps({'autoghs': {
+        'status': status, 'render_mode': 'star_field', 'stars': {},
+        'strategies': {'range': {'status': status, 'render_mode': 'star_field'}}}}))
+    with pytest.raises(ValueError, match='rendu précédent est un champ stellaire'):
+        PostProcessResume.load_color(source, report)
+
+
+def test_full_run_skips_color_after_star_field_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Rendu champ stellaire : la couleur finale active est sautée et le rendu publié tel quel."""
+    from lib.quality_preview import QualityMaskPreview
+
+    source, _, _, report = prepared_layers(tmp_path)
+    previous = json.loads(report.read_text())
+    render = previous['autoghs']['output_image']
+    previous['autoghs'] = {
+        'status': 'SUCCESS', 'render_mode': 'star_field', 'stars': {},
+        'output_image': render, 'output_jpeg': previous['autoghs'].get('output_jpeg'),
+        'strategies': {'range': {'status': 'SUCCESS', 'render_mode': 'star_field',
+                                 'output_image': render}}}
+
+    def forbidden(*args: object, **kwargs: object) -> JSONReport:
+        """La couleur finale ne doit pas être appelée."""
+        raise AssertionError('couleur finale appelée sur un champ stellaire')
+
+    monkeypatch.setattr(_PostProcessorSequence, 'post_process', lambda *a, **k: previous)
+    monkeypatch.setattr(FinalColorProcessor, 'post_process', forbidden)
+    monkeypatch.setattr(QualityMaskPreview, 'ensure_for_run', lambda *args: None)
+    monkeypatch.setattr(QualityMaskPreview, 'write_gradient_points', lambda *args: None)
+    args = argparse.Namespace(enable_final_color=True, compute_backend='cpu',
+                              final_annotation=False, ghs_chroma='enhanced')
+    with caplog.at_level('INFO'):
+        result = PostProcessingProcessor().post_process(source, report, args)
+    assert 'Couleur finale non appliquée : rendu champ stellaire sans couches' in caplog.text
+    assert 'final_color' not in result['treatments']
+    assert 'output_ghs_image' not in result
+
+
 def test_gamut_and_incompatible_layers(tmp_path: Path) -> None:
     """Le gamut est borné sans clip et les couches incompatibles restent refusées."""
     data = color_field(.7)

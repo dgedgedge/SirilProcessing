@@ -330,6 +330,10 @@ class AutoGHSFinalRenderer(processor):
             lecteurs de rapports existants. Les couches et leurs diagnostics sont
             publiés séparément dans 03_ghs_stars et 03_ghs_starless avant la
             recomposition ; chacune possède sa propre galerie histogram_trials.
+            Quand le champ stellaire est retenu, render_mode vaut star_field :
+            stars est vide, strategies.range se réduit au statut et aux deux
+            exports, star_field contient la détection et son rendu, et
+            histogram_path désigne la figure diagnostique du champ stellaire.
 
         Raises
         ------

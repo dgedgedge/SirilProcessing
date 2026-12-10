@@ -21,6 +21,7 @@ from pathlib import Path
 
 from astropy.io import fits
 
+from lib.fits_info import FitsInfo
 from lib.processor import processor
 from lib.siril import SirilSequence
 from lib.siril import Siril
@@ -423,6 +424,124 @@ class SequenceCalibrationProcessor(processor):
         )
         return self.list_calibrated_outputs(calibrated_output_dir)
 
+    # Dossier calibré nommé avant l'ajout de l'offset à la clé de groupe :
+    # ``…_G<gain>_B<binning>_calibrated``, sans segment ``_O<offset>``.
+    _LEGACY_CALIBRATED_DIR = re.compile(r"^(?P<head>.+_G-?\d+)(?P<tail>_B\d+x\d+)_calibrated$")
+    OBSOLETE_SUFFIX = ".obsolete"
+
+    @classmethod
+    def normalize_calibrated_dir_names(
+        cls, output_dir: Path, dry_run: bool = False,
+    ) -> list[tuple[Path, Path]]:
+        """Renomme les dossiers calibrés d'avant l'offset dans la clé de groupe.
+
+        Un dossier ``<sous-session>_<clé sans offset>_calibrated`` dont les
+        poses ``pp_*`` portent toutes le même ``OFFSET`` (Siril le recopie de
+        la light) reçoit le nom de la clé actuelle, avec ``_O<offset>`` : ses
+        poses sont reprises au lieu d'être recalibrées dans un second dossier,
+        que ``--force-stacking`` empilerait avec le premier. Les poses et la
+        séquence ``.seq`` prennent d'abord le préfixe de la nouvelle clé, que
+        la réutilisation recherche (voir ``_rename_calibrated_files``). Si ce nom est déjà
+        pris, ou si le dossier mélange plusieurs offsets, il reçoit le suffixe
+        ``.obsolete`` : il sort de la collecte ``*_calibrated`` sans être
+        supprimé, et les poses manquantes sont recalibrées par groupe. Un
+        dossier sans ``OFFSET`` garde son nom, qui reste celui de sa clé.
+
+        Parameters
+        ----------
+        output_dir : pathlib.Path
+            Dossier de sortie d'une sous-session (premier niveau seulement).
+        dry_run : bool, optional
+            Journaliser les renommages prévus sans les appliquer.
+
+        Returns
+        -------
+        list[tuple[pathlib.Path, pathlib.Path]]
+            Couples (ancien chemin, nouveau chemin) renommés ou prévus.
+        """
+        renamed: list[tuple[Path, Path]] = []
+        if not output_dir.is_dir():
+            return renamed
+        for directory in sorted(output_dir.glob("*_calibrated")):
+            match = cls._LEGACY_CALIBRATED_DIR.match(directory.name)
+            if not directory.is_dir() or match is None:
+                continue
+            outputs = cls.list_calibrated_outputs(directory)
+            offsets = {FitsInfo(str(path)).offset_value for path in outputs}
+            if not outputs or offsets == {None}:
+                continue
+            segments: tuple[str, str] | None = None
+            if len(offsets) == 1:
+                offset = offsets.pop()
+                target = directory.with_name(
+                    f"{match['head']}_O{offset}{match['tail']}_calibrated")
+                gain = re.search(r"_G-?\d+$", match["head"])
+                assert gain is not None  # garanti par _LEGACY_CALIBRATED_DIR
+                segments = (gain[0] + match["tail"], f"{gain[0]}_O{offset}{match['tail']}")
+                reason = "offset ajouté à la clé de groupe"
+            else:
+                target = directory.with_name(directory.name + cls.OBSOLETE_SUFFIX)
+                reason = "plusieurs offsets dans le même dossier, poses recalibrées par offset"
+            if os.path.lexists(target):
+                fallback = directory.with_name(directory.name + cls.OBSOLETE_SUFFIX)
+                if target == fallback or os.path.lexists(fallback):
+                    logging.warning(
+                        "Dossier calibré non renommé : %s et %s existent déjà ; supprimer %s "
+                        "pour ne pas empiler deux fois les mêmes poses", target, fallback, directory)
+                    continue
+                target = fallback
+                segments = None
+                reason = "dossier avec offset déjà présent, ancien dossier écarté"
+            if dry_run:
+                logging.info("[DRY-RUN] Renommage prévu du dossier calibré (%s) : %s -> %s",
+                             reason, directory, target)
+            else:
+                try:
+                    if segments is not None:
+                        cls._rename_calibrated_files(directory, *segments)
+                    directory.rename(target)
+                except OSError as error:
+                    logging.error("Renommage impossible de %s : %s ; le supprimer pour ne pas "
+                                  "empiler deux fois les mêmes poses", directory, error)
+                    continue
+                logging.warning("Dossier calibré renommé (%s) : %s -> %s",
+                                reason, directory, target)
+            renamed.append((directory, target))
+        return renamed
+
+    @staticmethod
+    def _rename_calibrated_files(directory: Path, old: str, new: str) -> None:
+        """Donne aux poses ``pp_*`` et à leur séquence le préfixe de la nouvelle clé.
+
+        ``old`` et ``new`` sont les segments ``_G<gain>_B<binning>`` et
+        ``_G<gain>_O<offset>_B<binning>``. La séquence est réécrite sous son
+        nouveau nom avec son nom interne mis à jour, ce qui garde la sélection
+        Siril ; illisible ou non réécrite, elle est laissée en place et la
+        réutilisation la reconstruit à partir des poses. Un fichier déjà renommé est ignoré :
+        une reprise après interruption termine le renommage.
+
+        Raises
+        ------
+        OSError
+            Renommage ou écriture impossible.
+        """
+        for path in sorted(directory.glob("pp_*")):
+            if old not in path.name or not path.is_file():
+                continue
+            renamed = path.with_name(path.name.replace(old, new, 1))
+            if path.suffix == ".seq":
+                try:
+                    sequence = SirilSequence.read(path)
+                    sequence.header[1] = sequence.header[1].replace(old, new, 1)
+                    sequence.write(renamed)
+                except (OSError, ValueError) as error:
+                    logging.warning("Séquence non renommée, laissée en place : %s (%s)",
+                                    path, error)
+                    continue
+                path.unlink()
+            else:
+                path.rename(renamed)
+
     @staticmethod
     def list_calibrated_outputs(calibrated_output_dir: Path) -> list[Path]:
         """Liste les FITS calibrés avec le préfixe de sortie Siril attendu."""
@@ -565,17 +684,28 @@ class SequenceCalibrationProcessor(processor):
         dark_path: str | None,
         flat_path: str | None,
         stack_params: dict[str, ConfigValue],
+        single_frame: bool = False,
     ) -> list[SirilCommand]:
-        """Construit les appels API de conversion et calibration de la séquence."""
+        """Construit les appels API de conversion et calibration de la séquence.
+
+        Siril refuse ``calibrate`` sur une séquence d'une seule image : le
+        groupe d'une seule pose est calibré par ``calibrate_single`` sur l'image
+        convertie, avec les mêmes options. La sortie ``pp_<séquence>_00001``
+        garde le nom attendu par l'export.
+        """
         process_dir = self.work_dir / "process"
         sequence_dir = self.work_dir / sequence_name
         title, message, calibration_command = self.calibration.build_light_preprocess(
             sequence_name, dark_path=dark_path, flat_path=flat_path)
         logging.info('%s — %s', title, message)
         calibration_call = SirilCommand.from_text(calibration_command)
+        arguments = list(calibration_call.arguments)
         if stack_params.get('drizzle', 'off') != 'off':
-            calibration_call = command(calibration_call.name,
-                                       *(argument for argument in calibration_call.arguments if argument != '-debayer'))
+            arguments = [argument for argument in arguments if argument != '-debayer']
+        if single_frame:
+            calibration_call = command('calibrate_single', f'{sequence_name}_00001', *arguments[1:])
+        else:
+            calibration_call = command(calibration_call.name, *arguments)
         return [command('cd', sequence_dir),
                 command('convert', sequence_name, f'-out={process_dir}'),
                 command('cd', process_dir), calibration_call,
@@ -670,6 +800,7 @@ class SequenceCalibrationProcessor(processor):
             operations = self._generate_commands(
                 sequence_name, str(dark_path) if dark_path else None,
                 str(flat_path) if flat_path else None, stack_params,
+                single_frame=len(light_files) == 1,
             )
             logging.debug("[DRY-RUN] Appels sirilpy prévus:")
             for index, operation in enumerate(operations, 1):
@@ -724,6 +855,7 @@ class SequenceCalibrationProcessor(processor):
                 str(dark_path) if dark_path else None,
                 str(flat_path) if flat_path else None,
                 stack_params,
+                single_frame=len(light_files) == 1,
             )
             logging.info("%s", calibration_stage)
             if dark_path:

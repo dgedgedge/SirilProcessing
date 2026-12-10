@@ -48,6 +48,9 @@ Toutes les options du script ont maintenant des équivalents courts pour une uti
 | `--stack-method` | Méthode d'empilement | `stack_method` |
 | `--no-validate-darks` | Désactive la validation | `validate_darks` |
 | `--no-report` | Désactive le rapport | `report` |
+| `--max-median-adu` | Test 1 : médiane maximale d'un dark (ADU, 200) | `max_median_adu` |
+| `--max-hot-pixels-percent` | Test 2 : pixels chauds maximaux (%, 1,0) | `max_hot_pixels_percent` |
+| `--max-background-variation` | Test 3 : écart du fond entre blocs / bruit des pixels (0,5) ; voir [validation](ROBUST_STATISTICS_UPDATE.md) | `max_background_variation` |
 
 <a id="exemples-d-utilisation-avec-options-courtes"></a>
 <a id="exemples-dutilisation-avec-options-courtes"></a>

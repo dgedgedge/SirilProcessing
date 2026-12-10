@@ -164,12 +164,74 @@ class PostProcessResume:
         return prepared, previous
 
     @classmethod
+    def load_restoration(cls, source: Path, report: Path) -> tuple[Path, JSONReport]:
+        """Retrouve l'entrée de la restauration et les étapes amont du traitement précédent.
+
+        Le rapport global doit exister ; s'il a un manifeste, l'entrée initiale
+        doit être inchangée. L'entrée de la restauration (image_path de
+        l'étape restoration, deconvolution ou denoise) doit exister, rester
+        linéaire et ne pas être plus récente que le rapport global. Rend cette
+        image et les rapports des étapes qui la précèdent (gradient,
+        photométrie, aberration), réutilisés tels quels.
+        """
+        if not report.is_file():
+            raise FileNotFoundError(
+                'Aucun traitement précédent à reprendre ; lancer le traitement complet '
+                f'avec les mêmes entrée et sortie : {report}'
+            )
+        previous = cls.read_object(report)
+        manifest = cls.manifest_path(report)
+        if manifest.is_file():
+            payload = cls.read_object(manifest)
+            if payload.get('version') != 1:
+                raise ValueError('Version de provenance de reprise inconnue')
+            if payload.get('source') != cls.snapshot(source):
+                raise ValueError('L’entrée initiale a changé depuis le traitement précédent')
+        upstream: JSONReport = {}
+        stage = None
+        for name, branch in previous.items():
+            if name in ('restoration', 'deconvolution', 'denoise'):
+                stage = branch
+                break
+            upstream[name] = branch
+        if not isinstance(stage, dict) or not isinstance(stage.get('image_path'), str):
+            raise ValueError('Le rapport ne contient pas l’entrée de la restauration ; '
+                             'refaire le traitement complet')
+        prepared = Path(stage['image_path'])
+        if not prepared.is_absolute():
+            prepared = report.parent / prepared
+        prepared = prepared.resolve()
+        if not prepared.is_file():
+            raise FileNotFoundError(f'Entrée de la restauration absente : {prepared}')
+        if prepared.stat().st_mtime_ns > report.stat().st_mtime_ns:
+            # Un traitement relancé puis interrompu a réécrit l'entrée sans
+            # rapport global : ses pixels ne correspondent plus aux étapes amont
+            # enregistrées, qui seraient republiées avec une provenance fausse.
+            raise ValueError(
+                f'Entrée de la restauration modifiée après le traitement précédent : '
+                f'{prepared} ; refaire le traitement complet'
+            )
+        if any(isinstance(branch, dict) and (branch.get('error') or branch.get('status') == 'ERROR')
+               for branch in upstream.values()):
+            raise ValueError('Étape amont en échec dans le traitement précédent')
+        validate_linear_header(fits.getheader(prepared))
+        return prepared, upstream
+
+    @classmethod
     def load_color(cls, source: Path, report: Path) -> JSONReport:
         """Valide une reprise après GHS sans exiger les intermédiaires linéaires.
 
         Les anciens rapports avec couches explicites restent compatibles. Après
         une passe couleur, leurs snapshots empêchent de réutiliser des couches
         modifiées à l'extérieur du traitement. Aucun dossier n'est réinitialisé.
+        Un rendu champ stellaire (``render_mode == 'star_field'``), quel que soit
+        son statut, n'a pas de couches : il est refusé avec un message dédié.
+
+        Raises
+        ------
+        ValueError
+            Entrée modifiée, rendu champ stellaire, rendu AutoGHS absent ou
+            couches invalides, absentes ou modifiées.
         """
         previous = cls.read_object(report)
         manifest = cls.manifest_path(report)
@@ -180,6 +242,11 @@ class PostProcessResume:
             if provenance.get('source') != cls.snapshot(source):
                 raise ValueError('L’entrée initiale a changé depuis le traitement précédent')
         autoghs = previous.get('autoghs')
+        if isinstance(autoghs, dict) and autoghs.get('render_mode') == 'star_field':
+            raise ValueError(
+                'Reprise couleur impossible : le rendu précédent est un champ stellaire, '
+                'sans couches GHS ni étoiles ; la couleur finale ne s’y applique pas '
+                '(relancer sans --color-only)')
         if not isinstance(autoghs, dict) or autoghs.get('status') not in (
             'SUCCESS', 'NO_IMPROVEMENT',
         ):

@@ -42,10 +42,8 @@ class DarkLib:
         "report": False,
         "max_hot_pixels_percent": 1.0,
         "input_dirs": None,
-        "min_median_for_tests": 10.0,
         "max_median_adu": 200.0,
-        "max_mad_factor": 0.15,
-        "max_central_dispersion": 0.4,
+        "max_background_variation": 0.5,
     }
 
     @classmethod
@@ -212,13 +210,6 @@ class DarkLib:
             help="Désactive la génération du rapport détaillé.",
         )
         parser.add_argument(
-            "--min-median-for-tests",
-            dest="min_median_for_tests",
-            type=float,
-            default=defaults["min_median_for_tests"],
-            help="Seuil minimal de médiane (en ADU) au-dessus duquel les tests de robustesse (MAD/median et dispersion centrale) sont effectués lors de la validation des darks. (Défaut: 10.0 ADU)",
-        )
-        parser.add_argument(
             "--max-median-adu",
             dest="max_median_adu",
             type=float,
@@ -233,18 +224,11 @@ class DarkLib:
             help="TEST 2: Pourcentage maximal acceptable de pixels chauds (définis comme mean + 3×std). Au-delà de ce seuil, le dark est rejeté car il contient probablement des étoiles ou de la lumière. (Défaut: 1.0%%)",
         )
         parser.add_argument(
-            "--max-mad-factor",
-            dest="max_mad_factor",
+            "--max-background-variation",
+            dest="max_background_variation",
             type=float,
-            default=defaults["max_mad_factor"],
-            help="TEST 3: Facteur maximal acceptable pour le ratio MAD/médiane (bruit relatif robuste). Ce test n'est effectué que si médiane > min_median_for_tests. Un ratio élevé indique une illumination non uniforme ou un gradient. (Défaut: 0.15)",
-        )
-        parser.add_argument(
-            "--max-central-dispersion",
-            dest="max_central_dispersion",
-            type=float,
-            default=defaults["max_central_dispersion"],
-            help="TEST 4: Dispersion centrale maximale acceptable, calculée comme (p90-p10)/médiane. Ce test n'est effectué que si médiane > min_median_for_tests. Une dispersion élevée indique une illumination variable. (Défaut: 0.4)",
+            default=defaults["max_background_variation"],
+            help="TEST 3: Écart maximal du fond entre les blocs d'une grille 16×16 (p95-p5 des médianes de blocs), en fraction du bruit des pixels (1,4826×MAD). Insensible au gain et à l'offset ; un écart élevé indique une fuite de lumière ou un gradient. (Défaut: 0.5)",
         )
 
     parameter_persistence = dict.fromkeys(
@@ -258,11 +242,9 @@ class DarkLib:
         "input_dirs",
     }
     legacy_parameters = {
-        "min_median_for_tests",
         "max_median_adu",
         "max_hot_pixels_percent",
-        "max_mad_factor",
-        "max_central_dispersion",
+        "max_background_variation",
     }
 
     def __init__(
@@ -314,18 +296,14 @@ class DarkLib:
         )
 
         # Paramètres de validation des darks
-        self.min_median_for_tests = config.get(
-            "min_median_for_tests", defaults["min_median_for_tests"]
-        )
         self.max_median_adu = config.get(
             "max_median_adu", defaults["max_median_adu"]
         )
         self.max_hot_pixels_percent = config.get(
             "max_hot_pixels_percent", defaults["max_hot_pixels_percent"]
         )
-        self.max_mad_factor = config.get("max_mad_factor", defaults["max_mad_factor"])
-        self.max_central_dispersion = config.get(
-            "max_central_dispersion", defaults["max_central_dispersion"]
+        self.max_background_variation = config.get(
+            "max_background_variation", defaults["max_background_variation"]
         )
 
         self.force_recalc = force_recalc
@@ -345,7 +323,8 @@ class DarkLib:
         self, input_dirs: list[str], log_groups: bool = True, log_skipped: bool = False
     ) -> dict[str, list[FitsInfo]]:
         """
-        Groupe les fichiers dark par température, temps d'exposition, gain et nom de caméra.
+        Groupe les fichiers dark par caméra, température, temps d'exposition,
+        gain, offset et binning.
         Ne conserve que les fichiers FITS les plus récents dans l'intervalle de temps spécifié.
         """
         dark_groups = {}
@@ -447,7 +426,7 @@ class DarkLib:
                             latest_infoFile = info
                     else:
                         logging.error(
-                            f"Inconsistent in group {group_key}. File {info.filepath} has GAIN={info.gain()}, CAMERA={info.camera()}. Skipping group."
+                            f"Inconsistent in group {group_key}. File {info.filepath} has GAIN={info.gain()}, OFFSET={info.offset()}, CAMERA={info.camera()}. Skipping group."
                         )
                         return
             else:
@@ -598,9 +577,7 @@ class DarkLib:
                 is_valid, reason = info.is_valid_dark(
                     max_median_adu=self.max_median_adu,
                     max_hot_pixels_percent=self.max_hot_pixels_percent,
-                    max_mad_factor=self.max_mad_factor,
-                    max_central_dispersion=self.max_central_dispersion,
-                    min_median_for_tests=self.min_median_for_tests,
+                    max_background_variation=self.max_background_variation,
                 )
                 if not is_valid:
                     logging.warning(
@@ -723,6 +700,51 @@ class DarkLib:
                 f"Siril script executed, but master dark '{siril_output_name}' not found in {process_dir}."
             )
 
+    def normalize_master_dark_names(self, dry_run: bool = False) -> list[tuple[str, str]]:
+        """Renomme les masters de la bibliothèque d'après la clé de leur en-tête.
+
+        Le nom attendu est ``<clé>.fit``, la clé incluant l'offset quand
+        l'en-tête le fournit. Seul le nom change : le contenu et l'en-tête ne
+        sont pas modifiés. Un nom cible déjà pris n'est jamais écrasé.
+
+        Parameters
+        ----------
+        dry_run : bool, optional
+            Journaliser les renommages prévus sans les appliquer.
+
+        Returns
+        -------
+        list[tuple[str, str]]
+            Couples (ancien chemin, nouveau chemin) renommés ou prévus.
+        """
+        renamed = []
+        vacated: set[str] = set()
+        claimed: set[str] = set()
+        for info in sorted(self.read_existing_master_darks(), key=lambda item: item.filepath):
+            key = info.group_key(self.temperature_precision)
+            source = os.path.abspath(info.filepath)
+            target = os.path.abspath(
+                os.path.join(self.dark_library_path, f"{key}.fit")
+            )
+            if source == target:
+                continue
+            # En simulation, un nom libéré par un renommage prévu compte comme libre.
+            if target in claimed or (os.path.lexists(target) and target not in vacated):
+                logging.warning(
+                    "Master dark non renommé : %s existe déjà (source %s)", target, source
+                )
+                continue
+            if dry_run:
+                logging.info("Renommage prévu du master dark : %s -> %s", source, target)
+            else:
+                os.rename(source, target)
+                logging.info("Master dark renommé : %s -> %s", source, target)
+            vacated.add(source)
+            vacated.discard(target)
+            claimed.add(target)
+            renamed.append((source, target))
+        return renamed
+
     def read_existing_master_darks(self) -> list[FitsInfo]:
         """
         Parcourt le répertoire de la dark library et lit les entêtes FITS de chaque master dark.
@@ -756,7 +778,7 @@ class DarkLib:
             return
 
         # Calculate base length (sum of fixed width columns and spaces)
-        base_length = 25 + 1 + 10 + 1 + 10 + 1 + 8 + 1 + 10 + 1 + 20 + 1 + 8 + 1
+        base_length = 25 + 1 + 10 + 1 + 10 + 1 + 8 + 1 + 8 + 1 + 10 + 1 + 20 + 1 + 8 + 1
 
         # Calculate the maximum length needed for the variable part (command and filename)
         max_variable_length = len("Commande/Fichier")  # Start with header length
@@ -780,11 +802,12 @@ class DarkLib:
         separator = "-" * max_line_length
 
         # Affiche un en-tête pour le tableau avec colonne combinée
-        header = "{:<25} {:<10} {:<10} {:<8} {:<10} {:<20} {:<8} {:<}".format(
+        header = "{:<25} {:<10} {:<10} {:<8} {:<8} {:<10} {:<20} {:<8} {:<}".format(
             "Caméra",
             "Temp (°C)",
             "Exp (s)",
             "Gain",
+            "Offset",
             "Binning",
             "Date d'observation",
             "N darks",
@@ -821,13 +844,14 @@ class DarkLib:
 
             # Ligne principale avec les infos et la commande de stacking
             main_row = (
-                "{:<25} {:<10.1f} {:<10.1f} {:<8.1f} {:<10} {:<20} {:<8} {:<}".format(
+                "{:<25} {:<10.1f} {:<10.1f} {:<8.1f} {:<8} {:<10} {:<20} {:<8} {:<}".format(
                     dark.camera()[:24],
                     dark.temperature()
                     if dark.temperature() is not None
                     else float("nan"),
                     dark.exptime() if dark.exptime() is not None else float("nan"),
                     dark.gain() if dark.gain() is not None else float("nan"),
+                    dark.offset() if dark.offset() is not None else "N/A",
                     dark.binning(),
                     date_str,
                     n_darks,
@@ -837,8 +861,8 @@ class DarkLib:
             print(main_row)
 
             # Ligne secondaire avec le nom du fichier (avec indentation)
-            file_row = "{:<25} {:<10} {:<10} {:<8} {:<10} {:<20} {:<8} → {}".format(
-                "", "", "", "", "", "", "", filename
+            file_row = "{:<25} {:<10} {:<10} {:<8} {:<8} {:<10} {:<20} {:<8} → {}".format(
+                "", "", "", "", "", "", "", "", filename
             )
             print(file_row)
 
@@ -949,7 +973,7 @@ class DarkLib:
                             f"     Médiane: {stats['median']:.1f} ADU, MAD: {stats['mad']:.1f}"
                         )
                         print(
-                            f"     MAD/median: {stats['mad_ratio']:.3f}, Pixels chauds: {stats['hot_pixels_percent_std']:.2f}%"
+                            f"     Écart du fond / bruit : {stats['background_variation']:.3f}, Pixels chauds: {stats['hot_pixels_percent_std']:.2f}%"
                         )
 
         # Statistiques globales
