@@ -99,7 +99,7 @@ admise, négative) à côté du critère bilatéral `stellar_flux`. Un FAIL ajou
 le motif de rejet `stellar_flux_loss`, toujours bloquant pour une netteté en
 mode fiable (non mesuré en mode `legacy`) ;
 les diagnostics d'étoiles brillantes ajoutent de même `dark_halos`,
-`bright_rings`, `ring_rebounds` et `flat_rings`. Voir les
+`bright_rings`, `ring_rebounds`, `flat_rings` et `chromatic_fringes`. Voir les
 [contrôles d'acceptation](deconvolution.md#contrôles-dacceptation). Les
 dossiers d'essai du moteur Richardson-Lucy amorti contiennent `richardson_lucy`
 dans leur nom, par exemple `…_sharpen_richardson_lucy/`, et l'index HTML le

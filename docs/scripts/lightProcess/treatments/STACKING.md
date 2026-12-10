@@ -201,13 +201,26 @@ de champs différents.
 |---|---|
 | `--stack-method median` | `stack <alignée> median -output_norm -out=<sortie> -filter-included` |
 | Méthode non médiane, rejet `none` | `stack <alignée> mean -output_norm -out=<sortie> -filter-included` |
-| Méthode non médiane, autre rejet | `stack <alignée> rej <bas> <haut> -output_norm -out=<sortie> -filter-included` |
+| Méthode non médiane, autre rejet | `stack <alignée> rej <type> <bas> <haut> -output_norm -out=<sortie> -filter-included` |
 
 La CLI accepte `sum`, mais le constructeur du stack final n’a pas de branche
-somme distincte : il suit le chemin non médian du tableau. De même, les noms
-de rejet autres que `none` utilisent tous la forme `rej` avec les deux seuils
-fournis. Cette page décrit les commandes construites, pas une différenciation
-que le code n’effectue pas.
+somme distincte : il suit le chemin non médian du tableau.
+
+`<type>` est la lettre de rejet de Siril : `s` pour `sigma`, `l` pour `linear`,
+`w` pour `winsorizedsigma` et `winsor`, `p` pour `percentile`. Sans lettre,
+Siril appliquerait son rejet winsorisé quelle que soit l’option choisie. Un
+autre nom, ou des seuils `percentile` hors de l’intervalle de 0 à 1 que Siril
+exige, sont refusés au lancement de `lightProcess`, avant la calibration.
+
+Les seuils par défaut sont 3 (bas) et 5 (haut). Le rejet compare chaque
+pixel aux mêmes pixels des autres poses. Autour d’une étoile brillante, les ailes
+varient d’une pose à l’autre avec le seeing ; un seuil haut de 3 retire les
+ailes des poses les plus étalées et creuse un anneau sombre autour des
+brillantes. Sur un empilement de 459 poses de M33, le rapport des profils
+brillantes / moyennes tombait à 0,74 à 6 px avec un seuil haut de 3, contre
+0,98 avec 5 et 1,13 sans rejet. Le bruit du fond restait inchangé et aucune
+traînée n’était conservée ; hors des étoiles, il ne restait que 159 px de
+plus, répartis en 30 amas isolés. `--rejection-param2` règle ce seuil.
 
 Le succès demande que Siril termine correctement et que le FITS final existe.
 Le rapport est alors marqué `completed` ; les échecs conservent leurs raisons.

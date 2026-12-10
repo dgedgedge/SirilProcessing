@@ -110,7 +110,7 @@ Scanning directory: /large_dataset
 ### 2. Interruption pendant stacking Siril
 ```bash
 $ python bin/darkLibUpdate.py -i /darks -v
-Processing group 2/5: Temp15.0_Exp300.0_Gain100.0_CAM1
+Processing group 2/5: TestCamera_T-10.0_E300_G100_O50_B1x1
 Validating dark files for group...
 ^C
 WARNING: Traitement interrompu après 2/5 groupes.
@@ -121,7 +121,7 @@ WARNING: Traitement interrompu après 2/5 groupes.
 ### 3. Interruption pendant validation
 ```bash
 $ python bin/darkLibUpdate.py -i /darks -v -R
-Processing group 1/3: Temp20.0_Exp120.0_Gain200.0_CAM1
+Processing group 1/3: TestCamera_T-10.0_E120_G200_O50_B1x1
 Validating dark files for group...
 ^C
 WARNING: Traitement interrompu après 1/3 groupes.

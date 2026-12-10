@@ -224,6 +224,14 @@ class PostProcessResume:
         Les anciens rapports avec couches explicites restent compatibles. Après
         une passe couleur, leurs snapshots empêchent de réutiliser des couches
         modifiées à l'extérieur du traitement. Aucun dossier n'est réinitialisé.
+        Un rendu champ stellaire (``render_mode == 'star_field'``), quel que soit
+        son statut, n'a pas de couches : il est refusé avec un message dédié.
+
+        Raises
+        ------
+        ValueError
+            Entrée modifiée, rendu champ stellaire, rendu AutoGHS absent ou
+            couches invalides, absentes ou modifiées.
         """
         previous = cls.read_object(report)
         manifest = cls.manifest_path(report)
@@ -234,6 +242,11 @@ class PostProcessResume:
             if provenance.get('source') != cls.snapshot(source):
                 raise ValueError('L’entrée initiale a changé depuis le traitement précédent')
         autoghs = previous.get('autoghs')
+        if isinstance(autoghs, dict) and autoghs.get('render_mode') == 'star_field':
+            raise ValueError(
+                'Reprise couleur impossible : le rendu précédent est un champ stellaire, '
+                'sans couches GHS ni étoiles ; la couleur finale ne s’y applique pas '
+                '(relancer sans --color-only)')
         if not isinstance(autoghs, dict) or autoghs.get('status') not in (
             'SUCCESS', 'NO_IMPROVEMENT',
         ):

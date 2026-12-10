@@ -132,7 +132,7 @@ nav:
       - Agents IA:
           - Organisation: docs/agents/README.md
           - Tableau inter-agents: docs/agents/BOARD.md
-          - Délégation et modèle local: docs/agents/DELEGATION.md
+          - Délégation, modèle local et Codex: docs/agents/DELEGATION.md
           - Compatibilité et mesures: docs/agents/COMPATIBILITY.md
       - Outils, données et licences: docs/THIRD_PARTY.md
       - Tests: tests/README.md

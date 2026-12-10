@@ -100,10 +100,14 @@ python bin/darkLibUpdate.py [OPTIONS]
   `false` sauvegardée reste respectée ; `--no-validate-darks` désactive le contrôle
   pour l’exécution courante.
 - **Fonctionnement** : 
-  - Analyse statistique (médiane, MAD, percentiles)
-  - Détection pixels chauds
+  - Test 1 : médiane au plus `--max-median-adu` (200 ADU)
+  - Test 2 : pixels chauds (au-dessus de moyenne + 3 σ) au plus
+    `--max-hot-pixels-percent` (1 %)
+  - Test 3 : uniformité du fond, écart entre blocs d'une grille 16 × 16
+    rapporté au bruit des pixels, au plus `--max-background-variation` (0,5)
   - Rejet automatique des darks suspects
   - **Optimisé** : Validation seulement si master dark à mettre à jour
+- **Référence** : [validation des darks](ROBUST_STATISTICS_UPDATE.md)
 
 #### `-R, --report` (Rapport de traitement)
 ```bash
@@ -168,6 +172,32 @@ python bin/darkLibUpdate.py [OPTIONS]
 
 ### 4.5. Paramètres de regroupement
 
+<a id="cle-de-groupe"></a>
+
+Les darks sont regroupés par caméra, température arrondie, pose, gain arrondi à
+l'entier, offset et binning. La clé de groupe donne le nom du master,
+`<clé>.fit` :
+
+```text
+<CAMÉRA>_T<température>_E<pose>_G<gain>_O<offset>_B<binning>
+TestCamera_T-8.0_E60_G0_O35_B1x1.fit
+```
+
+L'offset vient du mot-clé `OFFSET`, arrondi à l'entier ; sans ce mot-clé (ou
+avec une valeur illisible), le segment `_O<offset>` est omis
+(`TestCamera_T-8.0_E60_G0_B1x1.fit`). Un master créé ou mis à jour reçoit
+l'`OFFSET` de ses darks dans son en-tête, avec les autres métadonnées du groupe.
+
+Au démarrage, après la sauvegarde `-S`, le contrôle de Siril et la création des
+dossiers, mais avant tout traitement (y compris `-L`), les masters du
+répertoire de la bibliothèque (premier niveau seulement) sont renommés d'après
+la clé de leur en-tête, avec la précision de température courante. Seul le nom
+change ; un nom cible déjà pris n'est jamais écrasé (avertissement, fichier
+laissé en place). Avec `-D`, les renommages sont seulement annoncés au niveau
+INFO (« Renommage prévu du master dark »). Un master dont l'en-tête n'a pas
+d'`OFFSET` garde un nom sans offset : un groupe de darks portant `OFFSET` ne le
+reconnaît pas et produit un nouveau master.
+
 #### `-t, --temperature-precision` (Précision température) ⭐⭐
 ```bash
 -t 0.1    # Précision de 0.1°C
@@ -208,15 +238,18 @@ python bin/darkLibUpdate.py [OPTIONS]
 ```
 - **Description** : Liste tous les master darks disponibles
 - **Usage** : Inspection de la bibliothèque existante
-- **Sortie** : Tableau détaillé avec caractéristiques
+- **Sortie** : Tableau détaillé avec caractéristiques, dont l'offset (`N/A`
+  s'il manque)
 
 #### `-D, --dummy` (Mode test)
 ```bash
 -D
 ```
 - **Description** : Analyse sans exécuter Siril
-- **Usage** : Test de configuration, validation seulement
-- **Sécurité** : Aucune modification des fichiers
+- **Usage** : Test de configuration et du regroupement ; s'arrête avant la
+  validation et Siril
+- **Sécurité** : Aucune modification des fichiers ; les renommages de masters
+  sont seulement annoncés
 
 #### `-f, --force-recalc` (Force recalcul)
 ```bash
@@ -373,7 +406,8 @@ python bin/darkLibUpdate.py -f -R
 
 ### 7.1. Validation intelligente ⭐⭐⭐
 - **Détection automatique** des darks pris capot ouvert
-- **Analyse statistique** : MAD, percentiles, pixels chauds
+- **Analyse statistique** : médiane, pixels chauds, uniformité du fond
+  ([détail](ROBUST_STATISTICS_UPDATE.md))
 - **Optimisation** : Validation seulement si nécessaire
 - **Traçabilité** : Raisons détaillées des rejets
 

@@ -199,8 +199,10 @@ conserver au moins la moitié du maximum entre taux global et fraction demandée
 sous 1 000 paires ; à partir de 1 000 paires, la référence est le taux global
 réel pour ne pas réintroduire un seuil relatif bloquant.
 Les règles Clarity auto historiques restent disponibles en mode `legacy`.
-Le gain FWHM de 2 %, la rondeur à 0,01, le bruit amplifié de 15 % et les anneaux
-sur au plus 10 % des étoiles restent des critères heuristiques. L’incertitude
+Le gain FWHM de 2 %, la rondeur à 0,01, le bruit amplifié de 15 %, les anneaux
+sur au plus 10 % des étoiles et la frange colorée ajoutée de 0,03
+([`chromatic_fringes`](deconvolution.md#contrôles-dacceptation), étalonnée sur
+quatre images) restent des critères heuristiques. L’incertitude
 FWHM par blocs d’étoiles de 128 pixels est diagnostique, sans nouveau rejet strict.
 
 ## Paramètres

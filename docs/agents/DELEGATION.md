@@ -1,20 +1,23 @@
-# Délégation et modèle local `board delegate`
+# Délégation `board delegate` : modèle local et Codex
 
 [Documentation](../README.md) › [Agents](README.md) › Délégation
 
 ## 1. Objectif et prérequis
 
-La délégation confie à un modèle de langage local des tâches bornées (message de
-commit, synthèse de diff, prélecture, brouillon) pour économiser les tokens des
-assistants. Le résultat est contrôlé sans LLM et reste une proposition : il ne vaut
-ni relecture ni validation. Ce qui se délègue est fixé par `AGENTS.md`
-(§ Délégation).
+La délégation confie des tâches bornées (message de commit, synthèse de diff,
+prélecture, brouillon) à un moteur moins coûteux que l'assistant : un modèle de
+langage local, ou [Codex](#21-moteur-codex) (OpenAI) pour les prélectures. Son but
+est d'économiser les tokens des assistants. Le résultat est contrôlé sans LLM et
+reste une proposition : il ne vaut ni relecture ni validation. Ce qui se délègue
+est fixé par `AGENTS.md` (§ Délégation).
 
-Elle est facultative : sans moteur local, chaque demande rend la main à l'assistant.
-Prérequis du moteur local : Linux, un serveur HTTP compatible OpenAI
-(`chat/completions` en flux, réponse JSON contrainte par schéma) et la
+Elle est facultative : sans moteur local ni Codex activé, chaque demande rend la
+main à l'assistant. Prérequis du moteur local : Linux, un serveur HTTP compatible
+OpenAI (`chat/completions` en flux, réponse JSON contrainte par schéma) et la
 [réservation du GPU](../scripts/postProcess/gpu-lease.md). `nvidia-smi` est utilisé
 s'il existe. L'évaluation des tâches `test-draft` et `code-draft` exige `bwrap`.
+Prérequis de Codex : le programme `codex`, connecté à un compte, dont les appels
+consomment le quota.
 
 | Fichier | Contenu |
 |---|---|
@@ -22,6 +25,7 @@ s'il existe. L'évaluation des tâches `test-draft` et `code-draft` exige `bwrap
 | `.agents/eval/cases.toml` | Cas d'évaluation |
 | `.agents/agentboard/delegate.py` | Choix du moteur, contexte, contrôles, écriture |
 | `.agents/agentboard/engine.py` | Configuration de la machine et client HTTP |
+| `.agents/agentboard/codex.py` | Moteur Codex : configuration, appel isolé |
 | `.agents/agentboard/bench.py` | Évaluation |
 
 ## 2. Moteurs et déroulement
@@ -30,6 +34,8 @@ La politique est commune à tous les assistants et à tous les modèles. Chaque 
 donne l'ordre d'essai des moteurs :
 
 - `deterministic` : texte établi sans LLM ;
+- `codex` : Codex d'OpenAI, s'il est activé ([2.1](#21-moteur-codex)) ;
+  seulement `code-prereview` et `doc-prereview`, avant le moteur local ;
 - `local` : moteur configuré sur la machine ;
 - `remote` : la main est rendue à l'assistant, avec le rôle à appliquer.
 
@@ -48,8 +54,8 @@ processus CUDA toutes les 2 s. Si le GPU est réclamé, la connexion est fermée
 production abandonnée. La réponse est ensuite contrôlée ; une réponse refusée est
 renvoyée une fois au modèle avec ses anomalies (`attempts = 2`).
 
-GPU occupé : `on_busy` vaut `remote` par défaut, et `defer` pour les prélectures.
-Une demande différée est rejouée par `board pending` pendant 7 jours, dans l'ordre
+GPU occupé : `on_busy` vaut `remote` pour toutes les tâches ; avec `defer`, la
+demande serait différée. Une demande différée est rejouée par `board pending` pendant 7 jours, dans l'ordre
 d'arrivée, jusqu'à la première encore différée ; celle-ci donne une nouvelle demande,
 qui repart pour 7 jours. Une erreur du moteur (HTTP, délai, flux interrompu) ou des
 verrous inaccessibles rendent `remote`.
@@ -58,6 +64,56 @@ Une connexion perdue avant le premier token est reprise une seule fois : llama.c
 s'arrêter en rechargeant un modèle endormi, puis son service le relance. L'attente dure
 30 s au plus, dans le délai total de la requête, et cède à un traitement. Une
 reprise aboutie est notée dans `board runs N`.
+
+### 2.1. Moteur Codex
+
+Codex n'est utilisé que si la table `[codex]` de `engine.toml`
+([6.1](#61-moteur-de-la-machine)) contient `enabled = true`, indépendamment du
+moteur local, et seulement pour les tâches dont `engines` le cite : `code-prereview`
+et `doc-prereview`, dans l'ordre `codex`, `local`, `remote`.
+
+Il n'est pas soumis à `board bench`, chaque évaluation consommant le quota du
+compte, mais il l'est au suivi d'efficacité (condition 3 ci-dessus), avec une
+empreinte distincte de celle du moteur local. La consigne (mission du rôle, contexte,
+consignes de la tâche, puis « N'utilise aucun outil. Réponds uniquement par l'objet
+JSON demandé. ») est passée sur l'entrée standard de `codex exec`, avec le schéma
+JSON de la tâche. La réponse subit les contrôles du moteur local et une correction
+au plus (`attempts = 2`).
+
+| Cas | Suite |
+|---|---|
+| Codex non activé | Moteur suivant |
+| Configuration invalide, exécutable introuvable, tâche jugée inefficace | Moteur suivant ; motif reporté |
+| Premier appel en échec : délai, erreur signalée, réponse vide, quota épuisé | Moteur suivant ; motif reporté |
+| Réponse refusée après correction, ou correction en échec | `invalid` : l'assistant fait la tâche |
+| Réponse acceptée | `ok`, avec durée et tokens Codex |
+
+Un motif reporté s'ajoute, préfixé de `codex :`, au motif d'un `remote` ultérieur.
+Le quota épuisé est reconnu aux messages de limite d'usage ou de débit, de quota,
+d'erreur 429 (« too many requests »), de crédits ou de solde insuffisant
+(« insufficient »).
+
+Codex est un agent ; il est lancé isolé :
+
+- session non conservée (`--ephemeral`), bac à sable en lecture seule, sans
+  approbation demandée ;
+- configuration de l'utilisateur et règles ignorées (`--ignore-user-config`,
+  `--ignore-rules`), `AGENTS.md` du projet non lu (`project_doc_max_bytes=0`),
+  recherche web désactivée ;
+- fonctions désactivées (`codex.DISABLED`) : shell, exécution unifiée et
+  exécution de code, lecture et génération d'images, sous-agents, applications,
+  greffons, navigateurs, contrôle de l'ordinateur, automatisation locale,
+  installation de dépendances, suggestions d'outils, crochets et mémoires. Essai
+  réel du 10/12/2026 (Codex 0.176) : exécuter une commande et lire un fichier
+  sont impossibles ; restent des outils de coordination entre agents, soumis à
+  la même configuration. Une nouvelle version de Codex peut ajouter des outils :
+  la liste est à revoir à chaque mise à jour ;
+- répertoire de travail vide, dans un dossier jetable de `tmp/codex-delegate/`
+  supprimé après l'appel.
+
+Cette isolation repose sur ces options de Codex ; les tests vérifient la ligne de
+commande construite, pas leur effet dans chaque version de Codex. Coût observé :
+environ 10 000 à 13 000 tokens d'entrée par appel, décomptés du compte.
 
 ## 3. Tâches
 
@@ -97,10 +153,23 @@ comprise, est refusée avant tout diff.
 
 ## 4. Contexte transmis et garde-fous
 
-Le modèle reçoit la mission du rôle (le début de son fichier, avant la première
+Le moteur reçoit la mission du rôle (le début de son fichier, avant la première
 étape), les règles déclarées par la tâche (`.agents/rules/documentation.md` pour
 `doc-draft`), les consignes de la tâche et les sources demandées. Il ne reçoit ni
-`AGENTS.md` ni l'historique, et n'a ni outil ni accès au dépôt.
+`AGENTS.md` ni l'historique. Le moteur local n'a ni outil ni accès au dépôt ;
+Codex est lancé dans un dossier vide, en lecture seule, ses fonctions listées en
+[2.1](#21-moteur-codex) désactivées.
+
+<a id="destinataires"></a>
+
+**Destinataires.** La délégation ne garantit pas que le contexte reste sur la
+machine. L'adresse locale imposée au moteur local (ci-dessous) est une propriété
+de ce moteur, dont le but est l'économie de tokens. Les assistants (Claude, Codex)
+envoient à leur fournisseur ce qu'ils lisent. Le moteur Codex ajoute OpenAI comme
+destinataire des fichiers transmis aux prélectures. La conservation de ces données
+et leur usage pour l'entraînement dépendent des réglages de chaque compte ; cette
+page n'en affirme rien. Les garde-fous suivants sont communs à tous les moteurs,
+sauf l'adresse :
 
 - **Fichier** : suivi ou non ignoré, présent dans le dépôt. Refusé au-delà de
   400 000 octets ou s'il contient un octet nul dans ses 8 192 premiers (cas usuel
@@ -113,8 +182,8 @@ Le modèle reçoit la mission du rôle (le début de son fichier, avant la premi
   que celle de `gate` et a les mêmes [limites](BOARD.md#7-limites).
 - **Taille** : `max_input_chars` (48 000 caractères), avec 400 caractères de marge par
   fichier ; au-delà, refus.
-- **Adresse** : HTTP sur `127.0.0.1`, `localhost` ou `::1`, avec port, sans proxy ;
-  sinon le moteur n'est pas utilisé.
+- **Adresse** (moteur local) : HTTP sur `127.0.0.1`, `localhost` ou `::1`, avec
+  port, sans proxy ; sinon le moteur local n'est pas utilisé.
 - **Écriture** : `run` n'écrit aucun fichier du dépôt et n'exécute rien de ce que le
   modèle produit. Le MCP n'écrit pas davantage ; `board apply` le fait à la demande.
 - **Relecture** : un acteur `local/…` ne peut pas rendre de verdict.
@@ -128,21 +197,21 @@ les commits ne sont touchés : contrôler `git diff`.
 
 | Statut | Sens | Suite |
 |---|---|---|
-| `ok` | Production disponible | Vérifier, utiliser, puis `outcome` |
-| `remote` | Moteur local non retenu ; motif donné | Faire la tâche soi-même, dans le rôle indiqué |
+| `ok` | Production disponible (moteur local ou Codex) | Vérifier, utiliser, puis `outcome` |
+| `remote` | Aucun moteur retenu ; motif donné | Faire la tâche soi-même, dans le rôle indiqué |
 | `invalid` | Réponse refusée après correction | Idem, sans relancer |
 | `deferred` | GPU occupé, `on_busy = "defer"` | Continuer ; `board pending` plus tard |
 | `resumed` | Demande différée rejouée | Voir la nouvelle délégation |
 | `error` | Demande différée devenue irréalisable | Motif dans `board runs N` |
 
-Une demande impossible (tâche inconnue, ou, quand le moteur local est retenu, fichier
-refusé ou contexte trop grand) échoue sans être enregistrée : code 2 en ligne de
+Une demande impossible (tâche inconnue, ou, quand le moteur local ou Codex est
+retenu, fichier refusé ou contexte trop grand) échoue sans être enregistrée : code 2 en ligne de
 commande, erreur pour le MCP. Les autres résultats de `delegate` rendent 0, quel que
 soit le statut.
 
 Le texte rendu est limité à `return_chars` (1 500 caractères) ; le reste se lit par
 `board_query` avec `run`, et `offset` pour la suite. Une issue n'est admise qu'une
-fois, pour une production locale `ok` :
+fois, pour une production `ok` du moteur local ou de Codex :
 
 | Issue | Sens | Motif |
 |---|---|---|
@@ -155,11 +224,12 @@ le prompt, la réponse et la production sont dans `runs/<n>/` à côté de la ba
 `board runs` liste, `board runs N` détaille et `board delegation --days N` établit
 le bilan par tâche. Le gain affiché est une estimation : tokens locaux des
 productions utiles moins tokens rendus, ceux-ci comptés à quatre caractères par
-token.
+token. Les productions Codex comptent avec les productions locales (colonne
+`loc.`) et dans ce gain ; leurs tokens sont pourtant ceux du compte OpenAI.
 
 Une tâche jugée inefficace n'est plus déléguée, même réévaluée : seul un changement
 de son [empreinte](#62-évaluation-préalable) (tâche, rôle, règles, cas, contrôles ou
-modèle) la remet à zéro.
+modèle) la remet à zéro. Le suivi est distinct pour Codex et pour le moteur local.
 
 ## 6. Administration
 
@@ -186,13 +256,39 @@ model = "<identifiant du modèle annoncé par le serveur>"
 | `ignore_processes` | `["llama-server"]` | Processus CUDA non concurrents |
 
 Un fichier invalide ou une adresse non locale rendent `remote` avec le motif.
-`board gpu` affiche la configuration lue, l'état du GPU et la priorité, sans
-réveiller le modèle.
+
+Le même fichier active Codex par une table `[codex]` :
+
+```toml
+[codex]
+enabled = true
+# binary = "/chemin/vers/codex"
+# model = "<modèle Codex>"
+# max_seconds = 300
+# [codex.extra]
+# model_reasoning_effort = "low"
+```
+
+| Champ | Défaut | Sens |
+|---|---|---|
+| `enabled` | Absent | `true` exigé ; toute autre valeur laisse Codex désactivé |
+| `binary` | Recherche | `codex` du `PATH`, sinon l'extension VS Code d'OpenAI la plus récemment installée |
+| `model` | Vide | Modèle par défaut de Codex |
+| `max_seconds` | 300 | Durée maximale d'un appel (s), positive et finie |
+| `extra` | Vide | Réglages passés par `-c`, seulement `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`, `service_tier` |
+
+Une autre clé dans `extra` ou un exécutable introuvable rendent la configuration
+invalide : Codex est sauté avec le motif. `model` et `extra` entrent dans
+l'empreinte de la tâche.
+
+`board gpu` affiche la configuration lue, l'état de Codex (« Codex (contexte envoyé
+à OpenAI) » : modèle et exécutable, `désactivé` ou configuration invalide), l'état
+du GPU et la priorité, sans réveiller le modèle.
 
 ### 6.2. Évaluation préalable
 
-Une tâche n'est déléguée qu'après `board bench`, à lancer pendant que le GPU est
-libre :
+Une tâche n'est déléguée au moteur local qu'après `board bench`, à lancer pendant
+que le GPU est libre :
 
 ```bash
 .agents/bin/board bench                             # toutes les tâches et les performances
@@ -200,7 +296,8 @@ libre :
 .agents/bin/board bench performance                 # mesures seules, aucune validation
 ```
 
-Les cas sont joués dans un dépôt Git jetable de `tmp/board-bench/`. Les notes ne font
+Seul le moteur local est évalué : `codex` est retiré des tâches du banc. Les cas
+sont joués dans un dépôt Git jetable de `tmp/board-bench/`. Les notes ne font
 pas appel à un LLM : expressions attendues, citation d'un défaut semé, mutants
 détectés par les tests produits, test caché. Le code produit par le modèle n'est
 exécuté que sous `bwrap`, sans réseau ni accès au dépôt. Plusieurs cas lisent des
@@ -264,6 +361,10 @@ désactivée), Quadro RTX 4000 Max-Q 8 Gio. Elles ne valent que pour cette confi
 | `code-draft` | 0,40 | 5 | Refusée |
 | `test-draft` | 0,33 | 5 | Refusée |
 
+Le 10 décembre 2026, les prélectures ont été remesurées : `code-prereview` 0,50
+(12 cas, 111 s), `doc-prereview` 0,36 (14 cas, 60 s), toujours refusées. Faute de
+modèle local validé, ces tâches passent de Codex, s'il est activé, à l'assistant.
+
 Les notes 0,83 sont à un cas du seuil, identiques sur trois exécutions ; les huit notes
 ont été remesurées avec les contrôles actuels. Le modèle signale des défauts sur du code
 sain et manque la plupart des erreurs semées dans les pages réelles : les petits cas
@@ -281,6 +382,8 @@ requête est reprise une fois ; une requête trop longue pour le contexte rend `
 
 - Moteur local : `enabled = false`, ou retirer `engine.toml`. Les demandes rendent
   `remote` ; `handoff` fonctionne toujours.
+- Codex : retirer `enabled = true` de `[codex]`, ou retirer `codex` des `engines`
+  d'une tâche.
 - Une tâche : retirer `local` de ses `engines` dans `.agents/delegation.toml`.
 - Réservation du GPU par les traitements : voir
   [sa page](../scripts/postProcess/gpu-lease.md#2-cas-dégradés).
@@ -290,7 +393,10 @@ requête est reprise une fois ; une requête trop longue pour le contexte rend `
 - La qualité n'est établie que sur les cas d'évaluation ; une production locale,
   même sans constat, ne vaut pas relecture.
 - L'adresse locale n'empêche pas le serveur de relayer les requêtes ailleurs : le
-  choisir en conséquence.
+  choisir en conséquence. Avec Codex, le contexte des prélectures quitte la
+  machine ([destinataires](#destinataires)).
+- Codex n'a pas de note de banc : sa qualité n'est suivie que par les issues
+  données à ses productions.
 - Les extensions de journaux et d'images ne sont filtrées que dans les diffs : un
   journal texte nommé explicitement dans `paths` est transmis.
 - Les processus CUDA d'autres programmes sont vus, pas leurs allocations futures ;

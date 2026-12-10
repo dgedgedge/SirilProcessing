@@ -33,8 +33,8 @@ puis chaque canal est multiplié par L'/L : la teinte de chaque pixel est
 conservée. Déconvoluer chaque canal séparément raidit les bords R, G, B
 indépendamment et rend visible leur léger décalage d'origine (≈ 0,6 px) :
 liseré bleu d'un côté, orangé de l'autre (M51, M82, M30, M101 ; écart de
-teinte ajouté 0,047–0,071 dès 2 itérations, contre ≤ 0,010 pour Siril,
-08/12/2026 ; voir ChromaticFringeProcessor).
+teinte ajouté 0,047–0,071 dès 2 itérations, contre ≤ 0,006 pour Siril sur
+la zone centrale, 08/12/2026 ; voir ChromaticFringeProcessor).
 
 Le calcul suit --compute-backend (ou --deconvolution-rl-backend) :
 TorchComputeBackend choisit CUDA, MPS ou CPU avant tout calcul, mémoire
@@ -77,7 +77,7 @@ RL_PSF_HALF_WIDTH_FWHM = 5.0
 # l'image entière (rebonds 12,7 σ).
 RL_CHECKPOINTS = (2, 3, 5, 10, 15, 20, 30, 40)
 RL_MAX_ITERATIONS = 1000
-# Seuil d'amortissement T en σ du canal (dispersion du canal, voir le
+# Seuil d'amortissement T en σ du plan déconvolué (luminance en RGB, voir le
 # docstring du module). M33 débruité (05/12/2026), 10 itérations :
 # 2 σ gain 5,4 %, 1 σ gain 9,3 % sans artefact visible, bruit ×0,97 ; sans
 # amortissement, 5 itérations : bruit ×1,28 et anneau sur les plus brillantes.
@@ -468,7 +468,8 @@ class RichardsonLucyDeconvolutionProcessor(SirilDeconvolutionProcessor):
         )
         parser.add_argument(
             '--deconvolution-rl-damping', type=float, default=RL_DAMPING_SIGMA,
-            help='Seuil d\'amortissement en σ du canal : pas de correction là où le '
+            help='Seuil d\'amortissement en σ du plan déconvolué (luminance en RGB) : '
+                 'pas de correction là où le '
                  'modèle reproduit les données à moins de ce seuil (0 : sans amortissement)',
         )
         parser.add_argument(

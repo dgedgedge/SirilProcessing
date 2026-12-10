@@ -296,6 +296,19 @@ def test_high_gain_dark_is_valid_despite_noise(tmp_path: Path) -> None:
     assert info.analyze_image_statistics()["background_variation"] < 0.2
 
 
+@pytest.mark.parametrize("level", [101.0, 162.0])
+@pytest.mark.parametrize("noise", [0.6, 2.0])
+def test_low_noise_uniform_dark_is_not_rejected_by_quantization(
+        tmp_path: Path, level: float, noise: float) -> None:
+    """Bruit de quelques pas : l'arrondi des médianes de blocs ne rejette pas le dark."""
+    info = FitsInfo(_noisy_dark(tmp_path / "faible.fit", level=level, noise=noise))
+
+    is_valid, reason = info.is_valid_dark()
+
+    assert is_valid, reason
+    assert info.analyze_image_statistics()["background_variation"] < 0.2
+
+
 @pytest.mark.parametrize(("ramp", "leak"), [(60.0, 0.0), (0.0, 10.0)])
 def test_light_leak_or_gradient_is_rejected(tmp_path: Path, ramp: float, leak: float) -> None:
     """Gradient ou fuite d'angle de l'ordre du bruit : dark refusé, quel que soit le gain."""

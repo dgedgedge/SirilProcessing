@@ -231,10 +231,10 @@ elle n’est pas appliquée à un rendu champ stellaire. Lorsqu’elle est activ
 (par défaut, avec `--enable-final-color` ou `--autoghs-only`), le journal
 l’indique (« Couleur finale non appliquée : rendu champ stellaire sans
 couches ») et le rendu est publié tel quel. Une reprise `--color-only` après un
-rendu champ stellaire échoue : sans couches référencées dans le rapport
-précédent, elle s’arrête sur « Reprise couleur : couches GHS et étoiles non
-référencées » si le statut est `SUCCESS`, ou « aucun rendu AutoGHS réussi
-disponible » si les cibles ne sont pas atteintes. Dans l’arborescence numérotée, `render.fits` et `render.jpg` sont
+rendu champ stellaire, que ses cibles soient atteintes ou non, s’arrête avant
+tout calcul sur « Reprise couleur impossible : le rendu précédent est un champ
+stellaire, sans couches GHS ni étoiles ; la couleur finale ne s’y applique pas
+(relancer sans --color-only) ». Dans l’arborescence numérotée, `render.fits` et `render.jpg` sont
 recopiés à chaque export, pour ne pas laisser la copie d’un traitement
 précédent en couches.
 

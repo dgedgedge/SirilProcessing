@@ -651,8 +651,12 @@ class FitsInfo:
         L'image est découpée en une grille fixe de 16 × 16 blocs, indépendante
         de sa taille. L'écart ``p95 - p5`` des médianes de blocs révèle une
         fuite de lumière ou un gradient ; il est divisé par le bruit des pixels
-        (``1,4826 × MAD``), au moins égal au pas de quantification. Le rapport
-        ne dépend ni du gain ni de l'offset. ``background_sampling`` est l'écart
+        (``1,4826 × MAD``), au moins égal au pas de quantification. Une médiane
+        de bloc est arrondie au pas de quantification : un pas d'écart peut
+        venir de ce seul arrondi, il est retiré avant la division. Sans ce
+        retrait, un dark uniforme à bruit de quelques pas (faible gain, pose
+        courte) atteindrait 0,674 et serait rejeté. Le rapport ne dépend ni du
+        gain ni de l'offset. ``background_sampling`` est l'écart
         p95 - p5 attendu du seul bruit pour des blocs de cette taille
         (3,29 × 1,2533 / √n) : il est ajouté au seuil et devient négligeable sur
         une image complète.
@@ -667,7 +671,8 @@ class FitsInfo:
         Returns
         -------
         dict[str, float]
-            ``pixel_noise``, ``background_spread``, ``background_variation`` et
+            ``pixel_noise``, ``background_spread`` (écart brut, en ADU),
+            ``background_variation`` (écart moins un pas, rapporté au bruit) et
             ``background_sampling``.
         """
         plane = data.reshape(-1, *data.shape[-2:])[0]
@@ -688,7 +693,7 @@ class FitsInfo:
         quantum = float(steps.min()) if steps.size else 1.0
         noise = max(1.4826 * mad, quantum)
         return {"pixel_noise": float(1.4826 * mad), "background_spread": spread,
-                "background_variation": spread / noise,
+                "background_variation": max(spread - quantum, 0.0) / noise,
                 "background_sampling": 3.29 * 1.2533 / np.sqrt(block_height * block_width)}
 
     def is_valid_dark(

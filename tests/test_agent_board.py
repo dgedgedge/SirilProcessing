@@ -492,8 +492,10 @@ def test_cli(repo: Repo, monkeypatch: pytest.MonkeyPatch,
                  ["messages"], ["update", "1", "--note", "n"], ["send", "main", "info", "b"],
                  ["ack", "1"], ["impact"], ["impact", "--full"], ["verify", "unit"], ["where"],
                  ["doccheck", "--all"], ["usage"], ["done", "1", "--evidence", "e"], ["backup"],
-                 ["gate", "checkpoint"]):
+                 ["gate", "checkpoint"], ["html"], ["html", "--all", "--output", "vue.html"]):
         assert cli.main(args) == 0, args
+    assert (repo.root / "tmp/board/board.html").is_file()
+    assert 'id="item-1"' in (repo.root / "vue.html").read_text(encoding="utf-8")
     assert cli.main(["done", "1", "--evidence", "e"]) == 2
     assert cli.main(["gate", "standard", "--waive", "sans-motif"]) == 2
     assert "clos" in capsys.readouterr().err

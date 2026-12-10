@@ -28,9 +28,14 @@ from typing import Any
 from .engine import EngineError, Reply, config_path
 
 NAME = "codex"
-# Fonctions de Codex désactivées ; un nom inconnu d'une autre version est ignoré.
-DISABLED = ("shell_tool", "apps", "plugins", "browser_use", "computer_use", "hooks",
-            "memories")
+# Fonctions de Codex désactivées : outils d'exécution, de lecture d'image, de
+# navigation, sous-agents, connecteurs et greffons (liste de Codex 0.176, actifs
+# par défaut compris). Un nom inconnu d'une autre version est ignoré.
+DISABLED = ("shell_tool", "unified_exec", "unified_exec_tty", "code_mode_host",
+            "view_image", "image_generation", "multi_agent", "apps", "plugins",
+            "remote_plugin", "browser_use", "browser_use_external", "in_app_browser",
+            "computer_use", "in_app_local_automation", "skill_mcp_dependency_install",
+            "tool_suggest", "hooks", "memories")
 # Message d'échec d'un compte sans quota : limite d'usage ou de débit, crédits.
 _EXHAUSTED = re.compile(
     r"usage.?limit|rate.?limit|quota|\b429\b|too many requests|credits?\b|insufficient", re.I)

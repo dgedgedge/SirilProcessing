@@ -17,6 +17,34 @@ from lib.siril import Siril, SirilSequence
 from lib.type_defs import ConfigValue, JSONReport
 from lib.siril_api import command
 
+# Lettre du type de rejet attendue par `stack ... rej <type> <bas> <haut>` (Siril 1.4).
+# Sans lettre, Siril applique son défaut winsorisé quelle que soit l'option choisie.
+SIRIL_REJECTION_TYPES = {
+    "sigma": "s",
+    "linear": "l",
+    "winsor": "w",
+    "winsorizedsigma": "w",
+    "percentile": "p",
+}
+
+
+def siril_rejection(rejection: str, low: float, high: float) -> tuple[str, float, float]:
+    """Valide un rejet ``rej`` de Siril et retourne sa lettre et ses deux seuils.
+
+    Raises
+    ------
+    ValueError
+        Méthode inconnue, ou seuils de ``percentile`` hors de ]0, 1] : Siril les
+        refuserait après la calibration (ses défauts sont 0,2 et 0,1).
+    """
+    if rejection not in SIRIL_REJECTION_TYPES:
+        raise ValueError(f"Méthode de rejet inconnue pour Siril : {rejection!r}")
+    if rejection == "percentile" and not (0 < float(low) <= 1 and 0 < float(high) <= 1):
+        raise ValueError(
+            "Rejet percentile : --rejection-param1 et --rejection-param2 doivent être "
+            f"compris entre 0 et 1 (reçus {low} et {high} ; valeurs usuelles 0.2 et 0.1)")
+    return SIRIL_REJECTION_TYPES[rejection], low, high
+
 
 class SessionStackingProcessor(processor):
     """Orchestre l'alignement, la sélection et l'empilement d'une session."""
@@ -28,7 +56,9 @@ class SessionStackingProcessor(processor):
     CONFIG_DEFAULTS = {
         "rejection_method": "winsorizedsigma",
         "rejection_param1": 3.0,
-        "rejection_param2": 3.0,
+        # Seuil haut 5 : à 3, le rejet retire les ailes des étoiles brillantes des
+        # poses à moins bon seeing et creuse un anneau sombre autour d’elles (#68).
+        "rejection_param2": 5.0,
         "roundness_filter": "1.8k",
         "nbstars_filter": "1.8k",
         "roundness_weighted": True,
@@ -266,7 +296,16 @@ class SessionStackingProcessor(processor):
 
     @classmethod
     def stack_parameters(cls, args: argparse.Namespace) -> dict[str, ConfigValue]:
-        """Construit les réglages de traitement depuis les options résolues du CLI."""
+        """Construit les réglages de traitement depuis les options résolues du CLI.
+
+        Raises
+        ------
+        ValueError
+            Rejet incompatible avec Siril (voir :func:`siril_rejection`), signalé
+            avant tout traitement plutôt qu'au moment d'empiler.
+        """
+        if args.stack_method not in {"median", "med"} and args.rejection_method != "none":
+            siril_rejection(args.rejection_method, args.rejection_param1, args.rejection_param2)
         parameters: dict[str, ConfigValue] = {
             key: getattr(args, key)
             for key in cls.CONFIG_DEFAULTS
@@ -534,9 +573,9 @@ class SessionStackingProcessor(processor):
         ).write()
 
         method = str(stack_cfg.get("method", "average")).lower()
-        rejection = str(stack_cfg.get("rejection", "sigma")).lower()
-        rejection_low = stack_cfg.get("rejection_low", 3.0)
-        rejection_high = stack_cfg.get("rejection_high", 3.0)
+        rejection = str(stack_cfg.get("rejection", self.CONFIG_DEFAULTS["rejection_method"])).lower()
+        rejection_low = stack_cfg.get("rejection_low", self.CONFIG_DEFAULTS["rejection_param1"])
+        rejection_high = stack_cfg.get("rejection_high", self.CONFIG_DEFAULTS["rejection_param2"])
         align_transform = str(stack_cfg.get("align_transform", "affine")).lower()
         framing = "min"
         stack_sequence_prefix = f"r_{sequence_prefix}"
@@ -546,7 +585,8 @@ class SessionStackingProcessor(processor):
         elif rejection == 'none':
             stack_line = command('stack', stack_sequence_prefix, 'mean', 'none', '-output_norm', f'-out={output_path}.fits')
         else:
-            stack_line = command('stack', stack_sequence_prefix, 'rej', rejection_low, rejection_high,
+            stack_line = command('stack', stack_sequence_prefix, 'rej',
+                                 *siril_rejection(rejection, rejection_low, rejection_high),
                                  '-output_norm', f'-out={output_path}.fits')
 
         prepare = [command('cd', output_stack_dir), command('seqfindstar', sequence_prefix)]

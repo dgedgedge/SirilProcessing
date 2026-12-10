@@ -32,7 +32,13 @@ Un échec entraîne un repli global par étoiles sur les seules poses retenues.
 reste tentée pour les étapes suivantes.
 
 Les défauts d’empilement sont `--rejection-method winsorizedsigma` et
-`--stack-method average`, comme dans `darkLibUpdate`. Le nom court historique
+`--stack-method average`, comme dans `darkLibUpdate`. Les seuils de rejet
+diffèrent : 3 (`--rejection-param1`) et 5 (`--rejection-param2`) pour les
+lights, 3 et 3 pour les masters de dark. Le seuil haut de 5 évite l’anneau
+sombre autour des étoiles brillantes (voir [l’empilement](treatments/STACKING.md)).
+Avec `--rejection-method percentile`, les deux seuils doivent être compris
+entre 0 et 1 (Siril propose 0,2 et 0,1) ; d’autres valeurs sont refusées avant
+la calibration. Le nom court historique
 `winsor` reste accepté par `lightProcess`. Les valeurs JSON explicites restent
 prioritaires sur ces défauts.
 Les options de calibration, dont `--dark-lib` et `--temperature-precision`, sont

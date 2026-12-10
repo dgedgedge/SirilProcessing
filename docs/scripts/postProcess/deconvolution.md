@@ -184,8 +184,19 @@ le point remplacé par `p` (par exemple `central_a300_step_1p00`).
 
 ### 5.1. Itération
 
-Chaque canal est déconvolué séparément, en float32, sur l'image étendue par
-réflexion du demi-côté de la PSF :
+Une image monochrome est déconvoluée telle quelle. Une image RGB est
+déconvoluée sur sa **luminance** `L`, moyenne des trois canaux, puis chaque
+canal est multiplié par `L'/L`, où `L'` est la luminance déconvoluée : la teinte
+de chaque pixel est conservée. Là où `L` ne dépasse pas 1e-6 (fond nul ou
+négatif après extraction du gradient, bien sous le ciel d'une image étalonnée,
+≈ 1e-3 sur M51), l'écart `L' − L` est ajouté à chaque canal au lieu du rapport.
+Déconvoluer chaque canal séparément raidissait indépendamment les bords R, G
+et B et rendait visible leur léger décalage d'origine (≈ 0,6 px) : liseré bleu
+d'un côté de l'étoile, orangé de l'autre, mesuré par le critère
+[`chromatic_fringes`](#contrôles-dacceptation).
+
+Le calcul se fait en float32, sur le plan étendu par réflexion du demi-côté de
+la PSF :
 
 ```text
 u ← u · ((d / (u ⊛ P)) ⊛ P†)
@@ -195,11 +206,11 @@ Le rapport `d / (u ⊛ P)` est ramené vers 1 par le facteur
 `U^(N−1) · (N − (N−1) · U)`, avec `U = min(1, ((d − u ⊛ P) / (T · σ))²)` et
 `N = 10`. Là où le modèle reproduit déjà les données à moins de `T·σ` (fond,
 nébulosité), la correction s'éteint. `T` vaut `--deconvolution-rl-damping`
-(1 ; 0 rend Richardson-Lucy classique). σ est la MAD normalisée de chaque
-canal de la **zone de recherche** ; ce seuil absolu est réutilisé tel quel sur
+(1 ; 0 rend Richardson-Lucy classique). σ est la MAD normalisée du plan
+déconvolué (luminance ou plan mono) sur la **zone de recherche** ; ce seuil absolu est réutilisé tel quel sur
 la zone brillante et sur l'image entière. Un σ recalculé sur l'image entière
 dépendrait du cadrage (M33 : 5,6e-4 sur la zone centrale, 4e-5 sur le champ,
-soit un amortissement 13 fois plus faible). σ mesure la dispersion du canal,
+soit un amortissement 13 fois plus faible). σ mesure la dispersion du plan,
 pas le bruit des pixels : sur une image déjà débruitée il en vaut un multiple
 (28 fois sur M33 après GraXpert) et l'amortissement laisse surtout les étoiles
 corrigées ; sur une image non débruitée, c'est le contrôle du bruit qui arrête
@@ -225,8 +236,9 @@ davantage. Les valeurs 2 et
 ×1,22) et M101 accepté à 5 sur la zone puis refusé sur l'image entière.
 
 Ce moteur n'a pas d'essai simple et n'utilise ni l'alpha, ni le pas, ni
-`--deconvolution-adaptive`. L'audit conserve `damping_sigma`, `channel_sigma`,
-`compute_backend`, `adaptive_searches[0]` (`accepted_iterations`,
+`--deconvolution-adaptive`. L'audit conserve `damping_sigma`, `channel_sigma`
+(liste d'une seule valeur, celle du plan déconvolué), `deconvolved_plane`
+(`luminance` ou `mono`), `compute_backend`, `adaptive_searches[0]` (`accepted_iterations`,
 `stopped_at_iterations`, `selected_iterations`), `selected_iterations` et
 `timings.rl_seconds`. Les instantanés sont nommés `central_rl_it005`,
 `bright_rl_it005`, `full_rl_it005`…
@@ -290,15 +302,25 @@ Les seuils des diagnostics d'étoiles brillantes sont fixes dans le code.
 | `bright_rings` | Anneau brillant ajouté (> 1 σ) sur plus de 10 % du quart le plus brillant, ou médiane des cinq plus brillantes > 0,5 σ | oui |
 | `ring_rebounds` | Remontée du profil après un creux, mêmes seuils que l'anneau brillant | oui |
 | `flat_rings` | Plus de 10 % du quart brillant gardent moins de la moitié du grain de l'anneau 1,3–3 FWHM | oui |
+| `chromatic_fringes` | Écart de teinte ajouté au bord des étoiles (médiane du quart brillant) > 0,03, RGB seulement | oui |
 | `stellar_flux_loss` | Perte de flux stellaire significative, voir ci-dessous | oui |
 
 Les diagnostics d'étoiles brillantes (`StellarHaloProcessor`) sont mesurés en
 σ du ciel local (MAD de l'anneau 6–8 FWHM), sur les étoiles dont le pic
 dépasse 10 σ ; leurs définitions figurent dans
-[Processeurs des contrôles](quality-processors.md#stellar-halo-processor). Un
-diagnostic sans étoile jugeable reste UNKNOWN, sans rejet. Sur M33
+[Processeurs des contrôles](quality-processors.md#stellar-halo-processor). Les
+franges colorées (`ChromaticFringeProcessor`) sont décrites dans
+[la même page](quality-processors.md#chromatic-fringe-processor) ; le critère
+`chromatic_fringes` (raison `CHROMATIC_FRINGE_LIMIT` quand il est jugé) reste
+UNKNOWN sur une image monochrome, avec la raison `NO_JUDGEABLE_STAR`. Un diagnostic sans étoile jugeable reste UNKNOWN
+(`NO_JUDGEABLE_STAR`), sans rejet. Sur M33
 (05/12/2026), la remontée médiane des cinq plus brillantes valait
 0,05–0,34 σ sur les versions propres et 0,6–2,4 σ là où l'anneau se voyait.
+Le seuil de frange de 0,03 sépare la déconvolution Siril (≤ 0,006 sur M30,
+M51, M82 et M101, zone centrale, 08/12/2026) de Richardson-Lucy canal par canal
+(0,047–0,071 dès 2 itérations, franges visibles sur M51 et M82). Avec la
+déconvolution sur la luminance, 2 itérations donnent 0,008 sur M51 et 0,011 sur
+M82 (relèvement du halo sombre compris).
 
 <a id="stellar-flux-loss"></a>
 
@@ -372,7 +394,7 @@ défauts).
 | `--deconvolution-max-rings` | `0.1` | Fraction maximale d'étoiles à nouvel anneau |
 | `--deconvolution-rl` / `--no-deconvolution-rl` | activé | Évaluer aussi le moteur Richardson-Lucy amorti |
 | `--deconvolution-rl-iterations` | `2 3 5 10 15 20 30 40` | Instantanés évalués, entiers de 1 à 1000 |
-| `--deconvolution-rl-damping` | `1.0` | Seuil d'amortissement T en σ du canal, ≥ 0 |
+| `--deconvolution-rl-damping` | `1.0` | Seuil d'amortissement T en σ du plan déconvolué (luminance ou mono), ≥ 0 |
 | `--deconvolution-rl-backend` | non définie | Surcharge `auto`, `cpu`, `cuda` ou `mps` de `--compute-backend` |
 | `--deconvolution-output` | dossier du rapport | FITS accepté ; non mémorisé |
 

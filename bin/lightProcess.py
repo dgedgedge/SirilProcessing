@@ -336,6 +336,12 @@ Traitement Siril de mosaique (si --mosaic):
 
     if args.no_fwhm_reject:
         args.fwhm_reject_percent = 0.0
+    try:
+        # Avant toute purge ou création d'arborescence : un rejet que Siril
+        # refuserait arrête le lancement sans rien modifier.
+        SessionStackingProcessor.stack_parameters(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     config.capture_args(args)
     config.bind_parameters(args)
     mosaic_processor = Mosaic()
@@ -521,7 +527,7 @@ def _process_sessions(
         )
         return 1
 
-    # Configuration des paramètres de stacking
+    # Paramètres d'empilement, déjà validés par main avant toute purge.
     stack_params = SessionStackingProcessor.stack_parameters(args)
 
     if args.no_dark:
