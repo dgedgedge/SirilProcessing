@@ -50,7 +50,11 @@ def calibration(
         if name.startswith("master_flat_"):
             if "calibrate flat_" in content:
                 assert "stack pp_flat_" in content
-                assert f"-dark={siril.expected_flat_dark}" in content
+                if siril.expected_flat_bias is not None:
+                    assert f"-bias={siril.expected_flat_bias}" in content
+                    assert "-dark=" not in content
+                else:
+                    assert f"-dark={siril.expected_flat_dark}" in content
             else:
                 assert "stack flat_" in content
             # Comme Siril, écrire le master au chemin -out= de la commande stack.
@@ -72,6 +76,8 @@ def calibration(
     siril = Mock()
     # Dark attendu pour calibrer les flats ; un test peut le remplacer.
     siril.expected_flat_dark = dark_library / "dark_flat.fit"
+    # Master bias attendu à la place du dark des flats, s'il est défini.
+    siril.expected_flat_bias = None
     siril.run_commands.side_effect = run_script
     monkeypatch.setattr(Siril, "create_with_defaults", lambda: siril)
     processor = LightProcessor(
@@ -194,7 +200,7 @@ def test_missing_flat_dark_fails_before_light_calibration(
     assert not processor.process_session({"drizzle": "off"})
 
     assert "=== Création du master flat" in caplog.text
-    assert "aucun master dark adapté pour calibrer les flats" in caplog.text
+    assert "aucun master dark ni master bias adapté pour calibrer les flats" in caplog.text
     assert "=== Calibration des lights" not in caplog.text
     run_script.assert_not_called()
 
@@ -416,3 +422,116 @@ def test_darkflats_follow_the_dark_search_from_the_flats_level(
     assert run_script.call_count == 2
     fingerprint = json.loads(next(level.master_dir.glob("*.json")).read_text())
     assert fingerprint["flat_dark"]["path"] == str(panel_darks / "darkflat_panel.fit")
+
+
+def _flat_fingerprint(directory: Path) -> dict:
+    """Empreinte JSON de l'unique master flat d'un dossier."""
+    import json
+
+    return json.loads(next(directory.glob("*.json")).read_text(encoding="utf-8"))
+
+
+def test_flats_without_darkflat_are_calibrated_by_the_session_bias(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sans darkflat compatible, le master bias de la session calibre les flats."""
+    caplog.set_level(logging.INFO)
+    processor, _ = calibration
+    (tmp_path / "darks" / "dark_flat.fit").unlink()
+    write_frame(processor.session_dir / "bias" / "bias.fit", "Bias", 0.001)
+    master_bias = processor.session_master_bias_dir / "TestCamera_E0.001_G125_B1x1.fit"
+    processor.siril.expected_flat_bias = master_bias
+    assert processor.process_session({"drizzle": "off"})
+    assert master_bias.is_file()
+    assert "flats calibrés par le master bias" in caplog.text
+    fingerprint = _flat_fingerprint(processor.session_flat_level.master_dir)
+    assert fingerprint["flat_dark"] is None
+    assert fingerprint["flat_bias"]["path"] == str(master_bias)
+    assert (processor.work_dir / "bias_process" / "master_bias.log").is_file()
+
+
+def test_darkflat_is_preferred_to_bias(calibration: tuple[LightProcessor, Mock]) -> None:
+    """Un darkflat compatible reste prioritaire sur le master bias."""
+    processor, _ = calibration
+    write_frame(processor.session_dir / "bias" / "bias.fit", "Bias", 0.001)
+    assert processor.process_session({"drizzle": "off"})
+    fingerprint = _flat_fingerprint(processor.session_flat_level.master_dir)
+    assert fingerprint["flat_bias"] is None
+    assert fingerprint["flat_dark"]["path"].endswith("dark_flat.fit")
+
+
+def test_upper_level_flats_use_their_level_bias(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+) -> None:
+    """Flats d'un panneau : bias cherché depuis le panneau, pas dans la session."""
+    from lib.lightprocessor import FlatLevel
+
+    processor, _ = calibration
+    (tmp_path / "darks" / "dark_flat.fit").unlink()
+    write_frame(processor.session_dir / "bias" / "bias.fit", "Bias", 0.001)
+    panel_bias = tmp_path / "out/panel/master_bias"
+    write_frame(panel_bias / "bias_panel.fit", "Bias", 0.001)
+    raw = _move_session_flats(processor, tmp_path / "panel/flat")
+    level = FlatLevel(raw, tmp_path / "out/panel/master_flat",
+                      tmp_path / "work/panel/flat_process", (), (panel_bias,))
+    processor.flat_levels = (level,)
+    processor.siril.expected_flat_bias = panel_bias / "bias_panel.fit"
+    assert processor.process_session({"drizzle": "off"})
+    assert _flat_fingerprint(level.master_dir)["flat_bias"]["path"] == str(
+        panel_bias / "bias_panel.fit")
+
+
+def test_incompatible_bias_still_fails_the_flats(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un bias d'un autre gain ne calibre pas les flats : le groupe échoue."""
+    processor, _ = calibration
+    (tmp_path / "darks" / "dark_flat.fit").unlink()
+    path = processor.session_dir / "bias" / "bias.fit"
+    write_frame(path, "Bias", 0.001)
+    with fits.open(path, mode="update") as hdul:
+        hdul[0].header["GAIN"] = 300.0
+    assert not processor.process_session({"drizzle": "off"})
+    assert "aucun master dark ni master bias adapté" in caplog.text
+
+
+def test_flat_calibration_command_with_bias() -> None:
+    """La calibration des flats par bias n'applique pas la correction cosmétique par dark."""
+    from lib.light_calibration import CalibrationProfile
+
+    profile = CalibrationProfile(use_dark=True, use_flat=True)
+    assert profile.build_command("flat", "flat_seq", bias_path="/m/bias.fit") == (
+        "calibrate flat_seq -bias=/m/bias.fit")
+    assert "-dark=/m/dark.fit -cc=dark" in profile.build_command(
+        "flat", "flat_seq", dark_path="/m/dark.fit", bias_path="/m/bias.fit")
+    with pytest.raises(ValueError, match="bias_path"):
+        profile.build_command("flat", "flat_seq")
+
+
+def test_session_builds_bias_before_darks_with_bias_levels(
+    calibration: tuple[LightProcessor, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La session compile ses bias avant ses darks, qui reçoivent les master bias."""
+    from lib.darkprocess import BiasLib, DarkLib
+
+    processor, _ = calibration
+    (processor.session_dir / "dark").mkdir()
+    (processor.session_dir / "bias").mkdir()
+    processor.bias_levels = (Path("/panel/master_bias"),)
+    order: list[tuple[str, tuple[Path, ...]]] = []
+    monkeypatch.setattr(DarkLib, "build_level_masters", lambda self, raw, dry_run=False: (
+        order.append((type(self).__name__, self.bias_levels)) or []))
+    processor.build_session_master_bias()
+    processor.build_session_master_darks()
+    assert order == [("BiasLib", ()),
+                     ("DarkLib", (processor.session_master_bias_dir, Path("/panel/master_bias")))]
+    assert issubclass(BiasLib, DarkLib)
+    calls: list[str] = []
+    monkeypatch.setattr(LightProcessor, "build_session_master_bias",
+                        lambda self: calls.append("bias") or [])
+    monkeypatch.setattr(LightProcessor, "build_session_master_darks",
+                        lambda self: calls.append("dark") or [])
+    processor.process_session({"drizzle": "off"})
+    assert calls == ["bias", "dark"]

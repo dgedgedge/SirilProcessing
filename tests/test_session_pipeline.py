@@ -874,21 +874,25 @@ def test_mosaic_builds_root_and_panel_dark_levels(
     cli, _, stack, _, _ = pipeline
     root, (north, south) = make_mosaic(tmp_path, [('north', 1), ('south', 0)])
     for directory in (root / 'dark', north / 'Dark', south / 'dark',
-                      root / 'flat', north / 'Flat'):
+                      root / 'flat', north / 'Flat', root / 'bias', north / 'Bias'):
         directory.mkdir()
     built: list[tuple[Path, Path]] = []
     monkeypatch.setattr(DarkLib, 'build_level_masters', lambda self, raw, dry_run=False: (
-        built.append((raw, Path(self.dark_library_path), Path(self.work_dir))) or []))
+        built.append((raw, Path(self.dark_library_path), Path(self.work_dir),
+                      self.bias_levels)) or []))
     levels: dict[str, list[Path]] = {}
     flats: dict[str, list[FlatLevel]] = {}
+    biases: dict[str, list[Path]] = {}
     original = processing.LightProcessor.process_target.__func__
 
-    def record(cls, session_dir, *args, dark_levels=(), flat_levels=(), **kwargs):
+    def record(cls, session_dir, *args, dark_levels=(), flat_levels=(), bias_levels=(),
+               **kwargs):
         """Mémorise les niveaux reçus par chaque panneau."""
         levels[Path(session_dir).name] = list(dark_levels)
         flats[Path(session_dir).name] = list(flat_levels)
+        biases[Path(session_dir).name] = list(bias_levels)
         return original(cls, session_dir, *args, dark_levels=dark_levels,
-                        flat_levels=flat_levels, **kwargs)
+                        flat_levels=flat_levels, bias_levels=bias_levels, **kwargs)
 
     monkeypatch.setattr(processing.LightProcessor, 'process_target', classmethod(record))
     library = tmp_path / 'library'
@@ -899,21 +903,33 @@ def test_mosaic_builds_root_and_panel_dark_levels(
     assert cli.main() == 0
     calibration = tmp_path / 'out/field/01_calibration'
     work = tmp_path / 'work/field/01_calibration'
-    assert built == [(root / 'dark', calibration / 'master_dark', work / 'dark_process'),
+    # Bias avant darks, à chaque niveau : le contrôle des darks retire leur médiane.
+    assert built == [(root / 'bias', calibration / 'master_bias', work / 'bias_process', ()),
+                     (root / 'dark', calibration / 'master_dark', work / 'dark_process',
+                      (calibration / 'master_bias',)),
+                     (north / 'Bias', calibration / 'north/master_bias',
+                      work / 'north/bias_process', ()),
                      (north / 'Dark', calibration / 'north/master_dark',
-                      work / 'north/dark_process')]
+                      work / 'north/dark_process',
+                      (calibration / 'north/master_bias', calibration / 'master_bias'))]
+    assert biases == {
+        'north': [calibration / 'north/master_bias', calibration / 'master_bias'],
+        'south': [calibration / 'master_bias'],
+    }
     assert levels == {
         'north': [calibration / 'north/master_dark', calibration / 'master_dark'],
         'south': [calibration / 'master_dark'],
     }
-    # Les darks des flats se cherchent depuis le niveau des flats vers la racine.
+    # Les darks et bias des flats se cherchent depuis le niveau des flats vers la racine.
     root_darks = (calibration / 'master_dark',)
+    root_biases = (calibration / 'master_bias',)
     root_flats = FlatLevel(root / 'flat', calibration / 'master_flat', work / 'flat_process',
-                           root_darks)
+                           root_darks, root_biases)
     assert flats == {
         'north': [FlatLevel(north / 'Flat', calibration / 'north/master_flat',
                             work / 'north/flat_process',
-                            (calibration / 'north/master_dark', *root_darks)), root_flats],
+                            (calibration / 'north/master_dark', *root_darks),
+                            (calibration / 'north/master_bias', *root_biases)), root_flats],
         'south': [root_flats],
     }
     assert stack.call_count == 2

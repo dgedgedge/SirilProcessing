@@ -233,8 +233,8 @@ def test_level_build_appends_its_log_in_dark_process(
     library.build_level_masters(raw)
 
     log = (tmp_path / "work/master_dark/master_dark.log").read_text(encoding="utf-8")
-    assert log.count(f"=== Master darks : {raw}") == 2
-    assert "Dark unique retenu comme master TestCamera_T-8.0_E60_G0_O0_B1x1" in log
+    assert log.count(f"=== Master dark : {raw}") == 2
+    assert "Pose dark unique retenue comme master TestCamera_T-8.0_E60_G0_O0_B1x1" in log
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -262,3 +262,73 @@ def test_siril_logs_of_each_group_are_kept(tmp_path: Path, failure: bool) -> Non
     assert (kept / "dark_Cam_T-10_0_E60.log").read_text() == "sortie Siril"
     assert (kept / "dark_Cam_T-10_0_E60.commands.json").is_file()
     assert (kept / "processs").exists() is failure
+
+
+def test_bias_level_groups_ignore_temperature_and_darks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """BiasLib ne retient que les bias, groupés sans température, et les copie seuls."""
+    caplog.set_level("INFO")
+    from astropy.io import fits as _fits
+    import numpy as _np
+    from lib.darkprocess import BiasLib
+
+    raw = tmp_path / "bias"
+    raw.mkdir()
+    for name, image_type, temperature in (("b1.fit", "Bias", -9.5), ("d1.fit", "Dark", -9.5)):
+        header = _fits.Header({
+            "IMAGETYP": image_type, "EXPTIME": 0.001, "CCD-TEMP": temperature,
+            "GAIN": 100.0, "OFFSET": 70, "INSTRUME": "Cam", "XBINNING": 1,
+            "YBINNING": 1, "DATE-OBS": "2026-10-18T20:00:00",
+        })
+        _fits.writeto(raw / name, _np.zeros((4, 4), dtype=_np.uint16), header)
+    library = BiasLib(library_path=tmp_path / "master_bias", work_dir=tmp_path / "work")
+    assert library.validate_darks is False
+    groups = library.group_dark_files([str(raw)], log_groups=False)
+    assert list(groups) == ["Cam_E0.001_G100_O70_B1x1"]
+    masters = library.build_level_masters(raw)
+    assert [path.name for path in masters] == ["Cam_E0.001_G100_O70_B1x1.fit"]
+    assert "Pose bias unique retenue" in (tmp_path / "work/master_bias.log").read_text()
+
+
+def test_dark_median_is_checked_above_the_master_bias(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Offset élevé : le dark n'est refusé que si son courant dépasse le seuil au-dessus du bias."""
+    from astropy.io import fits as _fits
+    import numpy as _np
+    from lib.darkprocess import DarkLib, find_master_bias, median_adu
+    from lib.fits_info import FitsInfo
+
+    def frame(path: Path, image_type: str, data, gain: float = 100.0) -> FitsInfo:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        header = _fits.Header({
+            "IMAGETYP": image_type, "EXPTIME": 300.0, "CCD-TEMP": -10.0, "GAIN": gain,
+            "OFFSET": 70, "INSTRUME": "Cam", "XBINNING": 1, "YBINNING": 1,
+            "DATE-OBS": "2026-10-18T20:00:00",
+        })
+        _fits.writeto(path, data, header)
+        return FitsInfo(str(path))
+
+    rng = _np.random.default_rng(1)
+    dark = frame(tmp_path / "dark.fit", "Dark",
+                 (2800 + rng.normal(0, 10, (64, 64))).astype(_np.uint16))
+    leak = frame(tmp_path / "leak.fit", "Dark",
+                 (3200 + rng.normal(0, 10, (64, 64))).astype(_np.uint16))
+    # Master Siril : flottants normalisés, médiane 2797 ADU.
+    bias_dir = tmp_path / "master_bias"
+    frame(bias_dir / "bias.fit", "Bias", _np.full((64, 64), 2797 / 65535, dtype=_np.float32))
+    frame(tmp_path / "other" / "bias.fit", "Bias", _np.zeros((64, 64), dtype=_np.float32), 300.0)
+    assert round(median_adu(bias_dir / "bias.fit")) == 2797
+    assert find_master_bias(dark, [tmp_path / "other", bias_dir]) == bias_dir / "bias.fit"
+    assert not dark.is_valid_dark()[0]
+    assert dark.is_valid_dark(bias_median_adu=2797.0) == (True, "Valid dark frame")
+    valid, reason = leak.is_valid_dark(bias_median_adu=2797.0)
+    assert not valid and "above bias" in reason
+    caplog.set_level("INFO")
+    library = DarkLib(library_path=tmp_path / "masters", work_dir=tmp_path / "work",
+                      bias_levels=(tmp_path / "missing", bias_dir))
+    assert round(library.reference_bias_median(dark)) == 2797
+    assert "au-dessus du master bias" in caplog.text
+    assert DarkLib(library_path=tmp_path / "m2", work_dir=tmp_path / "w2").reference_bias_median(
+        dark) is None

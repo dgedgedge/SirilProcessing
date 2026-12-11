@@ -16,13 +16,15 @@ from astropy.io import fits
 import numpy as np
 
 from lib.acquisition_tree import (
+    BIAS_PROCESS_DIR_NAME,
     DARK_PROCESS_DIR_NAME,
     FLAT_PROCESS_DIR_NAME,
+    MASTER_BIAS_DIR_NAME,
     MASTER_DARK_DIR_NAME,
     MASTER_FLAT_DIR_NAME,
     AcquisitionTree,
 )
-from lib.darkprocess import DarkLib
+from lib.darkprocess import BiasLib, DarkLib, find_master_bias
 from lib.fits_info import FitsInfo
 from lib.light_calibration import SequenceCalibrationProcessor
 from lib.logging_utils import add_session_file_logging, log_section, remove_session_file_logging
@@ -50,12 +52,17 @@ class FlatLevel:
         vers la racine, avant la bibliothèque. None pour les flats de la
         session, qui suivent la recherche de la session : un master flat
         partagé par plusieurs sessions ne dépend ainsi d'aucune d'elles.
+    bias_levels : tuple[Path, ...] or None
+        Dossiers de master bias consultés pour ces flats sans darkflat
+        compatible, du niveau des flats vers la racine ; None pour les flats
+        de la session, comme ``dark_levels``.
     """
 
     raw_dir: Path | None
     master_dir: Path
     work_dir: Path
     dark_levels: tuple[Path, ...] | None = None
+    bias_levels: tuple[Path, ...] | None = None
 
 
 @dataclass
@@ -156,6 +163,7 @@ class LightProcessor(ParameterizedComponent):
         stack_params: dict[str, ConfigValue],
         dark_levels: Sequence[Path] = (),
         flat_levels: Sequence[FlatLevel] = (),
+        bias_levels: Sequence[Path] = (),
     ) -> SessionProcessingResult:
         """Calibre toutes les sous-sessions d’une session et empile leurs FITS.
 
@@ -164,8 +172,10 @@ class LightProcessor(ParameterizedComponent):
         sous-session les consulte après ses propres masters et avant la
         bibliothèque. ``flat_levels`` liste de même les flats des niveaux
         supérieurs et leurs dossiers de master flats, consultés quand une
-        sous-session n'a pas de flat compatible. Une structure non conforme est journalisée et donne un
-        résultat sans sous-session.
+        sous-session n'a pas de flat compatible. ``bias_levels`` liste les
+        dossiers de master bias des niveaux supérieurs, consultés pour les
+        flats de la session sans darkflat compatible. Une structure non
+        conforme est journalisée et donne un résultat sans sous-session.
 
         Les sorties de calibration sont conservées sous
         ``<sortie>/<session>/sessions/<sous-session>``. Les FITS de toutes les
@@ -242,6 +252,7 @@ class LightProcessor(ParameterizedComponent):
                     keep_intermediate=args.keep_intermediate,
                     dark_levels=dark_levels,
                     flat_levels=flat_levels,
+                    bias_levels=bias_levels,
                 )
                 succeeded = child.process_session(stack_params)
                 stats = child.get_session_stats()
@@ -571,6 +582,7 @@ class LightProcessor(ParameterizedComponent):
         calibration_processor: SequenceCalibrationProcessor | None = None,
         dark_levels: Sequence[Path] = (),
         flat_levels: Sequence[FlatLevel] = (),
+        bias_levels: Sequence[Path] = (),
     ) -> None:
         """
         Initialise le processeur de light.
@@ -590,9 +602,13 @@ class LightProcessor(ParameterizedComponent):
             flat_levels: Flats des niveaux supérieurs (panneau, racine), du
                 plus proche au plus lointain, consultés si la session n'a aucun
                 flat compatible ; leurs master flats sont rangés au niveau.
+            bias_levels: Dossiers de master bias des niveaux supérieurs,
+                consultés après ceux de la session pour calibrer les flats de
+                la session qui n'ont pas de darkflat compatible.
         """
         self.session_dir = Path(session_dir)
         self.dark_levels = tuple(Path(level) for level in dark_levels)
+        self.bias_levels = tuple(Path(level) for level in bias_levels)
         self.flat_levels = tuple(flat_levels)
         self.output_dir = Path(output_dir)
         self.work_dir = Path(work_dir)
@@ -761,17 +777,13 @@ class LightProcessor(ParameterizedComponent):
 
         Args:
             flat_dir: Dossier flat/ d'un niveau supérieur ; par défaut, le
-                dossier flat ou Flat de la session.
+                dossier de flats de la session (flat, Flat, flats ou Flats).
 
         Returns:
             Liste des chemins vers les fichiers flat trouvés
         """
         if flat_dir is None:
-            for flat_name in ["flat", "Flat"]:
-                potential_flat_dir = self.session_dir / flat_name
-                if potential_flat_dir.exists():
-                    flat_dir = potential_flat_dir
-                    break
+            flat_dir = AcquisitionTree.session_flat_dir(self.session_dir)
 
         if flat_dir is None:
             return []
@@ -987,7 +999,74 @@ class LightProcessor(ParameterizedComponent):
             library_path=self.session_master_dark_dir,
             work_dir=self.work_dir / DARK_PROCESS_DIR_NAME,
             temperature_precision=self.calibration_processor.temp_precision,
+            bias_levels=(self.session_master_bias_dir, *self.bias_levels),
         ).build_level_masters(raw_dir)
+
+    @property
+    def session_master_bias_dir(self) -> Path:
+        """Dossier de sortie des masters compilés depuis les bias de la session."""
+        return self.output_dir / MASTER_BIAS_DIR_NAME
+
+    def build_session_master_bias(self) -> list[Path]:
+        """Compile le dossier bias/ ou Bias/ de la session en master bias.
+
+        Mêmes règles que ``build_session_master_darks`` : sortie dans
+        ``session_master_bias_dir``, journaux dans ``<work_dir>/bias_process``,
+        rien sans dark actif ni dossier de bias.
+
+        Raises
+        ------
+        RuntimeError
+            Si l'empilement Siril d'un master échoue.
+        """
+        if not self.calibration_processor.use_dark:
+            return []
+        raw_dir = AcquisitionTree.session_bias_dir(self.session_dir)
+        if raw_dir is None:
+            return []
+        if self.dry_run:
+            logging.info("[DRY-RUN] Master bias de session prévus depuis %s", raw_dir)
+            return BiasLib.level_master_files(self.session_master_bias_dir)
+        return BiasLib(
+            force_recalc=self.force_reprocess,
+            library_path=self.session_master_bias_dir,
+            work_dir=self.work_dir / BIAS_PROCESS_DIR_NAME,
+            temperature_precision=self.calibration_processor.temp_precision,
+        ).build_level_masters(raw_dir)
+
+    def find_matching_master_bias(
+        self, flat_info: FitsInfo, levels: Sequence[Path] | None = None,
+    ) -> Path | None:
+        """Sélectionne le master bias compatible du niveau le plus proche.
+
+        Ordre de recherche : ``levels`` s'il est fourni (flats d'un niveau
+        supérieur), sinon masters de la session puis ceux des niveaux
+        ``bias_levels``. Il n'y a pas de bibliothèque de bias. Le premier
+        niveau qui possède un master compatible l'emporte ; à l'intérieur d'un
+        niveau, le premier dans l'ordre des chemins.
+
+        Parameters
+        ----------
+        flat_info : FitsInfo
+            Métadonnées d'un flat à calibrer.
+        levels : sequence of Path, optional
+            Dossiers de master bias à consulter.
+
+        Returns
+        -------
+        Path or None
+            Master bias de même caméra et binning, de gain arrondi à une unité
+            près et de même offset si présent des deux côtés. Température et
+            temps de pose ne sont pas comparés.
+        """
+        if not self.calibration_processor.use_dark:
+            return None
+        path = find_master_bias(
+            flat_info, (self.session_master_bias_dir, *self.bias_levels)
+            if levels is None else levels)
+        if path is not None:
+            logging.debug("Master bias trouvé : %s", path)
+        return path
 
     def find_matching_master_dark(
         self, light_info: FitsInfo, levels: Sequence[Path] | None = None,
@@ -1232,9 +1311,17 @@ class LightProcessor(ParameterizedComponent):
                 [info.temperature() for info in selected_flats]))
             flat_dark_path = self.find_matching_master_dark(
                 flat_reference, levels=flat_level.dark_levels)
+        # Sans darkflat compatible, un master bias calibre les flats.
+        flat_bias_path = None
+        if selected_flats and self.calibration_processor.use_dark and not flat_dark_path:
+            flat_bias_path = self.find_matching_master_bias(
+                selected_flats[0], levels=flat_level.bias_levels)
+            if flat_bias_path:
+                logging.info("Aucun darkflat compatible : flats calibrés par le master bias %s",
+                             flat_bias_path)
         sources = SequenceCalibrationProcessor.calibration_sources(
             master_dark_path, [Path(info.filepath) for info in selected_flats],
-            flat_dark_path,
+            flat_dark_path, flat_bias_path,
         )
         flat_cache_matches = self.calibration_processor.flat_cache_matches(
             calibrated_output_dir
@@ -1298,7 +1385,7 @@ class LightProcessor(ParameterizedComponent):
         )
 
         if selected_flats and self.calibration_processor.use_dark:
-            if not flat_dark_path and not self.dry_run:
+            if not flat_dark_path and not flat_bias_path and not self.dry_run:
                 self.session_stats["rejected_processing_failure"] += len(light_infos)
                 logging.info(
                     "=== Création du master flat : %d flats — groupe %s ===",
@@ -1306,7 +1393,7 @@ class LightProcessor(ParameterizedComponent):
                 )
                 logging.error(
                     f"Impossible de traiter le groupe '{group_key}': "
-                    "aucun master dark adapté pour calibrer les flats"
+                    "aucun master dark ni master bias adapté pour calibrer les flats"
                 )
                 return False
 
@@ -1326,6 +1413,9 @@ class LightProcessor(ParameterizedComponent):
                     flat_files=[Path(info.filepath) for info in selected_flats],
                     flat_dark_path=(
                         str(flat_dark_path) if flat_dark_path else None
+                    ),
+                    flat_bias_path=(
+                        str(flat_bias_path) if flat_bias_path else None
                     ),
                     master_flat_output_base=master_flat_output_base,
                     master_flat_work_dir=flat_level.work_dir,
@@ -1379,7 +1469,9 @@ class LightProcessor(ParameterizedComponent):
             logging.error("Aucun fichier light trouvé")
             return False
 
-        # 2. Compiler les darks bruts de la session en masters
+        # 2. Compiler les bias puis les darks bruts de la session en masters :
+        # le contrôle des darks retire la médiane du bias.
+        self.build_session_master_bias()
         self.build_session_master_darks()
 
         # 3. Analyser et grouper les caractéristiques

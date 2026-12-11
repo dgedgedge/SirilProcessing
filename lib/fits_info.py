@@ -722,15 +722,22 @@ class FitsInfo:
         max_median_adu: float = 200.0,
         max_hot_pixels_percent: float = 1.0,
         max_background_variation: float = 0.5,
+        bias_median_adu: float | None = None,
     ) -> tuple[bool, str]:
         """
         Vérifie si l'image est un dark valide (capot fermé) en analysant ses statistiques.
 
         Args:
-            max_median_adu: Médiane maximale acceptable (ADU)
+            max_median_adu: Médiane maximale acceptable (ADU) ; avec
+                ``bias_median_adu``, écart maximal entre la médiane du dark et
+                celle du bias, c'est-à-dire le seul courant d'obscurité
             max_hot_pixels_percent: Pourcentage maximal de pixels chauds acceptables (mean + 3×std)
             max_background_variation: Écart maximal du fond entre blocs, en
                 fraction du bruit des pixels (voir ``background_uniformity``)
+            bias_median_adu: Médiane (ADU) d'un master bias de même caméra,
+                gain, offset et binning. Elle retire le piédestal d'offset,
+                qui dépasse à lui seul le seuil sur certaines caméras (offset
+                70 d'une ZWO ASI533 : environ 2800 ADU).
 
         Returns:
             tuple: (is_valid, reason) - True si valide, sinon False avec raison
@@ -742,11 +749,20 @@ class FitsInfo:
         if stats is None:
             return False, "Cannot analyze image statistics"
 
-        # Test 1: Médiane trop élevée (probable lumière résiduelle)
-        if stats["median"] > max_median_adu:
+        # Test 1: Médiane trop élevée (probable lumière résiduelle), au-dessus
+        # du bias s'il est connu : seul le courant d'obscurité est contrôlé.
+        if bias_median_adu is None:
+            if stats["median"] > max_median_adu:
+                return (
+                    False,
+                    f"Median too high: {stats['median']:.1f} > {max_median_adu} ADU (probable light leak)",
+                )
+        elif stats["median"] - bias_median_adu > max_median_adu:
             return (
                 False,
-                f"Median too high: {stats['median']:.1f} > {max_median_adu} ADU (probable light leak)",
+                f"Median too high above bias: {stats['median']:.1f} - {bias_median_adu:.1f}"
+                f" = {stats['median'] - bias_median_adu:.1f} > {max_median_adu} ADU"
+                " (probable light leak)",
             )
 
         # Test 2: Trop de pixels chauds (étoiles ou lumière) - utilise mean + 3×std

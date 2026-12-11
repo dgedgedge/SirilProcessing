@@ -47,8 +47,10 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib.acquisition_tree import (
+    BIAS_PROCESS_DIR_NAME,
     DARK_PROCESS_DIR_NAME,
     FLAT_PROCESS_DIR_NAME,
+    MASTER_BIAS_DIR_NAME,
     MASTER_DARK_DIR_NAME,
     MASTER_FLAT_DIR_NAME,
 )
@@ -115,21 +117,29 @@ def should_rebuild_stack(combined_output: Path, calibrated_dirs: list[Path]) -> 
 
 def _build_level_masters(
     raw_dir: Path | None, master_dir: Path, work_dir: Path, args: argparse.Namespace,
+    bias: bool = False, bias_levels: list[Path] | None = None,
 ) -> Path | None:
-    """Compile les darks bruts d'un niveau (objet ou panneau) en master darks.
+    """Compile les darks (ou bias) bruts d'un niveau (objet ou panneau) en masters.
 
     Parameters
     ----------
     raw_dir : Path or None
-        Dossier dark/ ou Dark/ du niveau ; None si le niveau n'en a pas.
+        Dossier de darks (ou de bias) du niveau ; None si le niveau n'en a pas.
     master_dir : Path
-        Dossier ``master_dark`` du niveau dans l'arborescence de sortie.
+        Dossier ``master_dark`` (ou ``master_bias``) du niveau dans
+        l'arborescence de sortie.
     work_dir : Path
-        Dossier ``dark_process`` du niveau dans l'arborescence de travail :
-        journal ``master_dark.log`` et journaux Siril de chaque empilement.
+        Dossier ``dark_process`` (ou ``bias_process``) du niveau dans
+        l'arborescence de travail : journal ``master_dark.log`` (ou
+        ``master_bias.log``) et journaux Siril de chaque empilement.
     args : argparse.Namespace
         Options résolues : ``no_dark``, ``dry_run``, ``force_reprocess``,
         ``temperature_precision``.
+    bias : bool, optional
+        Compiler des bias, utilisés pour calibrer les flats sans darkflat.
+    bias_levels : list of Path, optional
+        Master bias du niveau vers la racine, déjà construits : leur médiane
+        est retirée du contrôle de médiane des darks.
 
     Returns
     -------
@@ -145,15 +155,21 @@ def _build_level_masters(
     """
     if raw_dir is None or args.no_dark:
         return None
-    from lib.darkprocess import DarkLib
+    from lib.darkprocess import BiasLib, DarkLib
 
+    label = "bias" if bias else "darks"
     if args.dry_run:
-        logging.info("[DRY-RUN] Master darks prévus depuis %s vers %s", raw_dir, master_dir)
+        logging.info("[DRY-RUN] Master %s prévus depuis %s vers %s", label, raw_dir, master_dir)
         return master_dir
-    library = DarkLib(force_recalc=args.force_reprocess, library_path=master_dir,
-                      work_dir=work_dir, temperature_precision=args.temperature_precision)
+    if bias:
+        library = BiasLib(force_recalc=args.force_reprocess, library_path=master_dir,
+                          work_dir=work_dir, temperature_precision=args.temperature_precision)
+    else:
+        library = DarkLib(force_recalc=args.force_reprocess, library_path=master_dir,
+                          work_dir=work_dir, temperature_precision=args.temperature_precision,
+                          bias_levels=bias_levels or ())
     masters = library.build_level_masters(raw_dir)
-    logging.info("Master darks de niveau %s : %d", master_dir, len(masters))
+    logging.info("Master %s de niveau %s : %d", label, master_dir, len(masters))
     return master_dir
 
 
@@ -476,37 +492,50 @@ def _process_sessions(
         return 1
     calibration_results = []
     try:
+        # Bias d'abord : le contrôle des darks retire leur médiane.
+        root_bias = _build_level_masters(
+            tree.bias_dir, layout.calibration / MASTER_BIAS_DIR_NAME,
+            work_layout.calibration / BIAS_PROCESS_DIR_NAME, args, bias=True)
         root_masters = _build_level_masters(
             tree.dark_dir, layout.master_darks,
-            work_layout.calibration / DARK_PROCESS_DIR_NAME, args)
+            work_layout.calibration / DARK_PROCESS_DIR_NAME, args,
+            bias_levels=[root_bias] if root_bias else [])
     except (OSError, RuntimeError) as error:
-        logging.error("Master darks de %s impossibles : %s", tree.root, error)
+        logging.error("Master darks ou bias de %s impossibles : %s", tree.root, error)
         return 1
     for panel, calibration_dir in zip(tree.panels, calibration_dirs):
         root_dir = panel.path
         dark_levels = [root_masters] if root_masters else []
+        bias_levels = [root_bias] if root_bias else []
         if args.create_mosaic:
+            panel_level_work = work_layout.root / calibration_dir.relative_to(layout.root)
             try:
+                panel_bias = _build_level_masters(
+                    panel.bias_dir, calibration_dir / MASTER_BIAS_DIR_NAME,
+                    panel_level_work / BIAS_PROCESS_DIR_NAME, args, bias=True)
+                if panel_bias:
+                    bias_levels.insert(0, panel_bias)
                 panel_masters = _build_level_masters(
                     panel.dark_dir, calibration_dir / MASTER_DARK_DIR_NAME,
-                    work_layout.root / calibration_dir.relative_to(layout.root)
-                    / DARK_PROCESS_DIR_NAME, args)
+                    panel_level_work / DARK_PROCESS_DIR_NAME, args,
+                    bias_levels=bias_levels)
             except (OSError, RuntimeError) as error:
-                logging.error("Master darks du panneau %s impossibles : %s", root_dir, error)
+                logging.error("Master darks ou bias du panneau %s impossibles : %s",
+                              root_dir, error)
                 return 1
             if panel_masters:
                 dark_levels.insert(0, panel_masters)
         # Flats des niveaux supérieurs, du plus proche au plus lointain ; leurs
         # master flats sont rangés au niveau, créés au premier besoin.
         panel_work = work_layout.root / calibration_dir.relative_to(layout.root)
-        # Les darks de ces flats se cherchent depuis leur niveau vers la racine.
+        # Les darks et bias de ces flats se cherchent depuis leur niveau vers la racine.
         flat_levels = [
             FlatLevel(raw, output / MASTER_FLAT_DIR_NAME, work / FLAT_PROCESS_DIR_NAME,
-                      tuple(darks))
-            for raw, output, work, darks in (
-                (panel.flat_dir, calibration_dir, panel_work, dark_levels),
+                      tuple(darks), tuple(biases))
+            for raw, output, work, darks, biases in (
+                (panel.flat_dir, calibration_dir, panel_work, dark_levels, bias_levels),
                 (tree.flat_dir, layout.calibration, work_layout.calibration,
-                 [root_masters] if root_masters else []),
+                 [root_masters] if root_masters else [], [root_bias] if root_bias else []),
             )
             if raw is not None
         ]
@@ -523,6 +552,7 @@ def _process_sessions(
             stack_params=stack_params,
             dark_levels=dark_levels,
             flat_levels=flat_levels,
+            bias_levels=bias_levels,
         )
         calibration_results.append(dict(
             source=str(root_dir.resolve()), directory=str(panel_args.calibration_output_dir),

@@ -37,12 +37,12 @@ def test_single_session_root_keeps_its_dark_at_session_level(tmp_path: Path) -> 
 
 
 def test_single_session_refuses_other_directories(tmp_path: Path) -> None:
-    """À côté de light/, seuls dark/ et flat/ sont admis."""
-    root = _tree(tmp_path / "M45", "light", "dark", "bias", "night_2/light")
+    """À côté de light/, seuls dark/, flat/ et bias/ sont admis."""
+    root = _tree(tmp_path / "M45", "light", "dark", "bias", "notes", "night_2/light")
     with pytest.raises(AcquisitionTreeError) as error:
         AcquisitionTree.discover(root, mosaic=False)
     assert len(error.value.problems) == 2
-    assert "seuls dark/ et flat/" in str(error.value)
+    assert "seuls dark/, flat/ et bias/" in str(error.value)
 
 
 def test_all_problems_are_reported_together(tmp_path: Path) -> None:
@@ -150,3 +150,34 @@ def test_ambiguous_flat_directories_are_refused(tmp_path: Path) -> None:
         pytest.skip("Système de fichiers insensible à la casse")
     with pytest.raises(AcquisitionTreeError, match="coexistent"):
         AcquisitionTree.discover(root, mosaic=False)
+
+
+def test_plural_calibration_directories_and_bias_levels(tmp_path: Path) -> None:
+    """Darks/, Flats/ et bias/ (ou Bias/) admis à chaque niveau, jamais pris pour des sessions."""
+    root = _tree(tmp_path / "NGC6960", "bias", "Darks", "Flats", "p1/Light", "p2/Light")
+    tree = AcquisitionTree.discover(root, mosaic=False)
+    assert tree.sessions == (root / "p1", root / "p2")
+    assert (tree.dark_dir, tree.flat_dir, tree.bias_dir) == (
+        root / "Darks", root / "Flats", root / "bias")
+    mosaic = _tree(tmp_path / "M31", "Bias", "darks", "north/n1/light", "north/flats",
+                   "north/n2/light", "north/bias", "north/n1/Bias", "south/light",
+                   "south/Darks", "south/bias")
+    tree = AcquisitionTree.discover(mosaic, mosaic=True)
+    assert [panel.name for panel in tree.panels] == ["north", "south"]
+    assert (tree.dark_dir, tree.bias_dir) == (mosaic / "darks", mosaic / "Bias")
+    assert tree.panels[0].flat_dir == mosaic / "north/flats"
+    # Panneau à session unique : ses dossiers de calibration sont ceux de la session.
+    assert [panel.bias_dir for panel in tree.panels] == [mosaic / "north/bias", None]
+    assert AcquisitionTree.session_dark_dir(mosaic / "south") == mosaic / "south/Darks"
+    assert AcquisitionTree.session_bias_dir(mosaic / "north/n1") == mosaic / "north/n1/Bias"
+    assert AcquisitionTree.session_flat_dir(mosaic / "north/n1") is None
+
+
+def test_singular_and_plural_directories_are_ambiguous(tmp_path: Path) -> None:
+    """dark/ et Darks/ (ou flat/ et flats/) au même niveau sont signalés ensemble."""
+    root = _tree(tmp_path / "M33", "s1/light", "s1/flat", "s1/flats", "dark", "Darks")
+    with pytest.raises(AcquisitionTreeError) as error:
+        AcquisitionTree.discover(root, mosaic=False)
+    assert any("dark/ et Darks/ coexistent" in problem for problem in error.value.problems)
+    with pytest.raises(AcquisitionTreeError, match="flat/ et flats/ coexistent"):
+        AcquisitionTree.session_flat_dir(root / "s1")

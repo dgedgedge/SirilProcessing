@@ -45,10 +45,17 @@ class ProcessingHtmlReport:
         'master_flat': ('Master flats du niveau',
             'Master flats construits depuis le dossier flat/ des données d’entrée à ce niveau '
             '(objet, panneau ou session), au premier groupe de lights qui en a besoin, puis '
-            'réutilisés ; le fichier .json associé conserve leurs flats et leur dark. Une session '
-            'sans flat compatible utilise ceux du premier niveau supérieur qui en a.'),
+            'réutilisés ; le fichier .json associé conserve leurs flats et leur dark ou bias. Une '
+            'session sans flat compatible utilise ceux du premier niveau supérieur qui en a.'),
+        'master_bias': ('Master bias du niveau',
+            'Masters compilés depuis le dossier bias/ des données d’entrée à ce niveau ; ils '
+            'calibrent les flats qui n’ont pas de darkflat compatible, en partant du niveau '
+            'des flats.'),
         'dark_process': ('Journaux des master darks',
             'Journal cumulé master_dark.log de la compilation des darks bruts du niveau, '
+            'et pour chaque groupe empilé le journal et le plan d’appels Siril.'),
+        'bias_process': ('Journaux des master bias',
+            'Journal cumulé master_bias.log de la compilation des bias bruts du niveau, '
             'et pour chaque groupe empilé le journal et le plan d’appels Siril.'),
         'flat_process': ('Journaux des master flats',
             'Journal cumulé master_flat.log de la création des master flats du niveau, '

@@ -935,7 +935,7 @@ def test_single_local_dark_without_library(
     expected = _session_master(treatment, dark)
     assert treatment.build_session_master_darks() == [expected]
     log = tmp_path / "work" / "dark_process" / "master_dark.log"
-    assert "Dark unique retenu comme master" in log.read_text(encoding="utf-8")
+    assert "Pose dark unique retenue comme master" in log.read_text(encoding="utf-8")
     assert treatment.find_matching_master_dark(FitsInfo(str(light))) == expected
     assert expected.read_bytes() == original
     assert dark.read_bytes() == original

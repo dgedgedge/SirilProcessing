@@ -12,13 +12,66 @@ import datetime
 import logging
 import os
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
+
+import numpy as np
+from astropy.io import fits
 
 from lib.config import Config
 from lib.fits_info import FitsInfo
 from lib.logging_utils import add_session_file_logging, remove_session_file_logging
 from lib.siril import Siril
 from lib.siril_api import SirilCommand, command
+
+
+def bias_matches(bias: FitsInfo, info: FitsInfo) -> bool:
+    """Vrai si un master bias convient à une pose de même capteur et réglages.
+
+    Même caméra et binning, gain arrondi à une unité près, même offset si
+    présent des deux côtés ; température et temps de pose ne comptent pas.
+    """
+    if not bias.validData() or not info.validData():
+        return False
+    offsets = (info.offset(), bias.offset())
+    return (bias.camera() == info.camera()
+            and bias.binning() == info.binning()
+            and abs(round(bias.gain()) - round(info.gain())) <= 1
+            and (None in offsets or offsets[0] == offsets[1]))
+
+
+def find_master_bias(info: FitsInfo, directories: Sequence[Path]) -> Path | None:
+    """Premier master bias compatible, niveau par niveau, dans l'ordre des chemins."""
+    for directory in directories:
+        for path in DarkLib.level_master_files(Path(directory)):
+            try:
+                candidate = FitsInfo(str(path))
+            except Exception as error:
+                logging.debug("Erreur lors de l'analyse du bias %s : %s", path, error)
+                continue
+            if bias_matches(candidate, info):
+                return path
+    return None
+
+
+def median_adu(path: Path) -> float:
+    """Médiane d'un FITS en ADU 16 bits.
+
+    Siril enregistre les empilements en flottants normalisés dans [0, 1] :
+    ils sont ramenés à l'échelle 0-65535 des poses brutes.
+
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as folder:
+    ...     path = Path(folder) / "bias.fit"
+    ...     fits.writeto(path, np.full((2, 2), 0.04, dtype=np.float32))
+    ...     round(median_adu(path))
+    2621
+    """
+    data = fits.getdata(path)
+    median = float(np.median(data))
+    if np.issubdtype(data.dtype, np.floating) and float(np.max(data)) <= 1.0:
+        median *= 65535.0
+    return median
 
 
 class DarkLib:
@@ -29,6 +82,34 @@ class DarkLib:
 
     LEVEL_LOG_NAME = "master_dark.log"
     """Journal cumulé des compilations de masters d'un niveau, dans work_dir."""
+
+    FRAME_LABEL = "dark"
+    """Type de pose compilé : préfixe des journaux Siril et libellé des messages."""
+
+    def accepts(self, info: FitsInfo) -> bool:
+        """Indique si une pose brute valide appartient à cette bibliothèque."""
+        return info.is_dark()
+
+    def source_group_key(self, info: FitsInfo) -> str:
+        """Clé de groupe d'une pose brute : caméra, température, pose, gain, offset, binning."""
+        return info.group_key(self.temperature_precision)
+
+    def same_group(self, reference: FitsInfo, info: FitsInfo) -> bool:
+        """Contrôle de cohérence d'un groupe avant empilement."""
+        return reference.is_equivalent(info, self.temperature_precision)
+
+    def reference_bias_median(self, info: FitsInfo) -> float | None:
+        """Médiane (ADU) du master bias compatible le plus proche, ou None.
+
+        Sans bias, le contrôle de médiane des darks reste absolu.
+        """
+        path = find_master_bias(info, self.bias_levels)
+        if path is None:
+            return None
+        median = median_adu(path)
+        logging.info("Médiane des darks contrôlée au-dessus du master bias %s (%.1f ADU)",
+                     path, median)
+        return median
 
     CONFIG_DEFAULTS = {
         "dark_library_path": os.path.abspath(os.path.expanduser("~/darkLib")),
@@ -259,6 +340,7 @@ class DarkLib:
         library_path: str | os.PathLike[str] | None = None,
         work_dir: str | os.PathLike[str] | None = None,
         temperature_precision: float | None = None,
+        bias_levels: Sequence[Path] = (),
     ) -> None:
         """
         Initialise la bibliothèque de master darks avec les paramètres de configuration.
@@ -277,6 +359,10 @@ class DarkLib:
         temperature_precision : float, optional
             Pas de regroupement en °C à la place de ``temperature_precision``,
             pour aligner les masters de niveau sur la calibration des lights.
+        bias_levels : sequence of Path, optional
+            Dossiers de master bias, du niveau des darks vers la racine. Le
+            premier bias compatible retire l'offset de la médiane contrôlée
+            (``FitsInfo.is_valid_dark``).
 
         Notes
         -----
@@ -335,6 +421,7 @@ class DarkLib:
         )
 
         self.force_recalc = force_recalc
+        self.bias_levels = tuple(Path(level) for level in bias_levels)
 
         # Structure pour collecter les données de validation et de traitement
         self.validation_data = {
@@ -372,8 +459,8 @@ class DarkLib:
                         info = FitsInfo(filepath)
                         group_key = None
                         if info.validData():
-                            group_key = info.group_key(self.temperature_precision)
-                        if group_key and info.is_dark():
+                            group_key = self.source_group_key(info)
+                        if group_key and self.accepts(info):
                             dark_groups.setdefault(group_key, []).append(info)
                         else:
                             skipped_files.append(filepath)
@@ -454,7 +541,7 @@ class DarkLib:
                 if latest_infoFile is None:
                     latest_infoFile = info
                 else:
-                    if latest_infoFile.is_equivalent(info, self.temperature_precision):
+                    if self.same_group(latest_infoFile, info):
                         if info.date_obs() > latest_infoFile.date_obs():
                             latest_infoFile = info
                     else:
@@ -606,11 +693,13 @@ class DarkLib:
                 f"Validating dark files for group {group_key} before stacking..."
             )
             valid_files = []
+            bias_median = self.reference_bias_median(latest_infoFile)
             for info in fitsinfo_list:
                 is_valid, reason = info.is_valid_dark(
                     max_median_adu=self.max_median_adu,
                     max_hot_pixels_percent=self.max_hot_pixels_percent,
                     max_background_variation=self.max_background_variation,
+                    bias_median_adu=bias_median,
                 )
                 if not is_valid:
                     logging.warning(
@@ -968,14 +1057,16 @@ class DarkLib:
                 shutil.rmtree(process_dir, ignore_errors=True)
             raise  # Re-lancer l'exception pour la gestion au niveau supérieur
 
-    @staticmethod
-    def siril_run_name(group_key: str) -> str:
+    @classmethod
+    def siril_run_name(cls, group_key: str) -> str:
         """Nom des journaux Siril d'un groupe, sans point pris pour une extension.
 
         >>> DarkLib.siril_run_name("Cam_T-10.0_E60_G0_B1x1")
         'dark_Cam_T-10_0_E60_G0_B1x1'
+        >>> BiasLib.siril_run_name("Cam_E0.001_G100_O70_B1x1")
+        'bias_Cam_E0_001_G100_O70_B1x1'
         """
-        return "dark_" + group_key.replace(".", "_")
+        return f"{cls.FRAME_LABEL}_" + group_key.replace(".", "_")
 
     @staticmethod
     def keep_siril_logs(process_dir: Path, destination: Path) -> list[Path]:
@@ -1032,13 +1123,14 @@ class DarkLib:
         if dry_run:
             groups = self.group_dark_files([str(raw_dir)], log_groups=False)
             for key, infos in groups.items():
-                logging.info("[DRY-RUN] Master dark de niveau %s (%d dark(s))", key, len(infos))
+                logging.info("[DRY-RUN] Master %s de niveau %s (%d pose(s))",
+                             self.FRAME_LABEL, key, len(infos))
             return self.level_master_files(master_dir)
         level = logging.getLevelName(logging.getLogger().getEffectiveLevel())
         handler = add_session_file_logging(
             Path(self.work_dir) / self.LEVEL_LOG_NAME, str(level), mode="a")
         try:
-            logging.info("=== Master darks : %s -> %s ===", raw_dir, master_dir)
+            logging.info("=== Master %s : %s -> %s ===", self.FRAME_LABEL, raw_dir, master_dir)
             return self._build_level_masters(raw_dir, master_dir)
         finally:
             remove_session_file_logging(handler)
@@ -1046,7 +1138,7 @@ class DarkLib:
     def _build_level_masters(self, raw_dir: Path, master_dir: Path) -> list[Path]:
         """Corps de ``build_level_masters`` hors simulation, journal ouvert."""
         groups = self.group_dark_files([str(raw_dir)], log_groups=True)
-        logging.info("Darks bruts %s : %d groupe(s)", raw_dir, len(groups))
+        logging.info("Poses %s brutes %s : %d groupe(s)", self.FRAME_LABEL, raw_dir, len(groups))
         master_dir.mkdir(parents=True, exist_ok=True)
         to_stack = {}
         for key, infos in groups.items():
@@ -1060,13 +1152,15 @@ class DarkLib:
                 if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
                     continue
             shutil.copy2(source, target)
-            logging.info("Dark unique retenu comme master %s : %s", key, source)
+            logging.info("Pose %s unique retenue comme master %s : %s",
+                         self.FRAME_LABEL, key, source)
         if to_stack:
             self.process_all_groups(to_stack, validate_darks=self.validate_darks)
         for master in self.level_master_files(master_dir):
             if master.stem not in groups:
                 master.unlink()
-                logging.info("Master dark de niveau obsolète supprimé : %s", master)
+                logging.info("Master %s de niveau obsolète supprimé : %s",
+                             self.FRAME_LABEL, master)
         return self.level_master_files(master_dir)
 
     @staticmethod
@@ -1142,3 +1236,33 @@ class DarkLib:
         self.list_master_darks()
 
         print("=== FIN DU RAPPORT ===\n")
+
+
+class BiasLib(DarkLib):
+    """Masters bias d'un niveau, compilés comme les darks.
+
+    Les bias servent à calibrer les flats sans darkflat compatible. Leur
+    température et leur temps de pose ne sont pas des critères : un groupe
+    réunit caméra, pose nominale, gain, offset et binning. Les contrôles
+    statistiques des darks (médiane, pixels chauds) ne s'y appliquent pas.
+    """
+
+    LEVEL_LOG_NAME = "master_bias.log"
+    FRAME_LABEL = "bias"
+
+    def __init__(self, *args, **kwargs) -> None:
+        """Configure comme ``DarkLib``, sans les contrôles propres aux darks."""
+        super().__init__(*args, **kwargs)
+        self.validate_darks = False
+
+    def accepts(self, info: FitsInfo) -> bool:
+        """Retient les poses dont le type d'image est bias."""
+        return info.is_bias()
+
+    def source_group_key(self, info: FitsInfo) -> str:
+        """Clé de groupe sans température : caméra, pose, gain, offset, binning."""
+        return info.group_key(self.temperature_precision, with_temperature=False)
+
+    def same_group(self, reference: FitsInfo, info: FitsInfo) -> bool:
+        """Même clé de groupe : la température des bias n'est pas comparée."""
+        return self.source_group_key(reference) == self.source_group_key(info)
