@@ -805,3 +805,29 @@ def test_repeated_probe_neighbors_do_not_create_a_measurable_bright_region(
     assert 'highlight probe: color_drift' not in reasons
     assert 'highlight probe: highlight_contrast loss' not in reasons
     assert report['iterations'][0]['validations']
+
+
+@pytest.mark.parametrize('mode', ['thread', 'fork'])
+@pytest.mark.parametrize('engine_name', ['quartile', 'shape'])
+def test_parallel_sample_scoring_matches_serial_search(
+    monkeypatch: pytest.MonkeyPatch, mode: str, engine_name: str,
+) -> None:
+    """Les essais répartis sur plusieurs CPU donnent le rapport et l'image de la série."""
+    import multiprocessing
+    from lib.ghs_log_render import ShapeGHSProcessor
+
+    if mode not in multiprocessing.get_all_start_methods() + ['thread']:
+        pytest.skip('fork indisponible')
+    engine = QuartileGHSProcessor if engine_name == 'quartile' else ShapeGHSProcessor
+    args = GHSOptimizer.options(argparse.Namespace(ghs_quartile_iterations=2))
+    backend, analyzer = ComputeBackend('cpu'), HistogramAnalyzer(256)
+    results = {}
+    for current in ('serial', mode):
+        monkeypatch.setenv('SIRIL_PARALLEL_MODE', current)
+        results[current] = engine().search(field(), analyzer, backend, args)
+    expected, report = results['serial']
+    output, parallel = results[mode]
+    np.testing.assert_array_equal(output, expected)
+    assert json.dumps(parallel, sort_keys=True, default=str) == json.dumps(
+        report, sort_keys=True, default=str)
+    assert report['iterations'][0]['candidate_count'] > 0

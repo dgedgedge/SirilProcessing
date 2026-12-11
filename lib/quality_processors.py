@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import argparse
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from copy import deepcopy
 import json
 import logging
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 from scipy.ndimage import (
@@ -23,12 +24,27 @@ from scipy.ndimage import (
 )
 
 from lib.logging_utils import log_duration
+from lib.parallel_tasks import ordered_map, thread_mode
 from lib.processor import processor
 from lib.restoration_quality import (
     QualityReference, bootstrap_interval, bootstrap_mean_interval,
     criterion, robust_sigma,
 )
 from lib.type_defs import ConfigValue, JSONReport
+
+
+@dataclass(frozen=True)
+class ChildOutcome:
+    """Issue d'un contrôle déjà exécuté : rapport ou exception, et son audit.
+
+    Permet de lancer un contrôle avant que son orchestrateur ne l'appelle
+    (chevauchement avec les contrôles stellaires), puis de l'insérer à sa
+    place dans l'audit, comme s'il venait d'être exécuté.
+    """
+
+    report: JSONReport | None
+    processing: JSONReport | None
+    error: Exception | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +55,8 @@ class QualityContext:
     les processeurs. reference porte les masques fixes si le mode l'exige.
     Seule la préparation peut initialiser les cartes d'une référence non scellée.
     pairs désigne les mesures stellaires appariées, dans les coordonnées Siril.
+    precomputed associe à une classe de contrôle son issue déjà calculée sur
+    ce même candidat ; ``children`` la réutilise au lieu de relancer le contrôle.
     """
 
     source: Path
@@ -48,6 +66,7 @@ class QualityContext:
     reference: QualityReference | None = None
     pairs: Sequence[dict[str, float]] = ()
     top_down: bool = False
+    precomputed: Mapping[type[QualityProcessor], ChildOutcome] = MappingProxyType({})
 
     @classmethod
     def for_catalogs(
@@ -119,6 +138,88 @@ class QualityProcessor(processor):
         """Exécute récursivement un enfant et conserve son audit de temps seul."""
         context = self.context if context is None else context
         return self.run_child(cls(context), args)
+
+    def children(
+        self, args: argparse.Namespace,
+        calls: Sequence[tuple[type[QualityProcessor], QualityContext | None]],
+    ) -> list[JSONReport]:
+        """Exécute simultanément des contrôles indépendants, comme en série.
+
+        Chaque contrôle tourne dans un thread du même processus : contexte,
+        référence scellée, GPU et journaux restent partagés en lecture. Le
+        nombre de threads est borné par ``CpuConfig`` et par les CPU
+        utilisables. Un contrôle présent dans ``context.precomputed`` n'est
+        pas relancé : son issue est reprise à sa place. Résultats et audits
+        d'enfants suivent l'ordre de ``calls`` ; si un contrôle échoue, les
+        audits s'arrêtent au premier échec dans cet ordre et son exception est
+        propagée, comme en série, mais les contrôles déjà lancés en même temps
+        vont à leur terme. Les durées journalisées de chaque contrôle se
+        recouvrent. ``SIRIL_PARALLEL_MODE=serial`` rétablit l'exécution une à
+        une, arrêtée au premier échec.
+
+        Parameters
+        ----------
+        args : argparse.Namespace
+            Options communes à tous les contrôles.
+        calls : sequence of (type, QualityContext or None)
+            Classe de chaque contrôle et contexte propre ; None reprend celui
+            de ce processeur.
+
+        Returns
+        -------
+        list of dict
+            Rapport de chaque contrôle, dans l'ordre de ``calls``.
+        """
+        contexts = [self.context if context is None else context for _, context in calls]
+        outcomes: list[ChildOutcome | None] = [
+            context.precomputed.get(cls) for (cls, _), context in zip(calls, contexts)
+        ]
+        pending = [index for index, outcome in enumerate(outcomes) if outcome is None]
+        mode = thread_mode()
+        if mode != 'serial':
+            computed = self.outcomes(args, [(calls[index][0], contexts[index]) for index in pending])
+            for index, outcome in zip(pending, computed):
+                outcomes[index] = outcome
+        results = []
+        for index, outcome in enumerate(outcomes):
+            if outcome is None:
+                # Série stricte : aucun contrôle n'est lancé après un échec.
+                outcome = self.run_outcome(calls[index][0](contexts[index]), args)
+            if outcome.processing is not None:
+                self._child_processing.append(outcome.processing)
+            if outcome.error is not None:
+                raise outcome.error
+            results.append(outcome.report)
+        return results
+
+    @staticmethod
+    def outcomes(
+        args: argparse.Namespace,
+        calls: Sequence[tuple[type[QualityProcessor], QualityContext]],
+    ) -> list[ChildOutcome]:
+        """Exécute des contrôles indépendants en threads, sans propager leurs échecs.
+
+        Returns
+        -------
+        list of ChildOutcome
+            Une issue par contrôle, dans l'ordre de ``calls`` ; l'appelant
+            décide où insérer audits et exceptions.
+        """
+        return ordered_map(
+            QualityProcessor.run_outcome,
+            [(cls(context), args) for cls, context in calls], mode=thread_mode(),
+        )
+
+    @staticmethod
+    def run_outcome(child: QualityProcessor, args: argparse.Namespace) -> ChildOutcome:
+        """Exécute un contrôle et conserve son rapport ou son exception avec son audit."""
+        try:
+            report = child.post_process(
+                child.context.candidate_path or child.context.source, None, args,
+            )
+        except Exception as error:  # noqa: BLE001 - relancée par l'orchestrateur
+            return ChildOutcome(None, child.last_processing, error)
+        return ChildOutcome(report, child.last_processing)
 
     def run_child(self, child: QualityProcessor, args: argparse.Namespace) -> JSONReport:
         """Exécute un enfant configuré explicitement et conserve aussi son audit d'échec."""
@@ -891,11 +992,21 @@ class ReferenceEvaluationProcessor(QualityProcessor):
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Valide les données une fois et assemble les résultats nommés des feuilles."""
         self.child(GeometryQualityProcessor, args)
-        result = {}
-        for cls in self.parameter_children()[1:]:
-            result[cls.get_prefix()] = self.child(cls, args)
+        # Bruit, diffus, flux et saturation ne dépendent que de la référence scellée.
+        diagnostics = self.parameter_children()[1:]
+        result = {
+            cls.get_prefix(): report for cls, report in zip(
+                diagnostics, self.children(args, [(cls, None) for cls in diagnostics]),
+            )
+        }
         result['reference'] = self.reference().audit()
         return result
+
+
+# Diagnostics sur référence fixe qui n'utilisent pas les paires d'étoiles.
+PAIR_FREE_REFERENCE_CHECKS: tuple[type[QualityProcessor], ...] = (
+    SkyNoiseProcessor, DiffuseSignalProcessor, SaturationQualityProcessor,
+)
 
 
 class LegacyNoiseProcessor(QualityProcessor):
@@ -1407,10 +1518,20 @@ class ArtifactQualityProcessor(QualityProcessor):
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Assemble les diagnostics indépendants en conservant les champs historiques."""
-        noise = self.child(LegacyNoiseProcessor, args)
-        rings = self.child(StellarRingProcessor, args)
-        halos = self.child(StellarHaloProcessor, args)
-        fringes = self.child(ChromaticFringeProcessor, args)
+        from dataclasses import replace
+        from lib.restoration_quality import reference_for
+
+        # Contrôles de natures différentes, indépendants : exécutés simultanément.
+        calls: list[tuple[type[QualityProcessor], QualityContext | None]] = [
+            (LegacyNoiseProcessor, None), (StellarRingProcessor, None),
+            (StellarHaloProcessor, None), (ChromaticFringeProcessor, None),
+        ]
+        reliable = getattr(args, 'quality_mode', 'reliable') != 'legacy'
+        if reliable:
+            reference = reference_for(self.context.source, args)
+            calls.append((ReferenceEvaluationProcessor,
+                          replace(self.context, before=reference.data, reference=reference)))
+        noise, rings, halos, fringes, *reference_reports = self.children(args, calls)
         channels = [
             dict(before, **ring, **halo) for before, ring, halo
             in zip(noise['channels'], rings['channels'], halos['channels'])
@@ -1432,13 +1553,8 @@ class ArtifactQualityProcessor(QualityProcessor):
             high_frequency_residual=channels,
             quality_mode=getattr(args, 'quality_mode', 'reliable'),
         )
-        if result['quality_mode'] != 'legacy':
-            from dataclasses import replace
-            from lib.restoration_quality import reference_for
-
-            reference = reference_for(self.context.source, args)
-            context = replace(self.context, before=reference.data, reference=reference)
-            diagnostics = self.child(ReferenceEvaluationProcessor, args, context)
+        if reliable:
+            diagnostics = reference_reports[0]
             result.update(diagnostics)
             result['max_noise_ratio'] = diagnostics['noise']['max_noise_ratio']
             result['enforce_significance'] = reference.enforce_significance
@@ -1480,17 +1596,42 @@ class RestorationEvaluationProcessor(QualityProcessor):
         from dataclasses import replace
         from lib.logging_utils import log_section
         from lib.quality_star_processors import StellarAssessmentProcessor
+        from lib.restoration_quality import reference_for
 
         reused_reference = self.context.reference is not None
         if not reused_reference:
             reference = QualityReference(self.context.source, args)
             self._child_processing.append(reference.preparation_processing)
             self.context = replace(self.context, before=reference.data, reference=reference)
-        comparison = self.run_child(StellarAssessmentProcessor(self.context, self.work_dir), args)
-        result = dict(comparison=comparison, reference_preparation_reused=reused_reference)
-        log_section('Restauration — Contrôle final : bruit, flux et artefacts', separator='-')
         final_args = copy(args)
         final_args._quality_reference = self.reference()
-        context = replace(self.context, pairs=tuple(comparison.get('pairs', ())))
+        stellar = StellarAssessmentProcessor(self.context, self.work_dir)
+        precomputed: dict[type[QualityProcessor], ChildOutcome] = {}
+        if thread_mode() == 'serial' or reference_for(self.context.source, final_args) is not self.reference():
+            comparison = self.run_child(stellar, args)
+            log_section('Restauration — Contrôle final : bruit, flux et artefacts', separator='-')
+        else:
+            # Les contrôles sans paires d'étoiles tournent pendant la détection
+            # Siril et les ajustements stellaires ; ils sont repris à leur place.
+            log_section('Restauration — Contrôle final : étoiles, bruit, flux et artefacts',
+                        separator='-')
+            reference_context = replace(self.context, before=self.reference().data)
+            early = ((LegacyNoiseProcessor, self.context),
+                     *((cls, reference_context) for cls in PAIR_FREE_REFERENCE_CHECKS))
+            stellar_outcome, early_outcomes = ordered_map(
+                lambda task: task(), [
+                    (lambda: self.run_outcome(stellar, args),),
+                    (lambda: self.outcomes(final_args, early),),
+                ], mode='thread',
+            )
+            precomputed = {cls: outcome for (cls, _), outcome in zip(early, early_outcomes)}
+            if stellar_outcome.processing is not None:
+                self._child_processing.append(stellar_outcome.processing)
+            if stellar_outcome.error is not None:
+                raise stellar_outcome.error
+            comparison = stellar_outcome.report
+        result = dict(comparison=comparison, reference_preparation_reused=reused_reference)
+        context = replace(self.context, pairs=tuple(comparison.get('pairs', ())),
+                          precomputed=MappingProxyType(precomputed))
         result['artifacts'] = self.child(ArtifactQualityProcessor, final_args, context)
         return result

@@ -617,6 +617,9 @@ def test_candidate_histograms_are_evaluated_after_the_actual_blackpoint(
     monkeypatch.setattr(ShapeGHSProcessor, 'candidate_parameters', staticmethod(
         lambda *args: [dict(D=1., B=5., SP=0., LP=0., HP=1.)],
     ))
+    # Les compteurs ci-dessus vivent dans ce processus : les essais échantillonnés
+    # ne doivent pas être répartis dans des processus enfants.
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'serial')
     args = GHSOptimizer.options(argparse.Namespace(ghs_quartile_iterations=1,
                                                   ghs_quartile_validations=1,
                                                   ghs_shape_branches=1))
