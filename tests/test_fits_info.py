@@ -318,3 +318,25 @@ def test_light_leak_or_gradient_is_rejected(tmp_path: Path, ramp: float, leak: f
 
     assert not is_valid
     assert "Non-uniform background" in reason
+
+
+@pytest.mark.parametrize(("light_temp", "dark_temp", "compatible"), [
+    (-9.6, -10.0, True), (-9.6, -9.0, False), (-9.5, -10.0, True),
+    (-9.4, -10.0, False), (-10.0, -10.0, True),
+])
+def test_temperature_tolerance_compares_measured_temperatures(
+    tmp_path: Path, light_temp: float, dark_temp: float, compatible: bool,
+) -> None:
+    """L'écart mesuré remplace l'arrondi : −9,6 °C et −10,0 °C sont voisins, sans changer les clés."""
+    from astropy.io import fits
+    light = _calibration_fits(tmp_path / "light.fit", 0, "Light Frame")
+    dark = _calibration_fits(tmp_path / "dark.fit", 0)
+    for path, temperature in ((light, light_temp), (dark, dark_temp)):
+        with fits.open(path, mode="update") as hdus:
+            hdus[0].header["CCD-TEMP"] = temperature
+    light_info, dark_info = FitsInfo(str(light)), FitsInfo(str(dark))
+    keys = light_info.group_key(), dark_info.group_key()
+
+    assert light_info.is_equivalent(dark_info, 0.5, temperature_tolerance=0.5) is compatible
+    assert (light_info.group_key(), dark_info.group_key()) == keys
+    assert dark_info.temperature() == dark_temp

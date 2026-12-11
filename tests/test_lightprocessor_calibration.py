@@ -265,10 +265,11 @@ def test_generate_siril_script_rebuilds_calibrated_sequence(tmp_path):
 
 
 def test_single_frame_group_uses_calibrate_single_on_converted_image(tmp_path):
+    """Image nommée avec son extension : le point de « T0.0 » n'en tient pas lieu pour Siril."""
     calibration = SequenceCalibrationProcessor(Mock(), tmp_path / "work")
 
     operations = calibration._generate_commands(
-        sequence_name="light_seq",
+        sequence_name="light_T0.0_E60",
         dark_path="/darks/master_dark.fit",
         flat_path="/flats/master_flat.fit",
         stack_params={"drizzle": "on"},
@@ -278,7 +279,7 @@ def test_single_frame_group_uses_calibrate_single_on_converted_image(tmp_path):
     calibrate = operations[3]
     assert calibrate.name == "calibrate_single"
     assert calibrate.arguments == (
-        "light_seq_00001", "-dark=/darks/master_dark.fit",
+        "light_T0.0_E60_00001.fits", "-dark=/darks/master_dark.fit",
         "-flat=/flats/master_flat.fit", "-cc=dark", "-cfa", "-equalize_cfa",
     )
     assert operations[1].name == "convert"
@@ -1205,3 +1206,94 @@ def test_light_process_refuses_invalid_rejection_before_purging_target(
     assert result.returncode == 2, result.stdout + result.stderr
     assert "compris entre 0 et 1" in result.stderr
     assert marker.read_text() == "travail précédent"
+
+
+def _master_at(directory: Path, name: str, temperature: float) -> Path:
+    """Master dark d'offset 0 à la température donnée."""
+    path = directory / name
+    _write_fits_frame(path, "Dark", temperature=temperature)
+    with fits.open(path, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    return path
+
+
+@pytest.mark.parametrize(("light_temp", "masters", "expected"), [
+    (-9.6, {"a_m10.fit": -10.0}, "a_m10.fit"),
+    (-9.6, {"a_m10.fit": -10.0, "b_m9.fit": -9.0}, "a_m10.fit"),
+    (-9.6, {"a_m10.fit": -10.0, "z_m95.fit": -9.5}, "z_m95.fit"),
+    (-9.6, {"a_m9.fit": -9.0}, None),
+    (-9.6, {"b_m10.fit": -10.0, "a_m92.fit": -9.2}, "a_m92.fit"),
+])
+def test_nearest_master_within_temperature_precision(
+    tmp_path: Path, light_temp: float, masters: dict[str, float], expected: str | None,
+) -> None:
+    """Master le plus proche à la précision près, même de l'autre côté d'une limite d'arrondi."""
+    from lib.fits_info import FitsInfo
+
+    (tmp_path / "light").mkdir()
+    light = tmp_path / "light" / "light.fit"
+    _write_fits_frame(light, "Light", temperature=light_temp)
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    library = tmp_path / "library"
+    library.mkdir()
+    for name, temperature in masters.items():
+        _master_at(library, name, temperature)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    treatment = LightProcessor(
+        tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+        calibration_processor=calibration,
+    )
+
+    found = treatment.find_matching_master_dark(FitsInfo(str(light)))
+    assert found == (library / expected if expected else None)
+
+
+def test_light_group_looks_up_dark_at_median_temperature(tmp_path: Path, monkeypatch) -> None:
+    """La recherche du dark utilise la température médiane du groupe, pas celle de la première pose."""
+    from lib.fits_info import FitsInfo
+
+    (tmp_path / "light").mkdir()
+    infos = []
+    for index, temperature in enumerate((-9.6, -10.0, -10.1)):
+        path = tmp_path / "light" / f"light_{index}.fit"
+        _write_fits_frame(path, "Light", temperature=temperature)
+        infos.append(FitsInfo(str(path)))
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", args=Namespace(no_dark=False, temperature_precision=0.5))
+    treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+                               calibration_processor=calibration)
+    seen = []
+    monkeypatch.setattr(treatment, "find_matching_master_dark",
+                        lambda info: seen.append(info.temperature()) or None)
+
+    assert treatment.process_light_group("groupe", infos, {}) is False
+    assert seen == [-10.0]
+    assert infos[0].temperature() == -9.6
+
+
+def test_compatible_local_dark_wins_over_closer_library_master(tmp_path: Path) -> None:
+    """Le dark local compatible reste prioritaire, même plus éloigné en température."""
+    from lib.fits_info import FitsInfo
+
+    (tmp_path / "light").mkdir()
+    light = tmp_path / "light" / "light.fit"
+    _write_fits_frame(light, "Light", temperature=-9.6)
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    (tmp_path / "dark").mkdir()
+    local = _master_at(tmp_path / "dark", "local.fit", -10.0)
+    library = tmp_path / "library"
+    library.mkdir()
+    _master_at(library, "proche.fit", -9.6)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+                               calibration_processor=calibration)
+
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == local

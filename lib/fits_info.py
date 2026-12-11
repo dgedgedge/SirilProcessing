@@ -15,6 +15,9 @@ from astropy.io import fits
 from astropy.time import Time
 
 
+# Marge d'arrondi flottant : −9,5 − (−10,0) doit rester égal à une tolérance de 0,5.
+_TEMPERATURE_EPSILON = 1e-9
+
 class FitsInfo:
     """
     Objet pour lire et accéder facilement aux champs d'un fichier FITS dark.
@@ -286,7 +289,7 @@ class FitsInfo:
 
     def is_equivalent(
         self, other: FitsInfo, temperature_precision: float = 0.5,
-        gain_tolerance: int = 0,
+        gain_tolerance: int = 0, temperature_tolerance: float | None = None,
     ) -> bool:
         """Compare les groupes de calibration avec une tolérance de gain.
 
@@ -300,6 +303,14 @@ class FitsInfo:
             Écart maximal entre gains arrondis à l'entier, par défaut zéro.
             La recherche de darks pour la calibration utilise une unité ;
             le regroupement et la mise à jour de bibliothèque restent stricts.
+        temperature_tolerance : float, optional
+            Écart maximal en °C entre les températures des deux en-têtes
+            (``CCD-TEMP`` ; pour un master, la valeur nominale arrondie au pas
+            lors de sa création), à la place de l'égalité des températures
+            arrondies. Sans valeur, l'arrondi au pas
+            ``temperature_precision`` s'applique ; il sépare deux températures
+            voisines situées de part et d'autre d'une limite de pas (−9,6 °C
+            et −10,0 °C au pas de 0,5 °C).
 
         Returns
         -------
@@ -319,6 +330,11 @@ class FitsInfo:
         # métadonnées sources ni la définition des groupes de bibliothèque.
         comparison = copy.copy(other)
         comparison.gain_value = self.gain_value
+        if temperature_tolerance is not None:
+            if (abs(self.temperature() - other.temperature())
+                    > temperature_tolerance + _TEMPERATURE_EPSILON):
+                return False
+            comparison.temperature_value = self.temperature_value
         if self.offset_value is None or other.offset_value is None:
             comparison.offset_value = self.offset_value
         if self.group_key(temperature_precision) != comparison.group_key(

@@ -301,7 +301,8 @@ class SequenceCalibrationProcessor(processor):
         flats et leur master ; ``--flat`` les réactive (défaut).
         ``dark_library_path`` permet de surcharger directement le chemin résolu.
         ``--temperature-precision`` détermine le pas d'arrondi utilisé pour
-        grouper les images et rechercher un master dark compatible.
+        grouper les images, et l'écart maximal entre leur température et la
+        température nominale d'un master dark compatible.
         """
         if args is not None:
             self.set_from_args(args)
@@ -691,7 +692,9 @@ class SequenceCalibrationProcessor(processor):
         Siril refuse ``calibrate`` sur une séquence d'une seule image : le
         groupe d'une seule pose est calibré par ``calibrate_single`` sur l'image
         convertie, avec les mêmes options. La sortie ``pp_<séquence>_00001``
-        garde le nom attendu par l'export.
+        garde le nom attendu par l'export. L'image est nommée avec son
+        extension : sans elle, Siril prend le point de la température
+        (``T0.0``) pour une extension et ne trouve pas le fichier.
         """
         process_dir = self.work_dir / "process"
         sequence_dir = self.work_dir / sequence_name
@@ -703,7 +706,8 @@ class SequenceCalibrationProcessor(processor):
         if stack_params.get('drizzle', 'off') != 'off':
             arguments = [argument for argument in arguments if argument != '-debayer']
         if single_frame:
-            calibration_call = command('calibrate_single', f'{sequence_name}_00001', *arguments[1:])
+            calibration_call = command('calibrate_single', f'{sequence_name}_00001.fits',
+                                       *arguments[1:])
         else:
             calibration_call = command(calibration_call.name, *arguments)
         return [command('cd', sequence_dir),

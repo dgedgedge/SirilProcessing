@@ -32,7 +32,8 @@ est omis de la clé.
 `--temperature-precision` règle ce pas et la tolérance de recherche des masters
 darks ; cette option est déclarée par `SequenceCalibrationProcessor`.
 Chaque groupe est calibré séparément.
-Le premier light du groupe sert de référence pour chercher les masters.
+Le premier light du groupe sert de référence pour chercher les masters ; la
+recherche du master dark prend toutefois la température médiane du groupe.
 
 ## Recherche du master dark
 
@@ -50,14 +51,27 @@ darks de la bibliothèque. Il est utilisé tel quel, sans empilement ni modifica
 du fichier source. Il permet de travailler sans bibliothèque existante. S’il
 est absent, invalide ou incompatible, la recherche continue dans la bibliothèque.
 
-Le script parcourt récursivement la bibliothèque à la recherche d’un FITS valide identifié comme dark et compatible avec la clé du
-light, avec une différence maximale de **1 entre les gains arrondis à
-l’entier**, pour les lights comme pour les flats. Cette tolérance ne change
+Le script parcourt récursivement la bibliothèque à la recherche d’un FITS
+valide identifié comme dark, de même caméra, exposition et binning, avec une
+différence maximale de **1 entre les gains arrondis à l’entier**, pour les
+lights comme pour les flats. La température de référence est la médiane du
+groupe pour les lights, celle du premier flat retenu pour les flats. Son écart
+avec la température nominale du master (`CCD-TEMP`, arrondie au pas lors de
+sa création) ne doit pas dépasser la précision de température. L’égalité des
+températures arrondies refuserait deux valeurs voisines situées de part et
+d’autre d’une limite de pas : au pas de 0,5 °C, un light à −9,6 °C (groupe
+`T-9.5`) accepte ainsi le master `T-10.0`, à 0,4 °C. Les darks d’un master
+couvrent eux-mêmes un demi-pas autour de sa valeur nominale : l’écart avec
+ces darks peut donc atteindre une fois et demie la précision (0,75 °C au pas
+de 0,5 °C) lorsque aucun master plus proche n’existe. Cette tolérance ne change
 pas les groupes de lights ni ceux de la bibliothèque. Si les deux en-têtes
 portent un `OFFSET`, les offsets doivent être égaux ; s'il manque d'un côté,
 l'offset n'est pas comparé. De même, si les deux en-têtes portent une commande
-`STACKCMD`, leur compatibilité est aussi vérifiée. Le premier fichier compatible rencontré est utilisé ;
-aucun classement par date ou nombre de darks n’est appliqué à cette recherche.
+`STACKCMD`, leur compatibilité est aussi vérifiée. Parmi les masters
+compatibles de la bibliothèque, le plus proche en température est retenu ; à égalité, le premier
+dans l’ordre des chemins. Aucun classement par date ou nombre de darks n’est
+appliqué à cette recherche. Le nom du groupe et de son dossier calibré garde
+la température arrondie du light.
 
 Sans correspondance, le groupe ne peut pas être calibré avec dark et est
 signalé en échec. `--no-dark` désactive cette recherche et cette soustraction,
@@ -125,9 +139,11 @@ décision de stacking. Une calibration RGB en cache peut donc nécessiter une
 reconstruction si les sources sont CFA et que le mode demande le CFA natif.
 
 Siril refuse `calibrate` sur une séquence d'une seule image. Un groupe d'une
-seule pose est donc calibré par `calibrate_single <séquence>_00001` sur l'image
-convertie, avec les mêmes arguments ; la sortie `pp_<séquence>_00001` garde le
-nom attendu par l'export.
+seule pose est donc calibré par `calibrate_single <séquence>_00001.fits` sur
+l'image convertie, avec les mêmes arguments ; la sortie `pp_<séquence>_00001`
+garde le nom attendu par l'export. L'extension est indispensable : le nom du
+groupe contient la température (`T0.0`, `T-10.0`), et sans extension Siril
+prend ce point pour celui d'une extension, puis ne trouve pas l'image.
 
 ## Export
 

@@ -51,8 +51,9 @@ dans la commande commune ne transfère pas leur responsabilité à `LightProcess
 persistant de configuration ; `--save-config` enregistre les arguments.
 
 `--temperature-precision` vaut **0,5 °C** par défaut, comme dans
-`darkLibUpdate`. Ce pas d'arrondi sert au regroupement des poses et à la
-recherche des masters darks. Une valeur explicite en configuration ou en ligne
+`darkLibUpdate`. Ce pas d'arrondi sert au regroupement des poses ; il fixe
+aussi l'écart maximal entre la température des poses et celle d'un master dark
+retenu (voir [la calibration](treatments/CALIBRATION.md#recherche-du-master-dark)). Une valeur explicite en configuration ou en ligne
 de commande reste prioritaire.
 
 `--no-flat` désactive la recherche des flats, la création du master flat et son
