@@ -79,7 +79,8 @@ def test_mosaic_uses_parsed_options_and_cleans_operation(tmp_path, monkeypatch, 
     mosaic = Mosaic()
     parser = argparse.ArgumentParser()
     mosaic.add_arguments(parser, include_inputs=True)
-    args = parser.parse_args(['--mosaic-name', 'panels', '--mosaic-inputs', str(second)])
+    args = parser.parse_args(['--mosaic-inputs', str(second)])
+    args.mosaic_name = 'panels'
     args.output_dir = tmp_path/'results'
     args.work_dir = tmp_path/'work'
     args.siril_path = '/custom/siril'
@@ -383,12 +384,11 @@ def test_mosaic_registration_binds_gradient_and_preserves_instances(
     config.add_arguments(parser)
     config.register(Mosaic, parser)
     args = config.parse_args(parser, [
-        '--mosaic-name', 'field', '--no-mosaic-crop',
+        '--no-mosaic-crop',
         '--gradient-smoothing', '0.4', '-S',
     ])
     config.bind_parameters(args)
     first = Mosaic()
-    assert first._get_args().mosaic_name == 'field'
     assert first._get_args().mosaic_crop is False
     assert first.gradient_processor._get_args().gradient_smoothing == 0.4
     assert config.save_requested(args)

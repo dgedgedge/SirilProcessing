@@ -11,6 +11,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from lib.acquisition_tree import MASTER_DARK_DIR_NAME, RESERVED_PANEL_NAMES
 from lib.type_defs import JSONReport
 
 
@@ -41,19 +42,34 @@ class OutputLayout:
         """Place la synthèse globale auprès de la dernière étape."""
         return self.root / ('06_color' if self.legacy else '07_color') / 'postprocess.json'
 
-    def panel(self, index: int, mosaic: bool) -> Path:
-        """Numérote les panneaux dans l'ordre des entrées ; un champ reste direct."""
-        if type(index) is not int or index < 1:
-            raise ValueError('Index de panneau positif requis')
-        return self.calibration / f'part_{index:02d}' if mosaic else self.calibration
+    def panel(self, name: str, mosaic: bool) -> Path:
+        """Nomme un panneau d'après son répertoire d'entrée ; un champ reste direct.
+
+        Raises
+        ------
+        ValueError
+            Si le nom est vide, contient un séparateur, désigne un dossier
+            spécial ou un dossier de niveau (masters et journaux de calibration).
+        """
+        if not mosaic:
+            return self.calibration
+        if (not name or name in ('.', '..') or name in RESERVED_PANEL_NAMES
+                or any(char in name for char in '/\\\0')):
+            raise ValueError(f'Nom de panneau invalide : {name!r}')
+        return self.calibration / name
+
+    @property
+    def master_darks(self) -> Path:
+        """Masters compilés depuis le dossier dark/ de la racine d'entrée."""
+        return self.calibration / MASTER_DARK_DIR_NAME
 
     def calibration_plan(self, sources: list[Path], mosaic: bool) -> list[Path]:
-        """Conserve l'identité des panneaux même si les entrées sont réordonnées.
+        """Associe chaque entrée à son dossier de calibration, sans rien créer.
 
-        Les source.json explicites associent une entrée absolue à part_XX. Un
-        nouveau panneau reçoit un numéro libre, jamais un dossier déjà occupé.
-        La méthode ne crée rien. Pour un champ simple, un changement de source
-        sous la même racine nécessite une purge explicite des anciens produits.
+        En mosaïque, chaque panneau est rangé sous le nom de son répertoire
+        d'entrée. Un source.json existant doit désigner la même entrée
+        absolue : un autre panneau de même nom, ou un champ simple dont la
+        source a changé, exige une purge explicite des anciens produits.
         """
         if not sources or (not mosaic and len(sources) != 1):
             raise ValueError('Une seule entrée hors mosaïque, au moins deux en mosaïque')
@@ -61,35 +77,17 @@ class OutputLayout:
             raise ValueError('Au moins deux entrées sont nécessaires pour une mosaïque')
         if len({source.resolve() for source in sources}) != len(sources):
             raise ValueError('Les entrées de calibration doivent être distinctes')
-        if not mosaic:
-            marker = self.calibration / 'source.json'
-            if marker.is_file():
-                stored = json.loads(marker.read_text(encoding='utf-8'))
-                if not isinstance(stored, dict) or stored.get('source') != str(sources[0].resolve()):
-                    raise ValueError('La source de cette sortie a changé ; utiliser --purge-target')
-            return [self.calibration]
-        occupied = {path for path in self.calibration.glob('part_*') if path.is_dir()}
-        known = {}
-        for directory in occupied:
+        directories = [self.panel(source.name, mosaic) for source in sources]
+        if len(set(directories)) != len(directories):
+            raise ValueError('Deux panneaux portent le même nom')
+        for source, directory in zip(sources, directories):
             marker = directory / 'source.json'
             if marker.is_file():
                 stored = json.loads(marker.read_text(encoding='utf-8'))
-                source = stored.get('source') if isinstance(stored, dict) else None
-                if not isinstance(source, str) or not source or source in known:
-                    raise ValueError(f'Identité de panneau invalide : {marker}')
-                known[source] = directory
-        result = []
-        for source in sources:
-            key = str(source.resolve())
-            directory = known.get(key)
-            if directory is None:
-                index = 1
-                while self.panel(index, True) in occupied:
-                    index += 1
-                directory = self.panel(index, True)
-                occupied.add(directory)
-            result.append(directory)
-        return result
+                if not isinstance(stored, dict) or stored.get('source') != str(source.resolve()):
+                    raise ValueError(
+                        f'La source de {directory} a changé ; utiliser --purge-target')
+        return directories
 
     def stage_report(self, prefix: str) -> Path:
         """Range les moteurs dans leur étape, y compris les variantes sans chaînes."""

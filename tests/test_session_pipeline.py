@@ -114,6 +114,13 @@ def make_session(tmp_path, name, count):
     return root, children
 
 
+def make_mosaic(tmp_path, panels, name='field'):
+    """Crée <name>/<panneau>/... ; retourne la racine et les panneaux triés par nom."""
+    root = tmp_path / name
+    paths = [make_session(root, panel, count)[0] for panel, count in panels]
+    return root, sorted(paths, key=lambda path: path.name.lower())
+
+
 @pytest.mark.parametrize('count', [0, 1, 3])
 @pytest.mark.parametrize('force', [False, True])
 def test_every_session_is_stacked_with_all_its_calibrations(
@@ -123,9 +130,8 @@ def test_every_session_is_stacked_with_all_its_calibrations(
     caplog.set_level('INFO')
     cli, run, stack, mosaic, calibrated = pipeline
     root, children = make_session(tmp_path, 'field', count)
-    directories, parents = cli.build_session_target_map([root])
-    assert directories == children
-    assert all(parents[child] == root for child in children)
+    from lib.acquisition_tree import AcquisitionTree
+    assert AcquisitionTree.discover(root, False).sessions == tuple(children)
     assert run([root], *(['--force-stacking'] if force else [])) == 0
     stack.assert_called_once()
     assert (tmp_path / "out/field/index.html").is_file()
@@ -150,8 +156,8 @@ def test_every_session_is_stacked_with_all_its_calibrations(
 
 def test_mosaic_uses_only_one_stack_per_input_session(tmp_path, pipeline):
     _, run, stack, mosaic, calibrated = pipeline
-    roots = [make_session(tmp_path, name, count)[0] for name, count in [('north', 0), ('south', 1), ('east', 3)]]
-    assert run(roots, '--mosaic', '--mosaic-name', 'field') == 0
+    root, roots = make_mosaic(tmp_path, [('north', 0), ('south', 1), ('east', 3)])
+    assert run([root], '--mosaic', '--output-name', 'field') == 0
     assert stack.call_count == 3
     call = mosaic.return_value.post_process.call_args.kwargs
     args = mosaic.return_value.set_from_args.call_args.args[0]
@@ -164,20 +170,24 @@ def test_mosaic_uses_only_one_stack_per_input_session(tmp_path, pipeline):
     assert args.mosaic_directory == tmp_path / 'out/field/02_mosaic'
     for files in calibrated.values():
         assert all(path.is_relative_to(tmp_path / 'out/field/01_calibration') for path in files)
-    for index, stack_call in enumerate(stack.call_args_list, 1):
-        assert stack_call.kwargs['args'].work_dir == tmp_path / f'work/field/01_calibration/part_{index:02d}'
+    for panel, stack_call in zip(roots, stack.call_args_list, strict=True):
+        assert stack_call.kwargs['args'].work_dir == tmp_path / f'work/field/01_calibration/{panel.name}'
     assert args.siril_mode == 'flatpak'
     mosaic.return_value.add_arguments.assert_not_called()
-    assert inputs == [tmp_path / f'out/field/01_calibration/part_{index:02d}/stack_combined.fits' for index in range(1, len(roots)+1)]
+    assert inputs == [tmp_path / f'out/field/01_calibration/{panel.name}/stack_combined.fits' for panel in roots]
     assert not set(inputs).intersection(path for files in calibrated.values() for path in files)
     mosaic.return_value.post_process.assert_called_once()
     mosaic.return_value.create_mosaic.assert_not_called()
 
 
-def test_one_session_with_many_subsessions_is_not_a_mosaic(tmp_path, pipeline):
-    _, run, stack, mosaic, _ = pipeline
-    root, _ = make_session(tmp_path, 'field', 3)
-    assert run([root], '--mosaic', '--mosaic-name', 'field') == 1
+@pytest.mark.parametrize('panels', [None, [('north', 1)]])
+def test_mosaic_without_two_panels_is_rejected(tmp_path, pipeline, panels):
+    """Une racine de session unique ou un seul panneau ne forment pas une mosaïque."""
+    _, run, stack, mosaic, calibrated = pipeline
+    root = (make_session(tmp_path, 'field', 0)[0] if panels is None
+            else make_mosaic(tmp_path, panels)[0])
+    assert run([root], '--mosaic', '--output-name', 'field') == 1
+    assert not calibrated
     stack.assert_not_called()
     mosaic.return_value.post_process.assert_not_called()
 
@@ -185,22 +195,22 @@ def test_one_session_with_many_subsessions_is_not_a_mosaic(tmp_path, pipeline):
 @pytest.mark.parametrize('failure', [None, RuntimeError('Siril failed')])
 def test_failed_stack_is_not_replaced_by_calibrations_in_mosaic(tmp_path, pipeline, failure):
     _, run, stack, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 1)[0] for name in ['north', 'south']]
+    root, roots = make_mosaic(tmp_path, [(name, 1) for name in ['north', 'south']])
     stack.side_effect = [
         {'status': 'failed', 'output_image': None}
         if failure is None
         else failure,
         {'status': 'ok', 'output_image': str(tmp_path / 'south_combined.fits')},
     ]
-    assert run(roots, '--mosaic', '--mosaic-name', 'field') == 1
+    assert run([root], '--mosaic', '--output-name', 'field') == 1
     assert stack.call_count == 2
     mosaic.return_value.post_process.assert_not_called()
 
 
 def test_dry_run_never_executes_stack_or_mosaic(tmp_path, pipeline):
     _, run, stack, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 1)[0] for name in ['north', 'south']]
-    assert run(roots, '--mosaic', '--mosaic-name', 'field', '--dry-run') == 0
+    root, roots = make_mosaic(tmp_path, [(name, 1) for name in ['north', 'south']])
+    assert run([root], '--mosaic', '--output-name', 'field', '--dry-run') == 0
     stack.assert_not_called()
     mosaic.return_value.post_process.assert_not_called()
 
@@ -214,14 +224,14 @@ def test_mosaic_accepts_cached_session_stacks(
     caplog.set_level("INFO")
     cli, run, stack, mosaic, _ = pipeline
     import lib.lightprocessor as processing
-    roots = [make_session(tmp_path, name, 1)[0] for name in ['north', 'south']]
+    root, roots = make_mosaic(tmp_path, [(name, 1) for name in ['north', 'south']])
     expected = []
-    for index, root in enumerate(roots, 1):
-        result = tmp_path / f'out/field/01_calibration/part_{index:02d}/stack_combined.fits'
+    for panel in roots:
+        result = tmp_path / f'out/field/01_calibration/{panel.name}/stack_combined.fits'
         result.parent.mkdir(parents=True)
         result.touch()
         from lib.output_layout import OutputLayout
-        OutputLayout.write_summary(result.parent / 'source.json', {'source': str(root.resolve())})
+        OutputLayout.write_summary(result.parent / 'source.json', {'source': str(panel.resolve())})
         expected.append(result)
     monkeypatch.setattr(drizzle, 'cache_matches', lambda *args: True)
     monkeypatch.setattr(
@@ -229,33 +239,33 @@ def test_mosaic_accepts_cached_session_stacks(
         "_should_rebuild_stack",
         classmethod(lambda cls, *args: False),
     )
-    assert run(roots, '--mosaic', '--mosaic-name', 'field') == 0
+    assert run([root], '--mosaic', '--output-name', 'field') == 0
     stack.assert_not_called()
     call = mosaic.return_value.post_process.call_args.kwargs
     args = mosaic.return_value.set_from_args.call_args.args[0]
     assert 'args' not in call
     assert [call['input_path'], *args.mosaic_inputs] == expected
-    for index, (root, result) in enumerate(zip(roots, expected), 1):
-        log_path = tmp_path / f"work/field/01_calibration/part_{index:02d}/stacking.log"
+    for panel in roots:
+        log_path = tmp_path / f"work/field/01_calibration/{panel.name}/stacking.log"
         log = log_path.read_text(encoding="utf-8")
-        assert f"Début du stacking : {root.name}" in log
-        assert f"Réutilisation du stack existant : {root.name}" in log
+        assert f"Début du stacking : {panel.name}" in log
+        assert f"Réutilisation du stack existant : {panel.name}" in log
         assert "Stacking — " not in log
 
 
 def test_mosaic_failure_is_reported_as_failure(tmp_path, pipeline):
     _, run, stack, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 1)[0] for name in ['north', 'south']]
+    root, roots = make_mosaic(tmp_path, [(name, 1) for name in ['north', 'south']])
     mosaic.return_value.post_process.side_effect = RuntimeError('Siril failed')
-    assert run(roots, '--mosaic', '--mosaic-name', 'field') == 1
+    assert run([root], '--mosaic', '--output-name', 'field') == 1
     assert stack.call_count == 2
     mosaic.return_value.post_process.assert_called_once()
 
 
 def test_mosaic_passes_automatic_name_and_siril_options(tmp_path, pipeline):
     _, run, _, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 0)[0] for name in ['M31_north', 'M31_south']]
-    assert run(roots, '--mosaic', '--siril-mode', 'native', '--siril-path', '/custom/siril') == 0
+    root, _ = make_mosaic(tmp_path, [('north', 0), ('south', 0)], name='M31')
+    assert run([root], '--mosaic', '--siril-mode', 'native', '--siril-path', '/custom/siril') == 0
     args = mosaic.return_value.set_from_args.call_args.args[0]
     assert args.mosaic_name == 'M31'
     assert args.siril_mode == 'native' and args.siril_path == '/custom/siril'
@@ -264,25 +274,40 @@ def test_mosaic_passes_automatic_name_and_siril_options(tmp_path, pipeline):
 @pytest.mark.parametrize('method', ['rbf', 'polynomial'])
 def test_mosaic_gradient_method_forwarded(tmp_path, pipeline, method):
     _, run, _, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 0)[0] for name in ['north', 'south']]
-    assert run(roots, '--mosaic', '--mosaic-name', 'field', '--gradient-method', method) == 0
+    root, roots = make_mosaic(tmp_path, [(name, 0) for name in ['north', 'south']])
+    assert run([root], '--mosaic', '--output-name', 'field', '--gradient-method', method) == 0
     assert mosaic.return_value.set_from_args.call_args.args[0].gradient_method == method
 
 
 def test_mosaic_gradient_can_be_disabled_from_cli(tmp_path, pipeline):
     _, run, _, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 0)[0] for name in ['north', 'south']]
-    assert run(roots, '--mosaic', '--mosaic-name', 'field', '--no-mosaic-gradient') == 0
+    root, roots = make_mosaic(tmp_path, [(name, 0) for name in ['north', 'south']])
+    assert run([root], '--mosaic', '--output-name', 'field', '--no-mosaic-gradient') == 0
     assert mosaic.return_value.set_from_args.call_args.args[0].mosaic_gradient is False
 
 
-@pytest.mark.parametrize('name', ['../escape', '..', 'bad/name'])
-def test_invalid_mosaic_name_fails_before_calibration(tmp_path, pipeline, name):
+@pytest.mark.parametrize('mosaic_mode', [True, False])
+@pytest.mark.parametrize('name', ['../escape', '..', 'bad/name', ''])
+def test_invalid_output_name_fails_before_calibration(tmp_path, pipeline, name, mosaic_mode):
+    """Un nom court invalide est refusé avec ou sans mosaïque, avant tout calcul."""
     _, run, stack, mosaic, calibrated = pipeline
-    roots = [make_session(tmp_path, label, 0)[0] for label in ['north', 'south']]
-    assert run(roots, '--mosaic', '--mosaic-name', name) == 1
-    assert not calibrated
+    root, _ = make_mosaic(tmp_path, [(label, 0) for label in ['north', 'south']])
+    options = ['--mosaic'] if mosaic_mode else []
+    assert run([root], *options, '--output-name', name) == 1
+    assert not calibrated and not (tmp_path / 'out').exists()
     stack.assert_not_called()
+
+
+def test_output_name_renames_single_field_output(tmp_path, pipeline):
+    """Hors mosaïque, le nom court remplace le nom du répertoire d'entrée en sortie."""
+    _, run, stack, mosaic, _ = pipeline
+    root, _ = make_session(tmp_path, 'Acquisitions_M33_2026', 2)
+    assert run([root], '--output-name', 'M33') == 0
+    assert stack.call_args.kwargs['output_path'] == (
+        tmp_path / 'out/M33/01_calibration/stack_combined.fits')
+    assert (tmp_path / 'out/M33/02_mosaic/image.fits').is_file()
+    assert not (tmp_path / 'out/Acquisitions_M33_2026').exists()
+    mosaic.return_value.post_process.assert_not_called()
 
 
 @pytest.fixture
@@ -333,8 +358,8 @@ def test_postprocess_only_final_mosaic(
 ) -> None:
     """La mosaïque reçoit les stacks linéaires et son résultat est traité une fois."""
     _, run, stack, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 0)[0] for name in ("north", "south")]
-    assert run(roots, "--postprocess", "--mosaic", "--mosaic-name", "field") == 0
+    root, _ = make_mosaic(tmp_path, [(name, 0) for name in ("north", "south")])
+    assert run([root], "--postprocess", "--mosaic", "--output-name", "field") == 0
     assert stack.call_count == 2 and len(postprocess_calls) == 1
     image, report, _ = postprocess_calls[0]
     assert image == tmp_path / "out/field/02_mosaic/image.fits"
@@ -392,9 +417,9 @@ def test_failed_mosaic_never_postprocesses_panels(
 ) -> None:
     """Un assemblage en erreur ne provoque aucun rendu des panneaux à sa place."""
     _, run, _, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 0)[0] for name in ("north", "south")]
+    root, _ = make_mosaic(tmp_path, [(name, 0) for name in ("north", "south")])
     mosaic.return_value.post_process.side_effect = RuntimeError("mosaic failed")
-    assert run(roots, "--mosaic", "--mosaic-name", "field", "--postprocess") == 1
+    assert run([root], "--mosaic", "--output-name", "field", "--postprocess") == 1
     assert not postprocess_calls
 
 
@@ -459,10 +484,10 @@ def test_postprocess_runs_by_default_without_activation_flag(
 
     caplog.set_level(logging.INFO)
     _, run, _, _, _ = pipeline
-    names = ("north", "south") if mosaic else ("M_33",)
-    roots = [make_session(tmp_path, name, 0)[0] for name in names]
+    roots = ([make_mosaic(tmp_path, [("north", 0), ("south", 0)])[0]] if mosaic
+             else [make_session(tmp_path, "M_33", 0)[0]])
     options = (
-        ["--mosaic", "--force", "--keep-intermediate", "--mosaic-name", "M31"]
+        ["--mosaic", "--force", "--keep-intermediate", "--output-name", "M31"]
         if mosaic else []
     )
     assert run(roots, *options, use_postprocess_default=True) == 0
@@ -530,7 +555,9 @@ def test_lightprocess_owns_one_guard_for_all_processing(
     import lib.lightprocessor as processing
 
     cli, run, stack, mosaic, _ = pipeline
-    roots = [make_session(tmp_path, name, 1)[0] for name in (("north", "south") if mode == "mosaic" else ("north",))]
+    roots = ([make_mosaic(tmp_path, [("north", 1), ("south", 1)])[0]] if mode == "mosaic"
+             else [make_session(tmp_path, "north", 1)[0]])
+    panel_count = 2 if mode == "mosaic" else 1
     events: list[str] = []
 
     @contextmanager
@@ -580,11 +607,11 @@ def test_lightprocess_owns_one_guard_for_all_processing(
     mosaic.return_value.post_process.side_effect = assemble
     options = [] if mode == "stack" else ["--postprocess"]
     if mode == "mosaic":
-        options.extend(["--mosaic", "--mosaic-name", "field"])
+        options.extend(["--mosaic", "--output-name", "field"])
     assert run(roots, *options) == 0
     assert events[0] == "enter" and events[-1] == "exit"
     assert events.count("enter") == events.count("exit") == 1
-    assert events.count("calibration") == events.count("stack") == len(roots)
+    assert events.count("calibration") == events.count("stack") == panel_count
     assert events.count("postprocess") == {"stack": 0, "postprocess": 1, "mosaic": 1}[mode]
     assert events.count("mosaic") == int(mode == "mosaic")
 
@@ -642,7 +669,11 @@ def test_autoghs_only_reuses_final_images_without_upstream(
     from lib.postprocess_resume import PostProcessResume
 
     _, run, stack, mosaic, calibrated = pipeline
-    roots = [make_session(tmp_path, name, 0)[0] for name in (('north', 'south') if mosaic_mode else ('north',))]
+    if mosaic_mode:
+        root, roots = make_mosaic(tmp_path, [('north', 0), ('south', 0)])
+    else:
+        root, _ = make_session(tmp_path, 'north', 0)
+        roots = [root]
     images = [tmp_path / 'prior_final.fits'] if mosaic_mode else [
         tmp_path / 'out' / root.name / f'{root.name}_combined.fits' for root in roots]
     directory = tmp_path / 'work/field' if mosaic_mode else tmp_path / 'out'
@@ -664,8 +695,8 @@ def test_autoghs_only_reuses_final_images_without_upstream(
         return {'output_image': str(image)}
 
     monkeypatch.setattr(PostProcessingProcessor, 'post_process', process)
-    options = ['--mosaic', '--mosaic-name', 'field'] if mosaic_mode else []
-    assert run(roots, *options, resume_mode, '--ghs-final-strength', '.8') == 0
+    options = ['--mosaic', '--output-name', 'field'] if mosaic_mode else []
+    assert run([root], *options, resume_mode, '--ghs-final-strength', '.8') == 0
     assert calls == images
     assert calibrated == {}
     stack.assert_not_called()
@@ -778,50 +809,14 @@ def test_lightprocessor_empty_session_does_not_stack(
     stack.assert_not_called()
 
 
-def test_cli_discovery_delegates_to_lightprocessor(
-    tmp_path: Path, pipeline: PipelineFixture, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """La validation CLI utilise les mêmes règles que le traitement de session."""
-    from lib.lightprocessor import LightProcessor
-
-    cli, _, _, _, _ = pipeline
-    expected = [tmp_path / 'night']
-    discovery = Mock(return_value=expected)
-    monkeypatch.setattr(LightProcessor, 'discover_subsessions', discovery)
-    assert cli.discover_session_roots(tmp_path) == expected
-    discovery.assert_called_once_with(tmp_path)
-
-
-@pytest.mark.parametrize("session_names, expected", [
-    (["session_M31_nord", "session_M31_sud"], "session_M31"),
-    (["NGC7000_panel1", "NGC7000_panel2", "NGC7000_panel3"], "NGC7000_panel"),
-    (["M42_rouge", "M42_vert", "M42_bleu"], "M42"),
-    (["IC1396_A", "IC1396_B"], "IC1396"),
-    (["session1", "session2"], "session"),
-    (["A", "B"], ""),
-    (["completely_different", "names_here"], ""),
-    (["single_session"], "single_session"),
-    (["M31_mosaic_part_1", "M31_mosaic_part_2"], "M31_mosaic_part"),
-    (["2023_10_15_M31", "2023_10_15_M42"], "2023_10_15_M"),
-    ([], ""),
-    (["north_M31", "south_M31"], "M31"),
-])
-def test_calculate_common_basename(
-    pipeline: PipelineFixture, session_names: list[str], expected: str,
-) -> None:
-    """Le script nomme la mosaïque à partir des noms des sessions fournies."""
-    cli, _, _, _, _ = pipeline
-    session_dirs = [Path(name) for name in session_names]
-    assert cli.calculate_common_basename(session_dirs) == expected
-
-
 def test_multiple_roots_without_mosaic_are_rejected_before_processing(
     tmp_path: Path, pipeline: PipelineFixture,
 ) -> None:
-    """Une entrée unique est obligatoire sans mosaïque, même en simulation."""
+    """Une entrée unique est obligatoire, même en simulation."""
     _, run, stack, mosaic, calibrated = pipeline
     roots = [make_session(tmp_path, name, 0)[0] for name in ('M31', 'M33')]
-    assert run(roots, '--dry-run') == 1
+    with pytest.raises(SystemExit):
+        run(roots, '--dry-run')
     assert not calibrated and not (tmp_path / 'out').exists()
     stack.assert_not_called()
     mosaic.return_value.post_process.assert_not_called()
@@ -865,3 +860,60 @@ def test_logical_input_name_is_preserved_for_symlinked_datasets(
     import json
     marker = tmp_path / 'out/M33/01_calibration/source.json'
     assert json.loads(marker.read_text())['source'] == str(real.resolve())
+
+
+def test_mosaic_builds_root_and_panel_dark_levels(
+    tmp_path: Path, pipeline: PipelineFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Darks et flats racine et panneau sont transmis du plus proche au plus lointain."""
+    from lib.lightprocessor import FlatLevel
+
+    import lib.lightprocessor as processing
+    from lib.darkprocess import DarkLib
+
+    cli, _, stack, _, _ = pipeline
+    root, (north, south) = make_mosaic(tmp_path, [('north', 1), ('south', 0)])
+    for directory in (root / 'dark', north / 'Dark', south / 'dark',
+                      root / 'flat', north / 'Flat'):
+        directory.mkdir()
+    built: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(DarkLib, 'build_level_masters', lambda self, raw, dry_run=False: (
+        built.append((raw, Path(self.dark_library_path), Path(self.work_dir))) or []))
+    levels: dict[str, list[Path]] = {}
+    flats: dict[str, list[FlatLevel]] = {}
+    original = processing.LightProcessor.process_target.__func__
+
+    def record(cls, session_dir, *args, dark_levels=(), flat_levels=(), **kwargs):
+        """Mémorise les niveaux reçus par chaque panneau."""
+        levels[Path(session_dir).name] = list(dark_levels)
+        flats[Path(session_dir).name] = list(flat_levels)
+        return original(cls, session_dir, *args, dark_levels=dark_levels,
+                        flat_levels=flat_levels, **kwargs)
+
+    monkeypatch.setattr(processing.LightProcessor, 'process_target', classmethod(record))
+    library = tmp_path / 'library'
+    library.mkdir()
+    monkeypatch.setattr(sys, 'argv', [
+        'lightProcess.py', str(root), '--mosaic', '--no-postprocess', '--dark-lib', str(library),
+        '--output', str(tmp_path / 'out'), '--work-dir', str(tmp_path / 'work')])
+    assert cli.main() == 0
+    calibration = tmp_path / 'out/field/01_calibration'
+    work = tmp_path / 'work/field/01_calibration'
+    assert built == [(root / 'dark', calibration / 'master_dark', work / 'dark_process'),
+                     (north / 'Dark', calibration / 'north/master_dark',
+                      work / 'north/dark_process')]
+    assert levels == {
+        'north': [calibration / 'north/master_dark', calibration / 'master_dark'],
+        'south': [calibration / 'master_dark'],
+    }
+    # Les darks des flats se cherchent depuis le niveau des flats vers la racine.
+    root_darks = (calibration / 'master_dark',)
+    root_flats = FlatLevel(root / 'flat', calibration / 'master_flat', work / 'flat_process',
+                           root_darks)
+    assert flats == {
+        'north': [FlatLevel(north / 'Flat', calibration / 'north/master_flat',
+                            work / 'north/flat_process',
+                            (calibration / 'north/master_dark', *root_darks)), root_flats],
+        'south': [root_flats],
+    }
+    assert stack.call_count == 2

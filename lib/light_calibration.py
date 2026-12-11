@@ -12,6 +12,7 @@ from __future__ import annotations
 
 
 import argparse
+from copy import copy
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 from astropy.io import fits
 
 from lib.fits_info import FitsInfo
+from lib.logging_utils import add_session_file_logging, remove_session_file_logging
 from lib.processor import processor
 from lib.siril import SirilSequence
 from lib.siril import Siril
@@ -248,7 +250,8 @@ class MasterFlatProcessor(processor):
             if not self.siril.run_commands(
                 operations,
                 str(self.work_dir),
-                name=f"master_flat_{group_key}",
+                # Sans point : Siril prendrait la suite pour une extension.
+                name=f"master_flat_{group_key}".replace(".", "_"),
             ):
                 raise RuntimeError("Échec de la création du master flat")
             candidates = [expected, Path(f"{output_path}.fit")]
@@ -679,6 +682,149 @@ class SequenceCalibrationProcessor(processor):
             return False
         return isinstance(settings, dict) and settings.get("use_flat") is self.use_flat
 
+    @staticmethod
+    def calibration_sources(
+        dark_path: str | Path | None,
+        flat_files: list[Path] | list[str],
+        flat_dark_path: str | Path | None,
+    ) -> dict[str, object]:
+        """Empreinte des darks et flats d'une calibration, comparable en JSON.
+
+        Les masters sont identifiés par chemin résolu, taille et date de
+        modification (ns) : un master reconstruit au même chemin change
+        d'empreinte. Les flats sont identifiés par leurs chemins résolus triés.
+
+        Parameters
+        ----------
+        dark_path : str, Path or None
+            Master dark des lights.
+        flat_files : list
+            Flats bruts retenus pour le master flat ; vide sans flat.
+        flat_dark_path : str, Path or None
+            Master dark des flats.
+        """
+        def master(path: str | Path | None) -> dict[str, object] | None:
+            """Identité d'un master, ou None s'il n'est pas utilisé."""
+            if not path:
+                return None
+            resolved = Path(path).resolve()
+            try:
+                stat = resolved.stat()
+            except OSError:
+                return {"path": str(resolved)}
+            return {"path": str(resolved), "size": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns}
+
+        return {
+            "master_dark": master(dark_path),
+            "flat_dark": master(flat_dark_path),
+            "flat_files": sorted(str(Path(path).resolve()) for path in flat_files),
+        }
+
+    @staticmethod
+    def sources_match(calibrated_dir: Path, sources: dict[str, object]) -> bool:
+        """Vérifie que les sorties ont été calibrées avec les mêmes darks et flats.
+
+        Un marqueur absent, illisible ou antérieur à l'enregistrement des
+        sources ne permet pas de le vérifier : la recalibration est requise.
+        """
+        marker = calibrated_dir / "calibration_settings.json"
+        try:
+            settings = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(settings, dict) and settings.get("sources") == sources
+
+    def level_master_flat(
+        self,
+        flat_files: list[Path],
+        flat_dark_path: str | Path | None,
+        sequence_name: str,
+        output_base: Path,
+        work_dir: Path,
+        group_key: str,
+    ) -> Path:
+        """Réutilise ou construit le master flat rangé au niveau de ses flats.
+
+        Le master ``<output_base>.fits`` est accompagné de ``<output_base>.json``,
+        empreinte de ses flats et de leur master dark
+        (``calibration_sources``). Il est réutilisé tel quel si l'empreinte est
+        identique, par exemple par une autre session qui partage les flats du
+        panneau ou de la racine ; sinon il est reconstruit. La création est
+        journalisée à la suite de ``<work_dir>/master_flat.log`` ; le journal
+        et le plan d'appels Siril restent dans ``work_dir``.
+
+        Parameters
+        ----------
+        flat_files : list[Path]
+            Flats bruts compatibles, de même temps de pose.
+        flat_dark_path : str, Path or None
+            Master dark des flats ; requis si les darks sont actifs.
+        sequence_name : str
+            Nom de la séquence Siril des flats.
+        output_base : Path
+            Chemin du master sans extension, dans le dossier ``master_flat``.
+        work_dir : Path
+            Dossier ``flat_process`` du niveau.
+        group_key : str
+            Groupe de lights demandeur, pour les messages.
+
+        Returns
+        -------
+        Path
+            Master flat utilisable.
+
+        Raises
+        ------
+        RuntimeError
+            Si Siril échoue ou ne produit pas le master flat.
+        """
+        sources = self.calibration_sources(None, flat_files, flat_dark_path)
+        fingerprint = Path(f"{output_base}.json")
+        existing = next((path for path in (Path(f"{output_base}.fits"),
+                                           Path(f"{output_base}.fit")) if path.is_file()), None)
+        try:
+            stored = json.loads(fingerprint.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stored = None
+        if existing is not None and stored == sources:
+            logging.info("Réutilisation du master flat %s pour le groupe %s",
+                         existing, group_key)
+            return existing
+
+        level = logging.getLevelName(logging.getLogger().getEffectiveLevel())
+        handler = add_session_file_logging(
+            work_dir / "master_flat.log", str(level), mode="a")
+        try:
+            logging.info(
+                "=== Création du master flat : %d flats — groupe %s ===",
+                len(flat_files), group_key,
+            )
+            logging.info("Master flat de niveau : %s", output_base)
+            for flat_file in flat_files:
+                logging.info("  Flat : %s", flat_file)
+            if flat_dark_path:
+                logging.info("Master dark des flats : %s", flat_dark_path)
+            output_base.parent.mkdir(parents=True, exist_ok=True)
+            flat_processor = copy(self.master_flat_processor)
+            flat_processor.work_dir = work_dir
+            flat_report = flat_processor.post_process(
+                flat_files[0],
+                output_base,
+                args=argparse.Namespace(
+                    sequence_name=sequence_name,
+                    flat_files=flat_files,
+                    flat_dark_path=str(flat_dark_path) if flat_dark_path else None,
+                    group_key=output_base.name,
+                    dry_run=False,
+                ),
+            )
+            master = Path(str(flat_report["output_image"]))
+            fingerprint.write_text(json.dumps(sources, indent=2), encoding="utf-8")
+            return master
+        finally:
+            remove_session_file_logging(handler)
+
     def _generate_commands(
         self,
         sequence_name: str,
@@ -771,6 +917,8 @@ class SequenceCalibrationProcessor(processor):
         flat_dark_path = options.flat_dark_path
         flat_sequence_name = options.flat_sequence_name
         master_flat_base = Path(options.master_flat_output_base)
+        master_flat_work_dir = Path(
+            getattr(options, "master_flat_work_dir", None) or self.work_dir)
         dry_run = options.dry_run
         calibration_stage = options.calibration_stage
         stack_params = options.stack_params
@@ -822,24 +970,10 @@ class SequenceCalibrationProcessor(processor):
         try:
             self._prepare_sequence(self.work_dir, sequence_name, light_files)
             if flat_files:
-                logging.info(
-                    "=== Création du master flat : %d flats — groupe %s ===",
-                    len(flat_files), group_key,
+                flat_path = self.level_master_flat(
+                    flat_files, flat_dark_path, flat_sequence_name,
+                    master_flat_base, master_flat_work_dir, group_key,
                 )
-                if flat_dark_path:
-                    logging.info("Master dark des flats : %s", flat_dark_path)
-                flat_report = self.master_flat_processor.post_process(
-                    flat_files[0],
-                    master_flat_base,
-                    args=argparse.Namespace(
-                        sequence_name=flat_sequence_name,
-                        flat_files=flat_files,
-                        flat_dark_path=str(flat_dark_path) if flat_dark_path else None,
-                        group_key=group_key,
-                        dry_run=False,
-                    ),
-                )
-                flat_path = Path(str(flat_report["output_image"]))
             else:
                 logging.info("Master flat non utilisé : aucun flat compatible")
 
@@ -880,7 +1014,12 @@ class SequenceCalibrationProcessor(processor):
                     f"Aucune sortie calibrée trouvée dans le dossier: {output_path}"
                 )
             (output_path / "calibration_settings.json").write_text(
-                json.dumps({"use_flat": self.use_flat}), encoding="utf-8"
+                json.dumps({
+                    "use_flat": self.use_flat,
+                    "sources": self.calibration_sources(
+                        dark_path, flat_files, flat_dark_path if flat_files else None),
+                }),
+                encoding="utf-8",
             )
             logging.info(
                 "Calibration terminée : %d FITS calibrés dans %s",

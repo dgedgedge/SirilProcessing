@@ -84,9 +84,9 @@ def test_reports_and_manifest_stay_inside_stages(tmp_path: Path) -> None:
     PostProcessResume.save_final_images(layout.root, roots, True, [layout.image])
     assert PostProcessResume.final_images(layout.root, tmp_path / 'work', roots, 'M31') == [layout.image]
     assert not list(layout.root.glob('*.json')) and not list(layout.root.glob('*.txt'))
-    assert layout.panel(1, True) == layout.calibration / 'part_01'
-    assert layout.panel(2, True) == layout.calibration / 'part_02'
-    assert layout.panel(1, False) == layout.calibration
+    assert layout.panel('north', True) == layout.calibration / 'north'
+    assert layout.panel('north', False) == layout.calibration
+    assert layout.master_darks == layout.calibration / 'master_dark'
 
 
 def test_interrupted_numbered_history_is_resumable_without_guessing(tmp_path: Path) -> None:
@@ -166,20 +166,31 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
     assert layout.image.read_bytes() == source_bytes
 
 
-def test_panel_identity_survives_reordering_and_new_sources(tmp_path: Path) -> None:
-    """Réordonner les entrées ne réutilise jamais la calibration d'un autre panneau."""
-    layout = OutputLayout(tmp_path / 'M31')
+def test_panels_are_named_after_their_input_directory(tmp_path: Path) -> None:
+    """Chaque panneau garde le nom de son répertoire ; une autre source exige une purge."""
+    layout = OutputLayout(tmp_path / 'out/M31')
     layout.create()
-    north, south, west = [tmp_path / name for name in ('north', 'south', 'west')]
+    north, south = [tmp_path / 'M31' / name for name in ('north', 'south')]
     first = layout.calibration_plan([north, south], True)
-    assert first == [layout.panel(1, True), layout.panel(2, True)]
+    assert first == [layout.calibration / 'north', layout.calibration / 'south']
     for source, directory in zip((north, south), first):
         layout.write_summary(directory / 'source.json', {'source': str(source.resolve())})
     assert layout.calibration_plan([south, north], True) == first[::-1]
-    assert layout.calibration_plan([south, west], True) == [first[1], layout.panel(3, True)]
+    other = tmp_path / 'other' / 'north'
+    with pytest.raises(ValueError, match='purge-target'):
+        layout.calibration_plan([other, south], True)
+    with pytest.raises(ValueError, match='même nom'):
+        layout.calibration_plan([north, tmp_path / 'elsewhere' / 'north'], True)
     layout.write_summary(layout.calibration / 'source.json', {'source': str(north.resolve())})
     with pytest.raises(ValueError, match='source'):
         layout.calibration_plan([south], False)
+
+
+@pytest.mark.parametrize('name', ['', '..', 'master_dark', 'a/b'])
+def test_reserved_or_invalid_panel_names_are_refused(tmp_path: Path, name: str) -> None:
+    """Un nom de panneau ne peut ni sortir de 01_calibration ni masquer master_dark."""
+    with pytest.raises(ValueError, match='panneau'):
+        OutputLayout(tmp_path).panel(name, True)
 
 
 @pytest.mark.parametrize('compare_chains', [True, False])

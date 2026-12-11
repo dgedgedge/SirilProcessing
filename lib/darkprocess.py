@@ -12,9 +12,11 @@ import datetime
 import logging
 import os
 import shutil
+from pathlib import Path
 
 from lib.config import Config
 from lib.fits_info import FitsInfo
+from lib.logging_utils import add_session_file_logging, remove_session_file_logging
 from lib.siril import Siril
 from lib.siril_api import SirilCommand, command
 
@@ -24,6 +26,9 @@ class DarkLib:
     Classe pour gérer une bibliothèque de master darks.
     Fournit des méthodes pour grouper, empiler et maintenir des master darks.
     """
+
+    LEVEL_LOG_NAME = "master_dark.log"
+    """Journal cumulé des compilations de masters d'un niveau, dans work_dir."""
 
     CONFIG_DEFAULTS = {
         "dark_library_path": os.path.abspath(os.path.expanduser("~/darkLib")),
@@ -248,14 +253,34 @@ class DarkLib:
     }
 
     def __init__(
-        self, config: Config | None = None, force_recalc: bool | None = None
+        self,
+        config: Config | None = None,
+        force_recalc: bool | None = None,
+        library_path: str | os.PathLike[str] | None = None,
+        work_dir: str | os.PathLike[str] | None = None,
+        temperature_precision: float | None = None,
     ) -> None:
         """
         Initialise la bibliothèque de master darks avec les paramètres de configuration.
 
-        Args:
-            config: Configuration object
-            force_recalc: Force recalculation of all master darks regardless of age
+        Parameters
+        ----------
+        config : Config, optional
+            Configuration du processus ; l'instance unique par défaut.
+        force_recalc : bool, optional
+            Recalculer tous les masters sans tenir compte de leur âge.
+        library_path : path-like, optional
+            Répertoire des masters à la place de ``dark_library_path`` :
+            dossier ``master_dark`` d'un niveau de l'arborescence de sortie.
+        work_dir : path-like, optional
+            Répertoire de travail Siril à la place de ``work_dir``.
+        temperature_precision : float, optional
+            Pas de regroupement en °C à la place de ``temperature_precision``,
+            pour aligner les masters de niveau sur la calibration des lights.
+
+        Notes
+        -----
+        Les répertoires de masters et de travail sont créés s'ils manquent.
         """
 
         logging.info("Initializing DarkLib instance.")
@@ -268,10 +293,11 @@ class DarkLib:
 
         # Configuration
         defaults = self.CONFIG_DEFAULTS
-        self.dark_library_path = config.get(
+        self.dark_library_path = str(library_path) if library_path is not None else config.get(
             "dark_library_path", defaults["dark_library_path"]
         )
-        self.work_dir = config.get("work_dir", defaults["work_dir"])
+        self.work_dir = (str(work_dir) if work_dir is not None
+                         else config.get("work_dir", defaults["work_dir"]))
         self.siril_cfa = config.get("cfa", defaults["cfa"])
         self.siril_output_norm = config.get("output_norm", defaults["output_norm"])
         self.siril_rejection_method = config.get(
@@ -288,9 +314,11 @@ class DarkLib:
 
         # Initialisation de l'instance Siril avec la configuration par défaut
         self.siril = Siril.create_with_defaults()
-        self.temperature_precision = config.get(
-            "temperature_precision", defaults["temperature_precision"]
+        self.temperature_precision = (
+            temperature_precision if temperature_precision is not None
+            else config.get("temperature_precision", defaults["temperature_precision"])
         )
+        self.validate_darks = config.get("validate_darks", defaults["validate_darks"])
         self.min_darks_threshold = config.get(
             "min_darks_threshold", defaults["min_darks_threshold"]
         )
@@ -413,6 +441,11 @@ class DarkLib:
             Contrôler les statistiques des sources avant un empilement nécessaire,
             par défaut True. Les fichiers rejetés restent sur disque. Si moins
             de deux sources sont valides, aucun master n'est produit.
+
+        Raises
+        ------
+        RuntimeError
+            Si le script Siril échoue ; ``process_dir`` est conservé.
         """
         # Récupérer l'objet FitsInfo avec la date la plus récente
         latest_infoFile: FitsInfo | None = None
@@ -656,11 +689,11 @@ class DarkLib:
 
         operations = [command('cd', link_dir), command('convert', 'dark', f'-out={process_dir}'),
                       command('cd', process_dir), SirilCommand.from_text(stack_line)]
-        if not self.siril.run_commands(operations, process_dir):
-            logging.error(
+        if not self.siril.run_commands(operations, process_dir,
+                                       name=self.siril_run_name(group_key)):
+            raise RuntimeError(
                 f"Erreur critique : l'exécution du script Siril a échoué pour le groupe {group_key}. Le répertoire de travail est conservé pour inspection : {process_dir}"
             )
-            exit(1)
 
         temp_master_dark_path = os.path.join(process_dir, siril_output_name)
         if os.path.exists(temp_master_dark_path):
@@ -913,9 +946,14 @@ class DarkLib:
                 os.makedirs(link_dir, exist_ok=True)
 
                 # Passer les fichiers originaux au stacking (les liens seront créés après validation)
-                self.stack_and_save_master_dark(
-                    group_key, files, process_dir, link_dir, validate_darks
-                )
+                try:
+                    self.stack_and_save_master_dark(
+                        group_key, files, process_dir, link_dir, validate_darks
+                    )
+                finally:
+                    # Journal et plan Siril copiés dans work_dir, même en cas
+                    # d'échec ; process_dir n'est alors pas supprimé.
+                    self.keep_siril_logs(Path(process_dir), Path(self.work_dir))
 
                 # Nettoyer le répertoire process après traitement
                 shutil.rmtree(process_dir, ignore_errors=True)
@@ -929,6 +967,115 @@ class DarkLib:
             if os.path.exists(process_dir):
                 shutil.rmtree(process_dir, ignore_errors=True)
             raise  # Re-lancer l'exception pour la gestion au niveau supérieur
+
+    @staticmethod
+    def siril_run_name(group_key: str) -> str:
+        """Nom des journaux Siril d'un groupe, sans point pris pour une extension.
+
+        >>> DarkLib.siril_run_name("Cam_T-10.0_E60_G0_B1x1")
+        'dark_Cam_T-10_0_E60_G0_B1x1'
+        """
+        return "dark_" + group_key.replace(".", "_")
+
+    @staticmethod
+    def keep_siril_logs(process_dir: Path, destination: Path) -> list[Path]:
+        """Copie journaux et plans d'appels Siril de ``process_dir`` dans ``destination``.
+
+        Returns
+        -------
+        list[Path]
+            Copies écrites ; une copie précédente du même groupe est remplacée.
+        """
+        if not process_dir.is_dir():
+            return []
+        destination.mkdir(parents=True, exist_ok=True)
+        copies = []
+        for pattern in ("*.log", "*.commands.json"):
+            for source in sorted(process_dir.glob(pattern)):
+                copies.append(Path(shutil.copy2(source, destination / source.name)))
+        return copies
+
+    def build_level_masters(self, raw_dir: Path, dry_run: bool = False) -> list[Path]:
+        """Compile les darks bruts d'un niveau en masters dans ``dark_library_path``.
+
+        Les darks sont groupés comme en bibliothèque (``group_dark_files``).
+        Le journal de la compilation est ajouté à ``<work_dir>/master_dark.log``
+        et chaque empilement y laisse son journal et son plan d'appels Siril
+        (``dark_<groupe>.log``, ``dark_<groupe>.commands.json``).
+        Un groupe de plusieurs fichiers est empilé par
+        ``stack_and_save_master_dark`` avec les mêmes paramètres, contrôles et
+        critères de réutilisation ; un groupe d'un seul fichier est considéré
+        comme un master et copié tel quel (``copy2``, recopié seulement si sa
+        taille ou sa date change). Les masters de groupes disparus des darks
+        bruts sont supprimés : ce répertoire ne contient que des sorties.
+
+        Parameters
+        ----------
+        raw_dir : Path
+            Dossier dark/ ou Dark/ du niveau, parcouru récursivement ; jamais
+            modifié.
+        dry_run : bool, optional
+            N'annoncer que les groupes, sans rien écrire ni supprimer.
+
+        Returns
+        -------
+        list[Path]
+            Masters présents après compilation, triés ; en simulation, ceux
+            déjà présents.
+
+        Raises
+        ------
+        RuntimeError
+            Si un empilement Siril échoue.
+        """
+        master_dir = Path(self.dark_library_path)
+        if dry_run:
+            groups = self.group_dark_files([str(raw_dir)], log_groups=False)
+            for key, infos in groups.items():
+                logging.info("[DRY-RUN] Master dark de niveau %s (%d dark(s))", key, len(infos))
+            return self.level_master_files(master_dir)
+        level = logging.getLevelName(logging.getLogger().getEffectiveLevel())
+        handler = add_session_file_logging(
+            Path(self.work_dir) / self.LEVEL_LOG_NAME, str(level), mode="a")
+        try:
+            logging.info("=== Master darks : %s -> %s ===", raw_dir, master_dir)
+            return self._build_level_masters(raw_dir, master_dir)
+        finally:
+            remove_session_file_logging(handler)
+
+    def _build_level_masters(self, raw_dir: Path, master_dir: Path) -> list[Path]:
+        """Corps de ``build_level_masters`` hors simulation, journal ouvert."""
+        groups = self.group_dark_files([str(raw_dir)], log_groups=True)
+        logging.info("Darks bruts %s : %d groupe(s)", raw_dir, len(groups))
+        master_dir.mkdir(parents=True, exist_ok=True)
+        to_stack = {}
+        for key, infos in groups.items():
+            if len(infos) > 1:
+                to_stack[key] = infos
+                continue
+            source = Path(infos[0].filepath)
+            target = master_dir / f"{key}.fit"
+            if target.is_file():
+                before, after = source.stat(), target.stat()
+                if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                    continue
+            shutil.copy2(source, target)
+            logging.info("Dark unique retenu comme master %s : %s", key, source)
+        if to_stack:
+            self.process_all_groups(to_stack, validate_darks=self.validate_darks)
+        for master in self.level_master_files(master_dir):
+            if master.stem not in groups:
+                master.unlink()
+                logging.info("Master dark de niveau obsolète supprimé : %s", master)
+        return self.level_master_files(master_dir)
+
+    @staticmethod
+    def level_master_files(master_dir: Path) -> list[Path]:
+        """Liste les FITS d'un dossier de masters, sans sous-dossiers, triés."""
+        if not master_dir.is_dir():
+            return []
+        return sorted(path for path in master_dir.iterdir()
+                      if path.is_file() and path.suffix.lower() in (".fit", ".fits"))
 
     def generate_processing_report(self) -> None:
         """

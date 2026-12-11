@@ -37,7 +37,6 @@ class Mosaic(processor):
     parameter_persistence = dict.fromkeys(
         (
             "mosaic_inputs",
-            "mosaic_name",
             "gradient_output_dir",
             "mosaic_gradient_masks",
         ),
@@ -128,11 +127,6 @@ class Mosaic(processor):
             type=Path,
             metavar="FITS",
             help="Un masque 2D par panneau, même grille et ordre ; pixels non nuls exclus",
-        )
-        parser.add_argument(
-            "--mosaic-name",
-            type=str,
-            help="Nom de la mosaïque (obligatoire si le nom automatique fait moins de 3 caractères)",
         )
         if include_inputs:
             parser.add_argument(

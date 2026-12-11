@@ -1,7 +1,6 @@
 from lib.siril_api import format_commands as _format_commands, SirilCommand as _SirilCommand
 import argparse
 from argparse import Namespace
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -22,14 +21,6 @@ from lib.lightprocessor import LightProcessor
 from lib.light_stacking import SessionStackingProcessor
 from lib.processor import processor
 
-_light_process_spec = importlib.util.spec_from_file_location(
-    "light_process_cli_tests",
-    Path(__file__).parents[1] / "bin" / "lightProcess.py",
-)
-assert _light_process_spec is not None and _light_process_spec.loader is not None
-_light_process_cli = importlib.util.module_from_spec(_light_process_spec)
-_light_process_spec.loader.exec_module(_light_process_cli)
-discover_session_roots = _light_process_cli.discover_session_roots
 
 
 def _write_fits_frame(path, image_type, exptime=180.0, temperature=-10.0, gain=125.0):
@@ -44,21 +35,6 @@ def _write_fits_frame(path, image_type, exptime=180.0, temperature=-10.0, gain=1
     header["YBINNING"] = 1
     header["DATE-OBS"] = "2026-09-13T20:00:00"
     fits.PrimaryHDU(data=data, header=header).writeto(path, overwrite=True)
-
-
-def test_discover_session_roots(tmp_path):
-    target_root = tmp_path / "target"
-    session_a = target_root / "session_a"
-    session_b = target_root / "session_b"
-    session_c = target_root / "ignore_me"
-
-    (session_a / "light").mkdir(parents=True)
-    (session_b / "Light").mkdir(parents=True)
-    session_c.mkdir(parents=True)
-
-    discovered = discover_session_roots(target_root)
-
-    assert discovered == [session_a, session_b]
 
 
 def test_flat_calibration_uses_dark_only():
@@ -229,21 +205,6 @@ def test_master_flat_processor_rejects_empty_sequence(tmp_path):
         )
 
     siril.run_commands.assert_not_called()
-
-
-def test_discover_session_roots_for_target_with_multiple_sessions(tmp_path):
-    target_root = tmp_path / "M_33"
-    session_01 = target_root / "session_01"
-    session_02 = target_root / "session_02"
-    notes_dir = target_root / "notes"
-
-    (session_01 / "light").mkdir(parents=True)
-    (session_02 / "Light").mkdir(parents=True)
-    notes_dir.mkdir()
-
-    discovered = discover_session_roots(target_root)
-
-    assert discovered == [session_01, session_02]
 
 
 def test_generate_siril_script_rebuilds_calibrated_sequence(tmp_path):
@@ -938,9 +899,20 @@ def test_direct_stack_sequence_preserves_sources(
     assert {source: source.read_bytes() for source in sources} == before
 
 
+def _session_master(treatment: LightProcessor, dark: Path) -> Path:
+    """Copie de master attendue pour un dark seul dans son groupe."""
+    from lib.fits_info import FitsInfo
+
+    key = FitsInfo(str(dark)).group_key(treatment.calibration_processor.temp_precision)
+    return treatment.session_master_dark_dir / f"{key}.fit"
+
+
 @pytest.mark.parametrize("directory_name", ["dark", "Dark"])
-def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) -> None:
-    """Le fichier local compatible suffit sans bibliothèque et reste intact."""
+def test_single_local_dark_without_library(
+    tmp_path: Path, directory_name: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un dark seul dans son groupe devient master de session ; la source reste intacte."""
+    caplog.set_level("INFO")
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -960,7 +932,12 @@ def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) 
         tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
         calibration_processor=calibration,
     )
-    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == dark
+    expected = _session_master(treatment, dark)
+    assert treatment.build_session_master_darks() == [expected]
+    log = tmp_path / "work" / "dark_process" / "master_dark.log"
+    assert "Dark unique retenu comme master" in log.read_text(encoding="utf-8")
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == expected
+    assert expected.read_bytes() == original
     assert dark.read_bytes() == original
 
 
@@ -973,7 +950,11 @@ def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) 
 def test_local_dark_selection_and_library_fallback(
     tmp_path: Path, local_case: str,
 ) -> None:
-    """Le candidat local est prioritaire seulement s'il est unique et compatible."""
+    """Le master de session est prioritaire seulement s'il est compatible.
+
+    Les fichiers non FITS ou d'un autre type sont ignorés à la compilation ;
+    un master incompatible laisse la place à la bibliothèque.
+    """
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -1025,8 +1006,10 @@ def test_local_dark_selection_and_library_fallback(
         tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
         calibration_processor=calibration,
     )
+    treatment.build_session_master_darks()
     expected = (
-        dark if local_case in ("matching", "gain_lower", "gain_higher")
+        _session_master(treatment, dark)
+        if local_case in ("matching", "gain_lower", "gain_higher", "multiple")
         else master
     )
     if local_case == "disabled":
@@ -1276,7 +1259,7 @@ def test_light_group_looks_up_dark_at_median_temperature(tmp_path: Path, monkeyp
 
 
 def test_compatible_local_dark_wins_over_closer_library_master(tmp_path: Path) -> None:
-    """Le dark local compatible reste prioritaire, même plus éloigné en température."""
+    """Le master de session compatible reste prioritaire, même plus éloigné en température."""
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -1296,4 +1279,74 @@ def test_compatible_local_dark_wins_over_closer_library_master(tmp_path: Path) -
     treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
                                calibration_processor=calibration)
 
-    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == local
+    treatment.build_session_master_darks()
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == _session_master(
+        treatment, local)
+
+
+@pytest.mark.parametrize(("available", "expected"), [
+    ({"session": -10.0, "panel": -9.6, "root": -9.6}, "session"),
+    ({"panel": -10.0, "root": -9.6}, "panel"),
+    ({"panel_exposure": -9.6, "root": -10.0}, "root"),
+    ({"panel": -11.0, "root": -12.0}, "library"),
+    ({}, "library"),
+])
+def test_dark_levels_are_searched_from_session_to_library(
+    tmp_path: Path, available: dict[str, float], expected: str,
+) -> None:
+    """Le premier niveau doté d'un master compatible l'emporte, même moins proche en température."""
+    from lib.config import Config
+    from lib.fits_info import FitsInfo
+
+    Config(tmp_path / "config.json")
+    session = tmp_path / "M31/north/n1"
+    (session / "light").mkdir(parents=True)
+    light = session / "light" / "light.fit"
+    _write_fits_frame(light, "Light", temperature=-9.6)
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    levels = {name: tmp_path / "out" / name for name in ("panel", "root")}
+    paths = {}
+    for name, temperature in available.items():
+        if name == "session":
+            (session / "dark").mkdir()
+            paths[name] = _master_at(session / "dark", "raw.fit", temperature)
+            continue
+        level = name.removesuffix("_exposure")
+        levels[level].mkdir(parents=True, exist_ok=True)
+        paths[level] = _master_at(levels[level], f"{name}.fit", temperature)
+        if name.endswith("_exposure"):
+            with fits.open(paths[level], mode="update") as hdus:
+                hdus[0].header["EXPTIME"] = 60.0
+    library = tmp_path / "library"
+    library.mkdir()
+    paths["library"] = _master_at(library, "library.fit", -9.6)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    treatment = LightProcessor(
+        session, tmp_path / "out/session", tmp_path / "work/session", siril=Mock(),
+        calibration_processor=calibration, dark_levels=[levels["panel"], levels["root"]],
+    )
+    treatment.build_session_master_darks()
+    if expected == "session":
+        paths["session"] = _session_master(treatment, paths["session"])
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == paths[expected]
+
+
+def test_upper_dark_levels_replace_missing_library(tmp_path: Path) -> None:
+    """Sans bibliothèque, un niveau supérieur suffit à valider la session."""
+    session = tmp_path / "s1"
+    (session / "light").mkdir(parents=True)
+    level = tmp_path / "out/master_dark"
+    level.mkdir(parents=True)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(tmp_path / "missing"),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    LightProcessor(session, tmp_path / "out/s1", tmp_path / "work/s1", siril=Mock(),
+                   calibration_processor=calibration, dark_levels=[level])
+    with pytest.raises(ValueError, match="librairie de darks"):
+        LightProcessor(session, tmp_path / "out/s1", tmp_path / "work/s1", siril=Mock(),
+                       calibration_processor=calibration)

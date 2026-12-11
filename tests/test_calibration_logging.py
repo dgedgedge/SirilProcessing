@@ -5,6 +5,7 @@ from lib.siril_api import format_commands as _format_commands, SirilCommand as _
 
 import logging
 from pathlib import Path
+import re
 from unittest.mock import Mock
 
 import numpy as np
@@ -49,11 +50,14 @@ def calibration(
         if name.startswith("master_flat_"):
             if "calibrate flat_" in content:
                 assert "stack pp_flat_" in content
-                assert str(dark_library / "dark_flat.fit") in content
+                assert f"-dark={siril.expected_flat_dark}" in content
             else:
                 assert "stack flat_" in content
+            # Comme Siril, écrire le master au chemin -out= de la commande stack.
+            output = re.search(r"-out=(\S+)", content.split("stack ", 1)[1])
+            assert output is not None
             fits.writeto(
-                directory / (name + ".fit"),
+                Path(output[1] + ".fit"),
                 np.ones((12, 12), dtype=np.float32), overwrite=True,
             )
         else:
@@ -66,6 +70,8 @@ def calibration(
         return True
 
     siril = Mock()
+    # Dark attendu pour calibrer les flats ; un test peut le remplacer.
+    siril.expected_flat_dark = dark_library / "dark_flat.fit"
     siril.run_commands.side_effect = run_script
     monkeypatch.setattr(Siril, "create_with_defaults", lambda: siril)
     processor = LightProcessor(
@@ -233,7 +239,9 @@ def test_flat_toggle_invalidates_calibration_cache(
 
     processor, run_script = calibration
     dark_library = processor.calibration_processor.dark_library_path
-    for use_flat, expected_calls in [(True, 2), (False, 1), (False, 0), (True, 2)]:
+    # Au retour des flats, le master flat de même empreinte est réutilisé :
+    # seule la calibration des lights est relancée.
+    for use_flat, expected_calls in [(True, 2), (False, 1), (False, 0), (True, 1)]:
         processor.calibration_processor = SequenceCalibrationProcessor(
             processor.siril, processor.work_dir, keep_intermediate=True,
             dark_library_path=dark_library,
@@ -245,3 +253,166 @@ def test_flat_toggle_invalidates_calibration_cache(
         if expected_calls:
             script = _format_commands(run_script.call_args.args[0])
             assert ('-flat=' in script) is use_flat
+
+
+def _move_session_flats(processor: LightProcessor, destination: Path) -> Path:
+    """Déplace les flats de la session vers un dossier de niveau supérieur."""
+    destination.mkdir(parents=True)
+    for path in (processor.session_dir / "Flat").iterdir():
+        path.rename(destination / path.name)
+    return destination
+
+
+def _level(tmp_path: Path, name: str, raw: Path) -> "FlatLevel":
+    """Niveau de flats avec ses dossiers de sortie et de travail."""
+    from lib.lightprocessor import FlatLevel
+
+    return FlatLevel(raw, tmp_path / "out" / name / "master_flat",
+                     tmp_path / "work" / name / "flat_process")
+
+
+@pytest.mark.parametrize("panel_gain", [125.0, 200.0])
+def test_session_without_flats_uses_first_compatible_upper_level(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path, panel_gain: float,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Session sans flat : flats du panneau s'ils conviennent, sinon ceux de la racine."""
+    caplog.set_level(logging.INFO)
+    processor, run_script = calibration
+    root_flats = _move_session_flats(processor, tmp_path / "root/flat")
+    panel_flats = tmp_path / "panel/flat"
+    for index in range(3):
+        write_frame(panel_flats / f"panel_{index}.fit", "Flat", 0.1)
+        with fits.open(panel_flats / f"panel_{index}.fit", mode="update") as hdus:
+            hdus[0].header["GAIN"] = panel_gain
+    processor.flat_levels = (_level(tmp_path, "panel", panel_flats),
+                             _level(tmp_path, "root", root_flats))
+
+    assert processor.process_session({"drizzle": "off"})
+
+    count, level = (3, panel_flats) if panel_gain == 125.0 else (2, root_flats)
+    assert f"{count} flats compatibles retenus ({level})" in caplog.text
+    assert f"=== Création du master flat : {count} flats" in caplog.text
+    assert "-flat=" in _format_commands(run_script.call_args.args[0])
+
+
+def test_no_flat_at_any_level_means_no_flat_correction(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+) -> None:
+    """Sans flat compatible à aucun niveau, les lights ne sont pas corrigées du flat."""
+    processor, run_script = calibration
+    for path in (processor.session_dir / "Flat").iterdir():
+        path.unlink()
+    (tmp_path / "panel/flat").mkdir(parents=True)
+    processor.flat_levels = (_level(tmp_path, "panel", tmp_path / "panel/flat"),)
+    assert processor.process_session({"drizzle": "off"})
+    run_script.assert_called_once()
+    assert "-flat=" not in _format_commands(run_script.call_args.args[0])
+
+
+def test_new_upper_flats_or_rebuilt_dark_invalidate_calibration_cache(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+) -> None:
+    """Des flats apparus au-dessus ou un master dark reconstruit imposent la recalibration."""
+    import os
+
+    processor, run_script = calibration
+    upper = _move_session_flats(processor, tmp_path / "panel/flat")
+    assert processor.process_session({"drizzle": "off"})
+    assert "-flat=" not in _format_commands(run_script.call_args.args[0])
+
+    run_script.reset_mock()
+    processor.flat_levels = (_level(tmp_path, "panel", upper),)
+    assert processor.process_session({"drizzle": "off"})
+    assert run_script.call_count == 2
+    assert "-flat=" in _format_commands(run_script.call_args.args[0])
+
+    run_script.reset_mock()
+    assert processor.process_session({"drizzle": "off"})
+    run_script.assert_not_called()
+
+    library = Path(processor.calibration_processor.dark_library_path)
+    for name, expected_calls in (("dark_light.fit", 1), ("dark_flat.fit", 2)):
+        # Dark des lights reconstruit : seules les lights sont recalibrées ;
+        # dark des flats reconstruit : le master flat est refait aussi.
+        stat = (library / name).stat()
+        os.utime(library / name, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        run_script.reset_mock()
+        assert processor.process_session({"drizzle": "off"})
+        assert run_script.call_count == expected_calls
+
+
+def test_upper_master_flat_is_built_once_at_its_level_and_shared(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Deux sessions sans flat partagent le master flat rangé au niveau du panneau."""
+    caplog.set_level(logging.INFO)
+    processor, run_script = calibration
+    level = _level(tmp_path, "panel", _move_session_flats(processor, tmp_path / "panel/flat"))
+    processor.flat_levels = (level,)
+    assert processor.process_session({"drizzle": "off"})
+    assert run_script.call_count == 2
+
+    masters = sorted(level.master_dir.glob("master_flat_*"))
+    assert [path.suffix for path in masters] == [".fit", ".json"]
+    assert masters[0].name == "master_flat_TestCamera_E0_1_G125_B1x1.fit"
+    log = (level.work_dir / "master_flat.log").read_text(encoding="utf-8")
+    assert "=== Création du master flat : 2 flats" in log
+
+    second_session = tmp_path / "session_2"
+    for index in range(2):
+        write_frame(second_session / "Light" / f"light_{index}.fit", "Light", 180)
+    second = LightProcessor(
+        second_session, output_dir=tmp_path / "out_2", work_dir=tmp_path / "work_2",
+        siril=processor.siril, calibration_processor=processor.calibration_processor,
+        flat_levels=(level,),
+    )
+    run_script.reset_mock()
+    assert second.process_session({"drizzle": "off"})
+    run_script.assert_called_once()
+    assert f"Réutilisation du master flat {masters[0]}" in caplog.text
+    assert f"-flat={masters[0]}" in _format_commands(run_script.call_args.args[0])
+
+
+def test_darkflat_in_flat_directory_is_not_used_as_flat(
+    calibration: tuple[LightProcessor, Mock], caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un darkflat rangé parmi les flats est écarté et signalé, jamais empilé comme flat."""
+    caplog.set_level(logging.INFO)
+    processor, _ = calibration
+    write_frame(processor.session_dir / "Flat" / "darkflat.fit", "Dark Flat", 0.1)
+    assert processor.process_session({"drizzle": "off"})
+    assert "=== Création du master flat : 2 flats" in caplog.text
+    assert "un darkflat est un dark : le placer dans un dossier dark/" in caplog.text
+
+
+def test_darkflats_follow_the_dark_search_from_the_flats_level(
+    calibration: tuple[LightProcessor, Mock], tmp_path: Path,
+) -> None:
+    """Darkflats de session compilés comme des darks ; flats du panneau calibrés par les darks du panneau."""
+    import json
+
+    processor, run_script = calibration
+    (processor.session_dir / "dark").mkdir()
+    write_frame(processor.session_dir / "dark" / "darkflat.fit", "Dark Flat", 0.1)
+    processor.build_session_master_darks()
+    session_master = next(processor.session_master_dark_dir.glob("*_E0.1_*.fit"))
+    processor.siril.expected_flat_dark = session_master
+    assert processor.process_session({"drizzle": "off"})
+
+    panel_darks = tmp_path / "out/panel/master_dark"
+    panel_darks.mkdir(parents=True)
+    write_frame(panel_darks / "darkflat_panel.fit", "Dark Flat", 0.1)
+    raw = _move_session_flats(processor, tmp_path / "panel/flat")
+    from lib.lightprocessor import FlatLevel
+    level = FlatLevel(raw, tmp_path / "out/panel/master_flat",
+                      tmp_path / "work/panel/flat_process", (panel_darks,))
+    processor.flat_levels = (level,)
+    processor._flats_cache.clear()
+    processor.siril.expected_flat_dark = panel_darks / "darkflat_panel.fit"
+    run_script.reset_mock()
+    assert processor.process_session({"drizzle": "off"})
+    assert run_script.call_count == 2
+    fingerprint = json.loads(next(level.master_dir.glob("*.json")).read_text())
+    assert fingerprint["flat_dark"]["path"] == str(panel_darks / "darkflat_panel.fit")

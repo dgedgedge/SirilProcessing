@@ -249,7 +249,9 @@ class FitsInfo:
         """
         return (self.xbinning_value, self.ybinning_value)
 
-    def group_key(self, temperature_precision: float = 0.5) -> str:
+    def group_key(
+        self, temperature_precision: float = 0.5, with_temperature: bool = True,
+    ) -> str:
         """
         Retourne la clé de groupement pour cet objet FitsInfo sous forme de chaîne.
         Format: "CAMERA_T<temp>_E<pose>_G<gain>_O<offset>_B<binning>". Le
@@ -257,6 +259,8 @@ class FitsInfo:
 
         Args:
             temperature_precision: Pas d'arrondi de la température en °C (défaut : 0.5)
+            with_temperature: Faux pour les flats, dont la température n'est
+                pas un critère : le segment ``_T<temp>`` est alors omis.
         """
         if self.validData():
             rounded_temp = round(
@@ -280,8 +284,9 @@ class FitsInfo:
                 f"_O{self.offset_value}" if self.offset_value is not None else ""
             )
 
+            temperature_segment = f"_T{formatted_temp}" if with_temperature else ""
             return (
-                f"{formatted_camera}_T{formatted_temp}_E{formatted_exp}"
+                f"{formatted_camera}{temperature_segment}_E{formatted_exp}"
                 f"_G{formatted_gain}{formatted_offset}_B{formatted_binning}"
             )
         else:
