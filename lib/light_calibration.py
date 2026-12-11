@@ -301,7 +301,8 @@ class SequenceCalibrationProcessor(processor):
         flats et leur master ; ``--flat`` les réactive (défaut).
         ``dark_library_path`` permet de surcharger directement le chemin résolu.
         ``--temperature-precision`` détermine le pas d'arrondi utilisé pour
-        grouper les images et rechercher un master dark compatible.
+        grouper les images, et l'écart maximal entre leur température et la
+        température nominale d'un master dark compatible.
         """
         if args is not None:
             self.set_from_args(args)

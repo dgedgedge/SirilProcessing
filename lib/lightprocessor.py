@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import glob
 import logging
 import os
@@ -11,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from astropy.io import fits
+import numpy as np
 
 from lib.fits_info import FitsInfo
 from lib.light_calibration import SequenceCalibrationProcessor
@@ -882,65 +884,73 @@ class LightProcessor(ParameterizedComponent):
         Returns
         -------
         Path or None
-            Premier dark valide de même caméra, température, exposition,
-            binning et gain arrondi à une unité près, avec STACKCMD compatible
-            si présent des deux côtés.
-            Le fichier local est utilisé tel quel, sans empilement préalable.
+            Dark valide de même caméra, exposition et binning, de gain arrondi
+            à une unité près, avec STACKCMD compatible si présent des deux
+            côtés, dont la température nominale (``CCD-TEMP`` du master,
+            arrondie au pas lors de sa création) s'écarte d'au plus la
+            précision de température de celle de ``light_info``. Un dark local compatible est prioritaire et utilisé
+            tel quel ; sinon le master de bibliothèque le plus proche en
+            température est retenu (à égalité, le premier dans l'ordre des
+            chemins). L'écart mesuré remplace l'égalité des températures
+            arrondies, qui refusait un master à −10,0 °C pour une pose à −9,6 °C ;
+            l'écart avec les darks du master peut atteindre 1,5 fois la précision.
         """
         if not self.calibration_processor.use_dark:
             logging.debug("Mode sans dark: recherche de master dark ignorée")
             return None
 
         local_dark = self._find_local_dark()
-        master_dark_files: list[str] = (
-            [str(local_dark)] if local_dark is not None else []
-        )
+        library_files: list[str] = []
         dark_library_path = self.calibration_processor.dark_library_path
         if dark_library_path:
             dark_lib_path = Path(dark_library_path)
             if dark_lib_path.is_dir():
                 for extension in ("*.fit", "*.fits", "*.FIT", "*.FITS"):
                     pattern = str(dark_lib_path / "**" / extension)
-                    master_dark_files.extend(glob.glob(pattern, recursive=True))
+                    library_files.extend(glob.glob(pattern, recursive=True))
             else:
                 logging.warning("Librairie de darks introuvable: %s", dark_lib_path)
         elif local_dark is None:
             logging.warning("Aucune librairie de darks spécifiée")
 
-        # Analyser chaque master dark pour trouver une correspondance
-        for dark_file in master_dark_files:
+        precision = self.calibration_processor.temp_precision
+
+        def compatible(dark_file: str) -> FitsInfo | None:
+            """Métadonnées du dark s'il convient à ``light_info``, sinon None."""
             try:
                 dark_info = FitsInfo(dark_file)
-
-                if not dark_info.validData():
-                    continue
-
-                if not dark_info.is_dark():
-                    continue
-
-                # Vérifier la correspondance des caractéristiques
-                if light_info.is_equivalent(
-                    dark_info, self.calibration_processor.temp_precision,
-                    gain_tolerance=1,
-                ):
-                    logging.debug(f"Master dark trouvé: {dark_file}")
-                    logging.debug(
-                        f"  Light: T={light_info.temperature()}°C, "
-                        f"Exp={light_info.exptime()}s, "
-                        f"Gain={light_info.gain()}, "
-                        f"Caméra={light_info.camera()}"
-                    )
-                    logging.debug(
-                        f"  Dark:  T={dark_info.temperature()}°C, "
-                        f"Exp={dark_info.exptime()}s, "
-                        f"Gain={dark_info.gain()}, "
-                        f"Caméra={dark_info.camera()}"
-                    )
-                    return Path(dark_file)
-
+                if (dark_info.validData() and dark_info.is_dark()
+                        and light_info.is_equivalent(
+                            dark_info, precision, gain_tolerance=1,
+                            temperature_tolerance=precision)):
+                    return dark_info
             except Exception as e:
                 logging.debug(f"Erreur lors de l'analyse du dark {dark_file}: {e}")
-                continue
+            return None
+
+        if local_dark is not None and compatible(str(local_dark)) is not None:
+            logging.debug(f"Dark local retenu: {local_dark}")
+            return Path(local_dark)
+
+        candidates = [(abs(info.temperature() - light_info.temperature()), path, info)
+                      for path in sorted(library_files)
+                      if (info := compatible(path)) is not None]
+        if candidates:
+            gap, dark_file, dark_info = min(candidates, key=lambda item: (item[0], item[1]))
+            logging.debug(f"Master dark trouvé: {dark_file}")
+            logging.debug(
+                f"  Light: T={light_info.temperature()}°C, "
+                f"Exp={light_info.exptime()}s, "
+                f"Gain={light_info.gain()}, "
+                f"Caméra={light_info.camera()}"
+            )
+            logging.debug(
+                f"  Dark:  T={dark_info.temperature()}°C (écart {gap:.1f} °C), "
+                f"Exp={dark_info.exptime()}s, "
+                f"Gain={dark_info.gain()}, "
+                f"Caméra={dark_info.camera()}"
+            )
+            return Path(dark_file)
 
         logging.warning(
             f"Aucun master dark correspondant trouvé pour: "
@@ -992,7 +1002,11 @@ class LightProcessor(ParameterizedComponent):
         master_dark_path = None
         if self.calibration_processor.use_dark:
             # Chercher le master dark correspondant
-            master_dark_path = self.find_matching_master_dark(reference_light)
+            # Température médiane du groupe : la première pose peut être en bord de pas.
+            dark_reference = copy.copy(reference_light)
+            dark_reference.temperature_value = float(np.median(
+                [info.temperature() for info in light_infos]))
+            master_dark_path = self.find_matching_master_dark(dark_reference)
             if not master_dark_path:
                 self.session_stats["rejected_no_matching_dark"] += len(light_infos)
                 logging.error(
