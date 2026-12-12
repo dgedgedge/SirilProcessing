@@ -71,6 +71,10 @@ PEAK_REFINEMENTS_PER_ROUND = 8
 GENTLE_STRENGTHS = (.0625, .125, .25, .5, .75, 1.0)
 GENTLE_LIMIT = .5
 PROTECTED_HP_LIMIT = .75
+# Points HP fixes du maillage, au pas de 0,125, complétés par les seuils
+# mesurés HP_THRESHOLD_KEYS au début de la recherche (raccords sur l'objet).
+HP_GRID = (.125, .25, .375, .5, .625, .75, .875, 1.0)
+HP_THRESHOLD_KEYS = ('q90', 'diffuse_high', 'q98', 'q99')
 # Jusqu'à 2048 paires horizontales, uniquement pour les gardes brillantes.
 MAX_HIGHLIGHT_PROBES = 2048
 # Régions fixes de cette phase, en intensité normalisée [0,1].
@@ -341,7 +345,7 @@ class QuartileGHSProcessor(processor):
         max_strength : float
             Limite D validée dans ]0,10].
         protected_hp : tuple of float
-            Intensités Q90/Q95/Q98 du début de phase, dans [0,1].
+            Intensités Q90/Q95/Q98/Q99 du début de phase, dans [0,1].
 
         Yields
         ------
@@ -360,7 +364,7 @@ class QuartileGHSProcessor(processor):
             [value for value in GENTLE_STRENGTHS if value <= max_strength],
         ])
         points = symmetry_points(counts)
-        hp_values = sorted(set((.25, .5, .75, 1.0, *protected_hp)))
+        hp_values = sorted(set((*HP_GRID, *protected_hp)))
         yield dict(D=0.0, B=5.0, SP=0.0, LP=0.0, HP=1.0)
         for strength in strengths:
             for b in (15.0, 5.0):
@@ -762,8 +766,8 @@ class QuartileGHSProcessor(processor):
 
         D explore douze forces et des forces faibles ; B=15 et B=5. SP explore
         zéro, le pic et les ruptures de pente. HP inclut les raccords précoces
-        Q90/Q95/Q98, 0,25 et 0,5, ainsi que 0,75 et 1. Les étoiles restent fixes
-        dans la recomposition. Le niveau log est mesuré sur cette recomposition
+        Q90/Q95/Q98/Q99 et la grille de 0,125 à 1 au pas de 0,125. Les étoiles
+        restent fixes dans la recomposition. Le niveau log est mesuré sur cette recomposition
         lorsqu'elle est disponible, sinon sur le fond seul.
         La droite doit atteindre le seuil configuré à 0,8 sur l’échelle des
         effectifs du graphique ; sous le seuil, sa progression guide les passes.
@@ -857,7 +861,7 @@ class QuartileGHSProcessor(processor):
         # Mesures de protection fixes pour l'ensemble des passages.
         # Ici les quartiles désignent l'axe, pas les quantiles de population.
         thresholds['bright'], thresholds['core'] = BRIGHT_THRESHOLD, CORE_THRESHOLD
-        protected_hp = tuple(thresholds[key] for key in ('q90', 'diffuse_high', 'q98'))
+        protected_hp = tuple(thresholds[key] for key in HP_THRESHOLD_KEYS)
         report['protected_hp'] = list(protected_hp)
         weak_models: dict[int, WeakStructureEvaluator] = {}
 
