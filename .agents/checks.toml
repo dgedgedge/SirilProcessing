@@ -9,7 +9,7 @@ inputs = ["*"]
 # Seuls les tests de tests-docs lisent ces fichiers.
 exclude = ["docs/*", "README.md", "AGENTS.md", "CLAUDE.md", "tests/README.md", "mkdocs.yml",
            ".github/*", ".agents/rules/*", ".agents/roles/*", ".agents/skills/*"]
-env = ["SIRIL_API_INTEGRATION", "SIRIL_ASTROMETRY_IMAGES"]
+env = ["SIRIL_API_INTEGRATION"]
 modes = ["standard"]
 satisfied_by = "tests-full"
 
@@ -17,7 +17,7 @@ satisfied_by = "tests-full"
 # test_regression_summary relance toute la suite : exclu pour ne pas la doubler.
 command = [".venv/bin/python", "-m", "pytest", "-q", "--ignore=tests/test_regression_summary.py"]
 inputs = ["*"]
-env = ["SIRIL_API_INTEGRATION", "SIRIL_ASTROMETRY_IMAGES"]
+env = ["SIRIL_API_INTEGRATION"]
 modes = ["release"]
 
 [checks.tests-docs]

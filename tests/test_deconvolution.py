@@ -541,8 +541,8 @@ def test_adaptive_psf_expands_when_findstar_writes_no_catalog(
 ) -> None:
     """Sans étoile retenue, Siril n'écrit pas le TSV : la zone est élargie.
 
-    Cas M51 : findstar Moffat (amplitude 0,1–0,7) ne retient aucune étoile au
-    centre. L'absence de fichier ne doit pas devenir une erreur technique.
+    Cas d'un champ peu lumineux : findstar Moffat (amplitude 0,1–0,7) ne
+    retient aucune étoile au centre. L'absence de fichier ne doit pas devenir une erreur technique.
     """
     _, runner, _ = simulated_siril
     simulate = runner.run_commands.side_effect
@@ -583,8 +583,8 @@ def star(identifier: int, amplitude: float, layer: int = 1) -> dict:
 def test_psf_amplitude_window_is_relative_to_the_image() -> None:
     """Le minimum suit le quantile des amplitudes ; 0,7 reste le maximum.
 
-    Cas M51 : amplitudes linéaires de 0,0002 à 0,07, aucune dans l'ancienne
-    fenêtre fixe 0,1–0,7.
+    Cas d'un champ peu lumineux : amplitudes linéaires de 0,0002 à 0,07,
+    aucune dans l'ancienne fenêtre fixe 0,1–0,7.
     """
     from lib.deconvolution import psf_amplitude_window
 
@@ -637,7 +637,7 @@ def test_sharpening_gain_keeps_weakest_measure() -> None:
 
 
 def test_step_search_jumps_then_bisects() -> None:
-    """Cas M82 (gain ≈ 8 × pas, artefacts au-delà de 48e-4) : 5 pas au lieu de 8.
+    """Gain ≈ 8 × pas, artefacts au-delà de 48e-4 : 5 pas au lieu de 8.
 
     1e-4 (0,08 %) → ×16 → 16e-4 (1,28 %) → ×3,125 → 50e-4 artefact, puis
     dichotomie 28,3e-4 et 37,6e-4 : rapport 50/37,6 ≤ √2, arrêt."""
@@ -781,7 +781,7 @@ def kernel_shape(kernel: np.ndarray) -> tuple[float, float, float]:
 def test_empirical_psf_keeps_star_shape_and_orientation(tmp_path: Path, roworder) -> None:
     """La PSF garde l'ellipticité et l'orientation des étoiles, centrée et de somme 1.
 
-    Cas M51 : « makepsf stars » rendait une PSF ronde pour des étoiles
+    « makepsf stars » rendait une PSF ronde pour des étoiles
     allongées, et la déconvolution les allongeait encore.
     """
     from lib.deconvolution import empirical_psf
@@ -805,8 +805,8 @@ def test_empirical_psf_keeps_star_shape_and_orientation(tmp_path: Path, roworder
 def test_siril_step_is_normalized_by_image_maximum(tmp_path: Path, simulated_siril, monkeypatch) -> None:
     """Siril reçoit le pas normalisé divisé par le maximum de l'image traitée.
 
-    Cas M51 : zone de maximum 0,082, image entière 0,965 ; un même pas Siril y
-    avait un effet 12 fois plus fort et détruisait l'image entière.
+    Zone de maximum 0,082, image entière 0,965 : un même pas Siril aurait un
+    effet 12 fois plus fort sur l'image entière.
     """
     image, runner, _ = simulated_siril
     data = fits.getdata(image)
@@ -993,7 +993,7 @@ def test_dering_lifts_dark_halo_without_exceeding_original(tmp_path, dtype, rowo
 
 def test_dering_keeps_noise_texture_in_lifted_ring(tmp_path):
     """L'anneau relevé garde le bruit de la sortie au niveau du ciel, au lieu
-    d'une valeur constante (M45 : anneau plat, sans bruit, visible)."""
+    d'une valeur constante (anneau plat, sans bruit, visible)."""
     from lib.deconvolution import dering_dark_halos
     rng = np.random.default_rng(5)
     yy, xx = np.indices((120, 120))

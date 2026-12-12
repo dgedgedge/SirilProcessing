@@ -678,12 +678,6 @@ et de sa coexistence avec le générateur HTML commun.
 population exponentielle, la monotonie, les couleurs et la conservation de
 l'entrée lorsqu'aucune référence de forme n'est mesurable.
 
-Les comparaisons réelles sur copies de M31, M33 et NGC7331 réutilisent les
-couches StarNet et étoiles déjà calculées ; elles exécutent le GHS et les
-exports sur CUDA. Elles ne réexécutent ni StarNet ni la couleur finale. Les
-rapports et graphiques d'essai restent externes au dépôt ; leurs objectifs
-incomplets ne sont pas assimilés à une validation complète du rendu.
-
 ### Diagnostic du découpage et des pentes contrôlées
 
 Le graphique trace les cinq régressions réellement utilisées pour le contrôle,

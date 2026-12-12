@@ -33,7 +33,7 @@ def test_optical_stage_numbers_and_legacy_reports(tmp_path: Path) -> None:
 
 def test_handoff_is_a_physical_copy_and_preserves_resume_identity(tmp_path: Path) -> None:
     """Le relais uniforme ne modifie ni les pixels ni les dates d'une calibration."""
-    layout = OutputLayout(tmp_path / 'M_33')
+    layout = OutputLayout(tmp_path / 'M33')
     layout.create()
     source = layout.calibration / 'stack_combined.fits'
     fits.writeto(source, np.ones((3, 12, 16), dtype='f4'), fits.Header({'OBJECT': 'M33'}))
@@ -113,7 +113,7 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
     from lib.final_render import AutoGHSFinalRenderer
     from lib.postprocess import _PostProcessorSequence
 
-    layout = OutputLayout(tmp_path / 'M_31')
+    layout = OutputLayout(tmp_path / 'M31')
     layout.create()
     yy, xx = np.mgrid[-1:1:48j, -1:1:64j]
     light = .04+.3*np.exp(-5*(xx**2+yy**2))
@@ -144,7 +144,7 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
     assert 'étape 06 : Rendu final AutoGHS' in caplog.text
     assert 'étape 07 : Couleur finale adaptative' in caplog.text
     assert 'étape 06 : Couleur finale' not in caplog.text
-    assert Path(result['output_image']) == layout.root / 'M_31.fits'
+    assert Path(result['output_image']) == layout.root / 'M31.fits'
     assert Path(result['output_ghs_image']) == layout.root / '06_autoghs/render.fits'
     assert layout.stage_report('final_color').is_file()
     assert layout.stage_report('final_color').with_suffix('.txt').is_file()
@@ -160,7 +160,7 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
 
     monkeypatch.setattr(_PostProcessorSequence, 'post_process', forbidden)
     resumed = PostProcessingProcessor().post_process(layout.image, layout.report, args)
-    assert Path(resumed['output_image']) == layout.root / 'M_31.fits'
+    assert Path(resumed['output_image']) == layout.root / 'M31.fits'
     assert len(calls) == 1
     assert (layout.root / '06_autoghs/starless.fits').read_bytes() == original_ghs
     assert layout.image.read_bytes() == source_bytes

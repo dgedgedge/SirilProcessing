@@ -136,6 +136,9 @@ nav:
           - Compatibilité et mesures: docs/agents/COMPATIBILITY.md
       - Outils, données et licences: docs/THIRD_PARTY.md
       - Tests: tests/README.md
+  - 6. Spécifications:
+      - Sommaire des spécifications: docs/specifications/README.md
+      - SPEC-001 Compatibilité thermique des darks: docs/specifications/SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md
 theme:
   name: readthedocs
   locale: fr

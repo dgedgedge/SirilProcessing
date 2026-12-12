@@ -75,8 +75,6 @@ ignorées sans erreur.
 
 ## 4. Valeurs observées
 
-- Darks réels de la bibliothèque (09/12/2026, avant le retrait d'un pas, qui ne
-  peut que réduire la variation) : `background_variation` ≤ 0,056.
 - Essai synthétique, 2 000 × 3 000 pixels, bruit gaussien d'écart-type 71 ADU
   autour de 184 ADU : variation ≈ 0 (≤ 0,014 selon le tirage ; accepté, limite 0,527) ; même image avec
   une rampe horizontale de 150 ADU : variation 1,63 (rejeté).
@@ -86,8 +84,7 @@ ignorées sans erreur.
 ## 5. Limites
 
 - Un dark écrêté à zéro (offset trop bas : médiane 0, MAD 0) n'est détecté ni
-  par le test 1 ni par le test 3 ; sa variation vaut 0. Des darks de gain 1,
-  pose 120 s, offset 0 (09/12/2026) ont une médiane nulle. Ce défaut est à
+  par le test 1 ni par le test 3 ; sa variation vaut 0. Ce défaut est à
   repérer à l'acquisition.
 - Le test 2 suppose une distribution proche de la normale ; un capteur très
   riche en pixels chauds peut demander un seuil plus haut.

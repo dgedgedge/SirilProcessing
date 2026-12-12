@@ -154,7 +154,7 @@ def test_ambiguous_flat_directories_are_refused(tmp_path: Path) -> None:
 
 def test_plural_calibration_directories_and_bias_levels(tmp_path: Path) -> None:
     """Darks/, Flats/ et bias/ (ou Bias/) admis à chaque niveau, jamais pris pour des sessions."""
-    root = _tree(tmp_path / "NGC6960", "bias", "Darks", "Flats", "p1/Light", "p2/Light")
+    root = _tree(tmp_path / "Objet", "bias", "Darks", "Flats", "p1/Light", "p2/Light")
     tree = AcquisitionTree.discover(root, mosaic=False)
     assert tree.sessions == (root / "p1", root / "p2")
     assert (tree.dark_dir, tree.flat_dir, tree.bias_dir) == (

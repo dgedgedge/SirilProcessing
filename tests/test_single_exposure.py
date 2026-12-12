@@ -20,7 +20,7 @@ from lib.stacking_annotation import StackingAnnotation
 def test_one_survivor_bypasses_sequence_processing(
     tmp_path: Path, cfa: bool, drizzle_mode: str,
 ) -> None:
-    """Reproduit M101 : deux entrées, une seule alignée, sans séquence dématricée."""
+    """Deux entrées, une seule alignée, sans séquence dématricée."""
     files = []
     for number in (1, 2):
         path = tmp_path / f'source_{number}.fits'

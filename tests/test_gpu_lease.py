@@ -278,7 +278,7 @@ def test_light_process_holds_lease_except_dry_run(
         dry_run: bool) -> None:
     """lightProcess réserve le GPU pour tout le traitement, sauf en simulation."""
     module = load_script("lightProcess", monkeypatch)
-    session = tmp_path / "M_33" / "20260913_e180"
+    session = tmp_path / "M33" / "20260101_e180"
     (session / "light").mkdir(parents=True)
     (tmp_path / "dark").mkdir()
 

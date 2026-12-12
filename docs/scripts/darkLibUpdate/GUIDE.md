@@ -44,7 +44,7 @@ python bin/darkLibUpdate.py [OPTIONS]
 -i /path/darks1 /path/darks2 /path/darks3
 ```
 - **Description** : Liste des répertoires contenant les fichiers dark à traiter
-- **Défaut** : Configuration sauvegardée ou `['../sirilHome_FichiersOri/Dark/']`
+- **Défaut** : configuration sauvegardée, sinon aucun répertoire
 - **Usage** : Spécifie où chercher les fichiers FITS dark à traiter
 
 #### `-d, --dark-library-path` (Bibliothèque de sortie)
@@ -52,7 +52,7 @@ python bin/darkLibUpdate.py [OPTIONS]
 -d /path/to/library
 ```
 - **Description** : Répertoire où sont stockés les master darks
-- **Défaut** : `/home/denis/sirilHome_FichiersOri/MasterDark`
+- **Défaut** : configuration sauvegardée, sinon `~/darkLib`
 - **Usage** : Destination des master darks créés
 
 #### `-w, --work-dir` (Répertoire de travail)
@@ -60,7 +60,7 @@ python bin/darkLibUpdate.py [OPTIONS]
 -w /tmp/siril_work
 ```
 - **Description** : Répertoire de travail temporaire
-- **Défaut** : `/home/denis/tmp/sirilWorkDir`
+- **Défaut** : configuration sauvegardée, sinon `~/tmp/sirilWorkDir`
 - **Usage** : Espace temporaire pour les opérations Siril
 
 <a id="configuration-siril"></a>

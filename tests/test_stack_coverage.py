@@ -46,7 +46,7 @@ def write_stack(path: Path, data: np.ndarray, **cards: float) -> Path:
 def test_union_of_distortion_borders_is_cropped_with_margin(
     tmp_path: Path, write_frames: Callable[[list[np.ndarray]], Path],
 ) -> None:
-    """Cas M33 : colonnes vides, ligne vide et ligne partiellement couverte."""
+    """Colonnes vides, ligne vide et ligne partiellement couverte."""
     first, second, third = rgb(), rgb(), rgb()
     first[:, :, :2] = 0           # deux colonnes vides au début
     second[:, -1, :] = 0          # dernière ligne vide
@@ -113,7 +113,7 @@ def test_corner_wedges_are_excluded_without_cropping_whole_band(
 def test_thin_strip_along_a_corner_is_removed_by_the_lateral_side(
     tmp_path: Path, write_frames: Callable[[list[np.ndarray]], Path],
 ) -> None:
-    """Cas M33 : une colonne vide sur toute la bande haute ne vide pas le haut."""
+    """Une colonne vide sur toute la bande haute ne vide pas le haut."""
     size = 2 * MAX_BORDER_BAND_PIXELS + 40
     frame = np.ones((size, size), dtype=np.float32)
     frame[:MAX_BORDER_BAND_PIXELS + 10, -1] = 0   # colonne vide près du coin

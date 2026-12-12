@@ -265,7 +265,7 @@ def test_residual_compensation_is_explicit_and_conservative() -> None:
 def test_large_residual_is_compensated_and_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Un dépassement local de type M31 n’interrompt pas une séparation corrigible."""
+    """Un dépassement local n’interrompt pas une séparation corrigible."""
     original = np.full((3, 8, 8), 0.01, dtype=np.float32)
     background = original.copy()
     original[0, 3, 4] = 0.604377627
@@ -791,7 +791,7 @@ def test_annotation_distinguishes_estimated_and_unavailable_peak_shifts(shift: f
 
 
 def test_decline_retention_rejection_does_not_claim_the_curve_is_horizontal() -> None:
-    """Le rejet de M33 031 explique le ratio global, sans confondre droite et plateau."""
+    """Le rejet explique le ratio global, sans confondre droite et plateau."""
     from lib.final_render import ghs_annotation
 
     trial = dict(stage='Essai', status='rejected', estimated=True,

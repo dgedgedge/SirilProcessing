@@ -216,11 +216,8 @@ Les seuils par défaut sont 3 (bas) et 5 (haut). Le rejet compare chaque
 pixel aux mêmes pixels des autres poses. Autour d’une étoile brillante, les ailes
 varient d’une pose à l’autre avec le seeing ; un seuil haut de 3 retire les
 ailes des poses les plus étalées et creuse un anneau sombre autour des
-brillantes. Sur un empilement de 459 poses de M33, le rapport des profils
-brillantes / moyennes tombait à 0,74 à 6 px avec un seuil haut de 3, contre
-0,98 avec 5 et 1,13 sans rejet. Le bruit du fond restait inchangé et aucune
-traînée n’était conservée ; hors des étoiles, il ne restait que 159 px de
-plus, répartis en 30 amas isolés. `--rejection-param2` règle ce seuil.
+brillantes ; le seuil haut de 5 limite cet effet. `--rejection-param2` règle
+ce seuil.
 
 Le succès demande que Siril termine correctement et que le FITS final existe.
 Le rapport est alors marqué `completed` ; les échecs conservent leurs raisons.

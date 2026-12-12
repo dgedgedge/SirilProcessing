@@ -238,8 +238,6 @@ contraste, les fusions, les bordures nulles, les paramètres invalides et le
 refus contrôlé, ainsi que la parité des mesures CPU/CUDA lorsque disponible.
 Les tests d'orchestration vérifient le seul traitement RANGE et le
 calcul du fond sans transmettre la couche d'étoiles, le meilleur score complet et le maintien
-de l'identité pour une nébuleuse déjà presque rectiligne. Les essais M31 et M33
-repartent chacun du même fond recalculé avant la dernière passe, à partir des
-couches linéaires StarNet existantes, avec les mêmes étoiles rendues. Ils
-comparent le classement précédent au RMS renforcé ; ils ne constituent pas une
-validation sur tous les types de champs réels ni une nouvelle validation de StarNet.
+de l'identité pour une nébuleuse déjà presque rectiligne. Ces tests ne
+constituent pas une validation sur tous les types de champs réels ni une
+validation de StarNet.

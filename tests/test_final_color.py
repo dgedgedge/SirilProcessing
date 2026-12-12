@@ -478,7 +478,7 @@ def test_gamut_guard_refuses_significant_or_widespread_excursions(
 def test_gamut_guard_restores_single_epsilon_excursions_up_to_their_own_limit(
     excess: float, pixels: int,
 ) -> None:
-    """Régression NGC 7380 : 0,02 % des pixels à un epsilon n'annulent plus le rendu."""
+    """Régression : 0,02 % des pixels à un epsilon n'annulent plus le rendu."""
     image = np.full((3, 128, 160), .1, dtype='f4')
     output = image.copy()
     output[0, 0, :pixels] = -excess

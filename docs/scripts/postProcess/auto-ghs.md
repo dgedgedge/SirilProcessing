@@ -312,7 +312,7 @@ La [protection automatique des hautes lumières](ghs-highlight-protection.md)
 recherche D, B, SP et HP à partir du contenu de chaque image, après les traitements
 du fond et avant recomposition. Le mode par défaut `--ghs-final-mode auto`
 conserve le contraste relatif des régions brillantes et contrôle aussi la fusion
-avec les étoiles. Aucun réglage n'est spécifique à M31.
+avec les étoiles. Aucun réglage n'est spécifique à un objet.
 Le classement combine la visibilité des tons moyens et une régression robuste
 de la queue d'histogramme logarithmique entre le pic et Y=0,875 lorsque cette
 extension est suffisamment peuplée, sinon Y=0,75. La réduction relative du RMS
@@ -378,14 +378,11 @@ La parité numérique CPU/CUDA est vérifiée sur le matériel local ; le test
 correspondant est ignoré lorsqu'un moteur CUDA fonctionnel manque.
 
 Les validations numériques Siril et une exécution réelle complète sur un
-extrait de M33 sont disponibles. La qualification visuelle sur nébuleuse,
+extrait de l'image exemple `imagesExample/M_33_combined.fits` sont
+disponibles. La qualification visuelle sur nébuleuse,
 IFN, bande étroite, fond fortement bruité et étoiles très brillantes reste à
 réaliser. Les heuristiques ne peuvent pas distinguer universellement un détail
 diffus d'une amplification de bruit. Un noyau déjà saturé n'est pas restauré.
-
-Le rendu RANGE seul et sa reprise `--autoghs-only` ont également été exécutés
-sur un extrait de M31, avec Siril, StarNet et CUDA : un seul FITS/JPEG étoilé,
-aucun produit PEAK ni comparatif, et production finale de l'image annotée.
 
 ## Références spécialisées
 

@@ -234,7 +234,7 @@ Les symboles indiquent les **centres des mesures**, pas les dimensions des
 régions analysées. Le calcul du fond utilise une petite région autour du centre ;
 agrandir les repères ne change ni les échantillons ni la correction.
 
-Pour M31, les croix orange sont attendues sur la galaxie et ses extensions,
+Pour une grande galaxie, les croix orange sont attendues sur la galaxie et ses extensions,
 les cercles verts dans le fond environnant, et les points cyan dans les
 recouvrements. Des cercles verts sur une extension visible de la galaxie
 justifient de vérifier la sélection et, si nécessaire, de fournir un masque.

@@ -344,7 +344,7 @@ def test_reference_height_can_drive_selection_inside_ratio_tolerances(
 def test_reference_level_rewards_progress_below_one_pixel_per_bin(
     target: float, profile: JSONReport, measure: JSONReport,
 ) -> None:
-    """M_51 : approcher 0,8 sous un pixel par classe rapporte déjà, sans saut à 0 dex."""
+    """Approcher 0,8 sous un pixel par classe rapporte déjà, sans saut à 0 dex."""
     def reward(prediction: float | None) -> float:
         """Lit le bonus à 0,8 pour une prédiction en log10 d'effectif."""
         candidate = deepcopy(profile)
@@ -373,7 +373,7 @@ def weak_measure(measure: JSONReport, sky: float, body: float, **changes: object
 def test_object_visibility_grows_past_the_diffuse_doubling(
     profile: JSONReport, measure: JSONReport,
 ) -> None:
-    """Niveaux M_51 : b3 ouvre le disque ; un diffus déjà doublé ne l'efface plus."""
+    """Niveaux : b3 ouvre le disque ; un diffus déjà doublé ne l'efface plus."""
     before = weak_measure(measure, .016, .038)
     opened = dict(measure, diffuse_median=.25, noise=.02)
     def score(sky: float, body: float) -> JSONReport:
@@ -602,7 +602,7 @@ def test_saturation_of_the_brightest_channel_is_penalized(
 def test_presentation_cannot_widen_the_initial_peak(
     reference: float, entry: float, candidate: float, rejected: bool,
 ) -> None:
-    """Luc_M82 : le cumul est borné, sans refuser une entrée déjà plus large."""
+    """Le cumul est borné, sans refuser une entrée déjà plus large."""
     profiles = [dict(initial_peak=dict(fall_width=value)) for value in (reference, entry, candidate)]
     assert bool(Quality.presentation_peak_rejections(*profiles)) is rejected
     assert Quality.presentation_peak_rejections({}, *profiles[1:]) == []
@@ -615,7 +615,7 @@ def extended_measure(sky: float, extended: float | None, noise: float = .01) -> 
 
 
 def test_extended_visibility_is_weighted_by_the_reference_cnr() -> None:
-    """M_33 ouvre ses bras ; un disque noyé dans le bruit n'impose rien."""
+    """Une galaxie ouvre ses bras ; un disque noyé dans le bruit n'impose rien."""
     from lib.ghs_weak_structure import WeakStructureQuality as Weak
 
     clear = Weak.extended_visibility(extended_measure(.02, .06), extended_measure(.02, .045), .05, 2.)
@@ -662,7 +662,7 @@ def test_linked_faint_reward_ignores_an_opening_driven_by_sky_noise() -> None:
 def test_new_black_pixels_beyond_the_entry_are_penalized(
     profile: JSONReport, measure: JSONReport,
 ) -> None:
-    """M_101 : un ciel passé au noir pendant la recherche coûte, pas celui de l'entrée."""
+    """Un ciel passé au noir pendant la recherche coûte, pas celui de l'entrée."""
     first = dict(measure, dark_fraction=.004)
     quality = [Quality.attach(profile, first, dict(measure, dark_fraction=dark), profile,
                               bright_retention=.45)['render_quality']
@@ -680,7 +680,7 @@ def test_new_black_pixels_beyond_the_entry_are_penalized(
 def test_dark_background_bonus_decreases_when_the_sky_is_crushed(
     profile: JSONReport, measure: JSONReport,
 ) -> None:
-    """M_33 : un ciel au noir par compression ne garde pas le bonus de sobriété."""
+    """Un ciel au noir par compression ne garde pas le bonus de sobriété."""
     def weak(sky: float) -> JSONReport:
         """Construit une structure faible suffisante, seul le ciel variant."""
         return dict(available=True, reference_sha256='same', candidate=dict(

@@ -192,7 +192,7 @@ Les tests vérifient copies physiques et en-têtes, absence de mutation des
 sources, panneaux réordonnés, reprises GHS/couleur, étapes alternatives,
 synthèses localisées, noms génériques et rejet de plusieurs entrées sans
 mosaïque. Ces tests ne remplacent pas une nouvelle exécution avec Siril sur
-une mosaïque réelle ; les données M31/M33 existantes n'ont pas été déplacées.
+une mosaïque réelle.
 
 Chaque niveau dispose d’un `index.html` avec audits et aperçus JPEG/PNG.
 Voir les [index HTML et leur régénération](html-reports.md).

@@ -17,6 +17,8 @@ explicites de l'utilisateur et les règles de l'environnement priment.
   sous-dossier par usage, jamais dans `/tmp`, invisible du Siril Flatpak. Cette
   règle prime sur le répertoire temporaire proposé par l'assistant. Ne pas vider
   `tmp/` : il contient des essais de l'utilisateur.
+- Images de `tmp/test_all.sh` : hors doc et tests suivis ; notes dans
+  `/siril/sirilHome/notes_agents/` (voir `processing.md`).
 - Ne jamais annoncer un test ou une action non exécutés. Signaler limites,
   incertitudes et validations non réalisées.
 - Ne créer un commit que sur demande.

@@ -133,7 +133,4 @@ avec des pertes antérieures dans le premier bin, sa version pondérée et la
 borne mémoire du tri local. Les recalages répétés doivent conserver les
 canaux positifs et ne pas épuiser le budget par érosion numérique. Un test du moteur compare les histogrammes reçus
 par l'évaluation aux pixels effectivement renvoyés après BP, sur les sondages
-et les validations complètes. Les essais
-M33 17 et 19 sont également rejoués sur copies, recalés puis proposés au
-sélecteur général : leur conformité est vérifiée sans exception par objet
-ou par numéro d'essai.
+et les validations complètes.

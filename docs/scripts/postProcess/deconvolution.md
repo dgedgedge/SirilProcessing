@@ -36,8 +36,8 @@ dossier de l'opération.
 `2 × ceil(2 × FWHM) + 1` pixels, FWHM médiane des étoiles mesurées, borné à
 [7 ; 255]. La taille suit donc l'échantillonnage de chaque instrument. Une
 valeur entière impaire entre 3 et 255 l'impose au moteur Siril. Le `rl` de
-Siril dépend de la taille du fichier PSF à contenu égal : une PSF de 35 px
-élargissait les étoiles de M33, d'où la limite à 2 FWHM. Le moteur
+Siril dépend de la taille du fichier PSF à contenu égal : une PSF trop large
+élargit les étoiles, d'où la limite à 2 FWHM. Le moteur
 Richardson-Lucy amorti ignore cette option et couvre 5 FWHM (ailes comprises).
 
 ### 2.2. PSF aveugle et PSF des étoiles
@@ -72,8 +72,8 @@ relative au catalogue (`psf_amplitude_window`) :
 - amplitude maximale : 0,7 de la pleine échelle, pour écarter les cœurs
   proches de la saturation.
 
-Une fenêtre fixe excluait toutes les étoiles d'un champ peu lumineux (M51 :
-amplitude médiane 0,0004). Parmi les étoiles de la fenêtre assez rondes et de
+Une fenêtre fixe peut exclure toutes les étoiles d'un champ peu lumineux.
+Parmi les étoiles de la fenêtre assez rondes et de
 FWHM ≥ 1,5 px, seules les plus fines sont gardées (quantile
 `--deconvolution-fine-quantile`, 0,35). Une étoile est isolée si aucun voisin
 du catalogue n'est à moins de R·√2, avec R = max(8, ⌈4 × FWHM limite + 3⌉) px,
@@ -98,8 +98,8 @@ dépasse celle de la zone centrale. Une seule étoile très brillante compte don
 plus que plusieurs faibles. Elle est ignorée sous cinq étoiles cataloguées,
 quand la zone centrale couvre déjà l'image ou en cas de détection impossible
 (`bright_crop` dans l'audit). La zone centrale d'une galaxie peut ne contenir
-aucune étoile brillante (M101 : accepté sur la zone, rebonds de 12,7 σ sur
-l'image entière).
+aucune étoile brillante : un réglage accepté sur la zone peut alors être
+refusé sur l'image entière.
 
 Chaque réglage essayé sur la zone centrale sans artefact est aussi essayé sur
 la zone brillante ; un artefact sur l'une des deux arrête la montée.
@@ -123,8 +123,8 @@ candidat retenu est alors celui des deux qui a le meilleur
 ### 4.1. Pas normalisé
 
 Les pas sont normalisés : Siril reçoit `-gdstep = pas / maximum de l'image
-traitée`. L'effet de `rl` ne dépend que de ce produit (M51 : un seul pixel au
-maximum multipliait par 12 l'effet d'un pas fixe). Un pas trouvé sur une zone
+traitée`. L'effet de `rl` ne dépend que de ce produit : un seul pixel au maximum
+suffit à multiplier l'effet d'un pas fixe. Un pas trouvé sur une zone
 se transpose ainsi à l'image entière et d'une cible à l'autre. L'audit de
 chaque essai donne `step` (normalisé), `siril_gdstep` et `image_maximum`.
 
@@ -139,8 +139,7 @@ pas suivant = min(pas × clip(2 × gain minimal / gain, 2, 16), pas maximal)
 gain = min(1 − FWHM moyenne après/avant, 1 − médiane des rapports appariés)
 ```
 
-Le gain FWHM croît à peu près comme le pas (M82 : 0,6 % à 8e-4, 2,6 % à
-32e-4, 5,2 % à 64e-4) : le saut vise le double du gain minimal
+Le gain FWHM croît à peu près comme le pas : le saut vise le double du gain minimal
 `--deconvolution-min-gain` (2 %). Un gain nul ou négatif donne le facteur 16 ;
 un gain inconnu (essai Siril en échec) le facteur prudent 2. Par exemple,
 0,0001 avec un gain de 0,1 % mène à 0,0016 ; 0,0016 avec 1,3 % mène à
@@ -156,8 +155,8 @@ insuffisant ou absence d'étoile détectée sur le candidat.
 
 Entre le dernier pas sans artefact, accepté ou trop faible, et le premier pas
 arrêté, la moyenne géométrique est essayée, jusqu'à un rapport de √2 entre les
-bornes et au plus trois coupes. Sans cet affinage, M101 n'avait aucun pas
-retenu (1e-4 : gain 1,7 % < 2 % ; 2e-4 : rebonds de 0,87 σ). Si le premier
+bornes et au plus trois coupes. Sans cet affinage, aucun pas n'est retenu
+quand le premier est trop faible et le suivant déjà refusé. Si le premier
 pas présente déjà un artefact, ou si la montée atteint le pas maximal sans
 artefact, il n'y a pas de dichotomie.
 
@@ -167,9 +166,8 @@ Pour chaque alpha, le candidat est le plus fort pas accepté sur la zone.
 Les candidats des différents alphas sont classés par
 [score de sélection](#deconvolution-selection-score) décroissant, puis
 réessayés sur l'image entière (`full_trial`, `full_trial_2`…) jusqu'au premier
-accepté. M82 (06/12/2026) : classé par la seule FWHM, alpha 1000 (+0,2 point
-de FWHM, bruit ×1,09) battait alpha 300 et la chaîne perdait 0,034 point de
-score.
+accepté. Classé par la seule FWHM, un alpha au faible gain de FWHM mais au
+bruit accru pouvait l'emporter et faire perdre des points de score à la chaîne.
 
 Le journal annonce le gain mesuré et le pas suivant. L'audit conserve
 `adaptive_searches[]` (`alpha`, `trials`, `stopped_at_step`, `selected_step`,
@@ -189,7 +187,7 @@ déconvoluée sur sa **luminance** `L`, moyenne des trois canaux, puis chaque
 canal est multiplié par `L'/L`, où `L'` est la luminance déconvoluée : la teinte
 de chaque pixel est conservée. Là où `L` ne dépasse pas 1e-6 (fond nul ou
 négatif après extraction du gradient, bien sous le ciel d'une image étalonnée,
-≈ 1e-3 sur M51), l'écart `L' − L` est ajouté à chaque canal au lieu du rapport.
+de l'ordre de 1e-3), l'écart `L' − L` est ajouté à chaque canal au lieu du rapport.
 Déconvoluer chaque canal séparément raidissait indépendamment les bords R, G
 et B et rendait visible leur léger décalage d'origine (≈ 0,6 px) : liseré bleu
 d'un côté de l'étoile, orangé de l'autre, mesuré par le critère
@@ -209,10 +207,10 @@ nébulosité), la correction s'éteint. `T` vaut `--deconvolution-rl-damping`
 (1 ; 0 rend Richardson-Lucy classique). σ est la MAD normalisée du plan
 déconvolué (luminance ou plan mono) sur la **zone de recherche** ; ce seuil absolu est réutilisé tel quel sur
 la zone brillante et sur l'image entière. Un σ recalculé sur l'image entière
-dépendrait du cadrage (M33 : 5,6e-4 sur la zone centrale, 4e-5 sur le champ,
-soit un amortissement 13 fois plus faible). σ mesure la dispersion du plan,
+dépendrait du cadrage : bien plus faible sur un champ surtout fait de ciel,
+il affaiblirait l'amortissement. σ mesure la dispersion du plan,
 pas le bruit des pixels : sur une image déjà débruitée il en vaut un multiple
-(28 fois sur M33 après GraXpert) et l'amortissement laisse surtout les étoiles
+important, et l'amortissement laisse surtout les étoiles
 corrigées ; sur une image non débruitée, c'est le contrôle du bruit qui arrête
 la recherche.
 
@@ -232,8 +230,8 @@ replier vers moins d'itérations ; un candidat sur lequel findstar ne retrouve
 plus aucune étoile compte comme un artefact, comme pour Siril. Un refus sans
 artefact (gain insuffisant) arrête le repli, moins d'itérations ne gagnant pas
 davantage. Les valeurs 2 et
-3 servent à ce repli : M51 et M82 étaient refusés dès 5 itérations (bruit
-×1,22) et M101 accepté à 5 sur la zone puis refusé sur l'image entière.
+3 servent à ce repli, quand 5 itérations sont refusées pour le bruit ou
+acceptées sur la zone puis refusées sur l'image entière.
 
 Ce moteur n'a pas d'essai simple et n'utilise ni l'alpha, ni le pas, ni
 `--deconvolution-adaptive`. L'audit conserve `damping_sigma`, `channel_sigma`
@@ -269,8 +267,7 @@ catalogue de l'entrée, saturées comprises :
   (tangente hyperbolique), puis de médiane nulle par anneau de 0,5 px.
 
 Le relèvement garde ainsi le grain d'origine. Relever à une constante laissait
-un anneau lisse très visible (M45, 06/12/2026 : 66 % des pixels entre 1,3 et
-3 FWHM à une seule valeur). Un pixel modifié reste au plus égal à l'original :
+un anneau lisse très visible. Un pixel modifié reste au plus égal à l'original :
 le resserrement des ailes et le gain du cœur sont conservés.
 
 Autour des étoiles saturées (marquées par Siril, ou pic dans une FWHM d'au
@@ -313,14 +310,9 @@ franges colorées (`ChromaticFringeProcessor`) sont décrites dans
 [la même page](quality-processors.md#chromatic-fringe-processor) ; le critère
 `chromatic_fringes` (raison `CHROMATIC_FRINGE_LIMIT` quand il est jugé) reste
 UNKNOWN sur une image monochrome, avec la raison `NO_JUDGEABLE_STAR`. Un diagnostic sans étoile jugeable reste UNKNOWN
-(`NO_JUDGEABLE_STAR`), sans rejet. Sur M33
-(05/12/2026), la remontée médiane des cinq plus brillantes valait
-0,05–0,34 σ sur les versions propres et 0,6–2,4 σ là où l'anneau se voyait.
-Le seuil de frange de 0,03 sépare la déconvolution Siril (≤ 0,006 sur M30,
-M51, M82 et M101, zone centrale, 08/12/2026) de Richardson-Lucy canal par canal
-(0,047–0,071 dès 2 itérations, franges visibles sur M51 et M82). Avec la
-déconvolution sur la luminance, 2 itérations donnent 0,008 sur M51 et 0,011 sur
-M82 (relèvement du halo sombre compris).
+(`NO_JUDGEABLE_STAR`), sans rejet. Le seuil de frange de 0,03 sépare une
+netteté qui conserve la forme commune des canaux d'une déconvolution canal
+par canal aux franges visibles.
 
 <a id="stellar-flux-loss"></a>
 
@@ -401,8 +393,8 @@ défauts).
 ## 10. Limites
 
 - Les valeurs de calibration (pas 0,0001, facteurs 2–16, quantile 0,75,
-  seuils de 1 σ et 0,5 σ, amortissement 1 σ, rapport de bruit 1,15) viennent
-  de lots de neuf cibles au plus (04 au 06/12/2026). Elles ne sont pas
+  seuils de 1 σ et 0,5 σ, amortissement 1 σ, rapport de bruit 1,15) ont été
+  réglées empiriquement sur un petit nombre d'images. Elles ne sont pas
   validées au-delà.
 - Sur l'image entière, Siril n'essaie que les candidats des alphas ; aucun pas
   plus faible n'y est retenté. Quand la zone couvre déjà l'image entière,

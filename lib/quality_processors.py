@@ -1153,8 +1153,8 @@ class StellarHaloProcessor(QualityProcessor):
     l'anneau (proportionnel au flux, il n'est visible que sur elles ; la
     moyenne sur toutes le diluerait). None sans étoile jugeable. S'y ajoute
     la médiane de l'anneau des BRIGHTEST_STARS étoiles les plus brillantes,
-    en σ : l'anneau léger des deux ou trois plus brillantes, visible à l'œil
-    (M33, pas 0,0016 : 0,65 σ), ne touche que 2 % du quart brillant.
+    en σ : l'anneau léger des deux ou trois plus brillantes, visible à l'œil,
+    ne touche qu'une petite part du quart brillant.
 
     Remontée ajoutée : plus forte remontée du profil vers l'extérieur après
     un minimum, max_j (p_j − min_{i<j} p_i), après moins avant, en σ. Elle
@@ -1162,23 +1162,19 @@ class StellarHaloProcessor(QualityProcessor):
     proches sont effacées jusqu'au fond, celles d'origine restent plus loin,
     et le profil remonte sans passer sous le ciel ni au-dessus de l'original.
     Le ciel lissé autour de l'étoile apparaît alors comme un disque sombre
-    bordé d'un cercle clair. Mêmes agrégats que l'anneau brillant. Sur M33
-    (05/12/2026), médiane des cinq plus brillantes : 0,05–0,34 σ sur les
-    versions propres, 0,6–2,4 σ sur celles où l'anneau se voit.
+    bordé d'un cercle clair. Mêmes agrégats que l'anneau brillant.
 
     Aplat : grain de l'anneau FLAT_RING_FWHM (écart au filtre médian d'une
     FWHM, MAD) rapporté à celui de l'anneau lointain, après sur avant. Une
     étoile du quart brillant est aplatie si ce rapport tombe sous
     FLAT_TEXTURE_KEPT : un relèvement à une valeur constante laisse un anneau
-    lisse, au niveau du ciel, que les profils ne voient pas (M45, 06/12/2026 :
-    94,5 % des étoiles brillantes avec l'ancien relèvement, 0 % avec la
-    texture d'origine, 1 % sans relèvement).
+    lisse, au niveau du ciel, que les profils ne voient pas.
     """
 
     stage_key = 'stellar_halos'
     stage_label = 'Qualité — halo sombre et anneau brillant autour des étoiles'
 
-    # Artefacts observés vers 2–3 FWHM (M33, M82, M101, M30, 05/12/2026).
+    # Artefacts attendus vers 2–3 FWHM.
     HALO_INNER_FWHM = 1.0
     HALO_OUTER_FWHM = 5.0
     BRIGHT_RING_INNER_FWHM = 1.5
@@ -1357,8 +1353,8 @@ class ChromaticFringeProcessor(QualityProcessor):
     """Qualité — franges colorées ajoutées au bord des étoiles brillantes.
 
     Une netteté appliquée canal par canal raidit séparément les bords R, G et
-    B. Un décalage d'origine entre canaux (≈ 0,16 FWHM, soit 0,6 px, sur M51
-    et M82 le 08/12/2026), invisible sur un bord doux, devient alors un liseré
+    B. Un décalage d'origine entre canaux (de l'ordre de 0,1 à 0,2 FWHM),
+    invisible sur un bord doux, devient alors un liseré
     bleu d'un côté et orangé de l'autre. Les contrôles d'anneaux, canal par
     canal, ne le voient pas.
 
@@ -1377,10 +1373,8 @@ class ChromaticFringeProcessor(QualityProcessor):
     (pic de la moyenne des canaux ≥ MIN_PEAK_SIGMA σ du ciel ; au moins
     MIN_BRIGHT_STARS étoiles). None en monochrome ou sans étoile jugeable.
 
-    Étalonnage (zone centrale, 08/12/2026) : déconvolution Siril ≤ 0,006 sur
-    M30, M51, M82, M101 ; Richardson-Lucy canal par canal, 2 itérations :
-    0,047–0,071, franges visibles sur M51 et M82 ; 5 itérations : 0,09–0,14.
-    Le bruit pèse peu : l'écart avant ne dépend pas de l'éclat des étoiles.
+    Le seuil sépare une netteté qui conserve la forme commune des canaux
+    d'une déconvolution canal par canal aux franges visibles. Le bruit pèse peu : l'écart avant ne dépend pas de l'éclat des étoiles.
     """
 
     stage_key = 'chromatic_fringes'

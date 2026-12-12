@@ -304,7 +304,7 @@ def test_light_process_wrapper_runs_dry_run_pipeline(
     disable_flats: bool,
 ) -> None:
     """Le lanceur simule la calibration avec ou sans les flats présents."""
-    session_dir = tmp_path / "M_33" / "20260913_e180"
+    session_dir = tmp_path / "M33" / "20260101_e180"
     light_dir = session_dir / "light"
     light_dir.mkdir(parents=True)
     _write_fits_frame(light_dir / "light_001.fit", "Light")
@@ -352,7 +352,7 @@ def test_light_process_wrapper_runs_dry_run_pipeline(
         assert 'Création du master flat' not in output
     assert not list((tmp_path / 'out').rglob('calibration_settings.json'))
 
-    session_log = tmp_path / "work" / "20260913_e180" / "01_calibration" / "01_session" / "20260913_e180" / "20260913_e180_lightProcess.log"
+    session_log = tmp_path / "work" / "20260101_e180" / "01_calibration" / "01_session" / "20260101_e180" / "20260101_e180_lightProcess.log"
     assert session_log.exists()
     assert "Début du traitement de la sous-session" in session_log.read_text(encoding="utf-8")
 
@@ -1055,7 +1055,7 @@ def _legacy_calibrated_dir(root: Path, offsets: list[object]) -> tuple[Path, Pat
         hdul[0].header["OFFSET"] = 35
     current_key = FitsInfo(str(reference)).group_key()
     reference.unlink()
-    legacy = root / f"20260913_e180_{legacy_key}_calibrated"
+    legacy = root / f"20260101_e180_{legacy_key}_calibrated"
     legacy.mkdir()
     for index, offset in enumerate(offsets, 1):
         path = legacy / f"pp_light_{legacy_key}_{index:05d}.fit"
@@ -1063,7 +1063,7 @@ def _legacy_calibrated_dir(root: Path, offsets: list[object]) -> tuple[Path, Pat
         if offset is not None:
             with fits.open(path, mode="update") as hdul:
                 hdul[0].header["OFFSET"] = offset
-    return legacy, root / f"20260913_e180_{current_key}_calibrated"
+    return legacy, root / f"20260101_e180_{current_key}_calibrated"
 
 
 def test_legacy_calibrated_dir_takes_the_offset_key(tmp_path: Path) -> None:
@@ -1100,7 +1100,7 @@ def test_legacy_calibrated_dir_is_set_aside_without_deletion(tmp_path: Path, cas
 def test_calibrated_dir_without_offset_keeps_its_name(tmp_path: Path) -> None:
     """Sans OFFSET dans les poses, la clé actuelle est déjà celle du dossier."""
     legacy, _ = _legacy_calibrated_dir(tmp_path / "out", [None])
-    empty = tmp_path / "out" / "20260913_e180_X_T-10.0_E180_G125_B1x1_calibrated"
+    empty = tmp_path / "out" / "20260101_e180_X_T-10.0_E180_G125_B1x1_calibrated"
     empty.mkdir()
 
     assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out") == []
@@ -1114,13 +1114,13 @@ def test_light_process_plans_legacy_calibrated_dir_rename(
     light_process_env: dict[str, str],
 ) -> None:
     """Le traitement d'une session renomme l'ancien dossier avant la calibration."""
-    session_dir = tmp_path / "M_33" / "20260913_e180"
+    session_dir = tmp_path / "M33" / "20260101_e180"
     (session_dir / "light").mkdir(parents=True)
     _write_fits_frame(session_dir / "light" / "light_001.fit", "Light")
     dark_lib = tmp_path / "dark_lib"
     dark_lib.mkdir()
     _write_fits_frame(dark_lib / "master_dark.fit", "dark")
-    output = tmp_path / "out" / "20260913_e180" / "01_calibration" / "01_session" / "20260913_e180"
+    output = tmp_path / "out" / "20260101_e180" / "01_calibration" / "01_session" / "20260101_e180"
     legacy, expected = _legacy_calibrated_dir(output, [35])
 
     result = subprocess.run(
@@ -1142,8 +1142,8 @@ def test_renamed_calibrated_dir_is_reusable(tmp_path: Path, with_sequence: bool)
     """Poses et séquence prennent le préfixe de la nouvelle clé : la réutilisation les trouve."""
     from lib.siril import SirilSequence
     legacy, expected = _legacy_calibrated_dir(tmp_path / "out", [35, 35])
-    legacy_key = legacy.name.removeprefix("20260913_e180_").removesuffix("_calibrated")
-    current_key = expected.name.removeprefix("20260913_e180_").removesuffix("_calibrated")
+    legacy_key = legacy.name.removeprefix("20260101_e180_").removesuffix("_calibrated")
+    current_key = expected.name.removeprefix("20260101_e180_").removesuffix("_calibrated")
     if with_sequence:
         sequence = SequenceCalibrationProcessor.save_calibrated_sequence(f"light_{legacy_key}", legacy)
         stored = SirilSequence.read(sequence)
@@ -1171,10 +1171,10 @@ def test_light_process_refuses_invalid_rejection_before_purging_target(
     light_process_env: dict[str, str],
 ) -> None:
     """Seuils percentile refusés par Siril : arrêt au lancement, cible non purgée."""
-    session_dir = tmp_path / "M_33" / "20260913_e180"
+    session_dir = tmp_path / "M33" / "20260101_e180"
     (session_dir / "light").mkdir(parents=True)
     _write_fits_frame(session_dir / "light" / "light_001.fit", "Light")
-    marker = tmp_path / "out" / "20260913_e180" / "garder.txt"
+    marker = tmp_path / "out" / "20260101_e180" / "garder.txt"
     marker.parent.mkdir(parents=True)
     marker.write_text("travail précédent")
 

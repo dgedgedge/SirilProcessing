@@ -1214,8 +1214,8 @@ class PhotometricColorCalibrator(processor):
         spcc_regions = None
         if method == 'spcc':
             from lib.gaia_spcc import GaiaSPCCInstaller
-            # Siril interroge SPCC sur environ deux demi-diagonales (1,35° pour
-            # 0,67° sur M30) ; marge de 0,5°. Champ inconnu : ciel entier exigé.
+            # Siril interroge SPCC sur environ deux demi-diagonales ; marge
+            # de 0,5°. Champ inconnu : ciel entier exigé.
             spcc_regions = (GaiaSPCCInstaller.field_regions(field[0], field[1], 2 * field[2] + .5)
                             if field is not None else GaiaSPCCInstaller.regions('all'))
         spcc_path = resources.gaia_spcc(regions=spcc_regions) if method == 'spcc' else None

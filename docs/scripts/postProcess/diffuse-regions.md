@@ -107,14 +107,6 @@ coûte davantage qu'une petite : le gain de temps n'est pas nécessairement
 proportionnel au nombre de régions supprimées. Utiliser le mode exhaustif
 pour confronter ponctuellement l'échantillon à une référence complète.
 
-Un essai réel sur M31 a retenu 256 régions sur 3 689, représentant les 11 classes
-de taille présentes et les quadrants disponibles dans chacune. Le contrôle
-diffus a pris 46 s, contre 351 s dans le rapport historique exhaustif. Ces temps
-proviennent de deux exécutions sous des charges différentes, pas d'un benchmark
-contrôlé côte à côte. Les empreintes de la référence et des masques ont été
-vérifiées identiques ; les mesures des régions communes sont identiques après
-normalisation JSON. Le verdict agrégé de cet exemple reste FAIL.
-
 ## 6. Filtrages multiscales sur GPU
 
 `DiffuseFilterBackend` dans `lib.diffuse_filters`, construit sur le
@@ -167,15 +159,3 @@ sur un vrai Mac reste à effectuer lorsque les vérifications sont faites sous L
 Références : [convolution PyTorch](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.conv2d.html),
 [backend MPS](https://docs.pytorch.org/docs/stable/notes/mps.html)
 et [filtres SciPy](https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.gaussian_filter.html).
-
-Un essai réel M31 avec PyTorch 2.10.0/CUDA a comparé les deux moteurs dans
-le même processus, sur les mêmes 256 régions et la même référence préparée :
-**5,36 s avec PyTorch CUDA contre 47,96 s avec SciPy CPU**, soit environ ×9.
-Les 377 fenêtres région/canal représentent 1 885 évaluations d'échelle.
-Aucun verdict régional ou agrégé n'a changé ; l'écart maximal d'amplitude
-multiscale est `2,04e-10` en unités de pixels normalisés. Les autres mesures,
-flux et intervalles du bootstrap sont identiques. Ce candidat reste FAIL
-dans les deux modes. Ces temps excluent la préparation des masques et dépendent
-du matériel et de sa charge (d'autres traitements étaient en cours pendant
-cet essai) ; ils ne garantissent pas ce gain sur d'autres
-champs ni sur la restauration complète.

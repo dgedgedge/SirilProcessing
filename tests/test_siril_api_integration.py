@@ -103,55 +103,6 @@ def test_real_api_registration_quality_and_stacking(
         assert [path.read_bytes() for path in paths] == original
 
 
-@pytest.mark.skipif(
-    os.getenv('SIRIL_API_INTEGRATION') != '1' or not os.getenv('SIRIL_ASTROMETRY_IMAGES'),
-    reason='Deux poses astrométriques réelles non fournies',
-)
-def test_real_astrometric_distortions_and_applyreg() -> None:
-    """Résout et rééchantillonne deux copies de poses fournies par JSON dans l'environnement."""
-    import hashlib
-    import shutil
-
-    from lib.siril import SirilSequence
-    from lib.siril_api import command
-    from lib.stack_astrometry import StackAstrometryProcessor
-
-    sources = [Path(value) for value in json.loads(os.environ['SIRIL_ASTROMETRY_IMAGES'])]
-    assert len(sources) == 2 and all(path.is_file() for path in sources)
-    original = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources]
-    root = Path(__file__).resolve().parents[1]
-    (root / 'tmp').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='siril-astrometry-', dir=root / 'tmp') as temporary:
-        work = Path(temporary)
-        paths = []
-        for index, source in enumerate(sources, 1):
-            destination = work / f'light_{index:03d}.fits'
-            shutil.copy2(source, destination)
-            paths.append(destination)
-        sequence = SirilSequence.from_files(work / 'light_.seq', 'light_', paths)
-        sequence.write()
-        service = Siril(siril_mode=os.getenv('SIRIL_API_MODE', 'flatpak'),
-                        siril_path=os.getenv('SIRIL_API_PATH'))
-        service.run_commands(
-            [command('register', 'light_', '-2pass'), command('close')], work, name='registration',
-        )
-        result = StackAstrometryProcessor(service).post_process(
-            sequence.path, work / 'initial_astrometry.json',
-        )
-        assert result['status'] == 'completed' and result['fallback'] is None
-        assert result['selected_count'] == 2
-        assert any(line.startswith('D') for line in sequence.path.read_text().splitlines())
-        service.run_commands(
-            [command('seqapplyreg', 'light_', '-framing=min'), command('close')], work, name='apply',
-        )
-        aligned = SirilSequence.read(work / 'r_light_.seq')
-        assert len(aligned.images) == 2 and all(image.included for image in aligned.images)
-        for image in aligned.images:
-            pixels = fits.getdata(image.filename)
-            assert np.isfinite(pixels).all() and min(pixels.shape[-2:]) > 500
-    assert [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources] == original
-
-
 @pytest.mark.skipif(os.getenv('SIRIL_API_INTEGRATION') != '1', reason='Moteur Siril réel non demandé')
 @pytest.mark.parametrize('cfa', [False, True])
 def test_real_single_survivor_is_published_without_stacking(cfa: bool) -> None:

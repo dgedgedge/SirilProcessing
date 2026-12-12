@@ -4,8 +4,8 @@ Débruitages candidats, dans l'ordre : GraXpert, puis Cosmic Clarity si
 GraXpert seul n'atteint pas le seuil (rejet, erreur ou score insuffisant).
 Le plan évalue l'image de référence, le premier débruitage seul, puis chaque
 netteté disponible après lui (Siril d'abord, puis Richardson-Lucy… dans
-l'ordre du plan), sauf la netteté Cosmic Clarity : son gain de FWHM retire
-environ 30 % du flux stellaire (lot du 06/12/2026), elle n'est essayée que
+l'ordre du plan), sauf la netteté Cosmic Clarity : son gain de FWHM peut retirer
+une part notable du flux stellaire, elle n'est essayée que
 dans la recherche complète. Si le débruitage seul est accepté avec un score au
 moins égal au seuil, la recherche s'arrête après ses chaînes débruitage →
 netteté. Sinon, les variantes restantes sont réordonnées pour le débruitage

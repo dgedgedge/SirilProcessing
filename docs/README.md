@@ -67,3 +67,12 @@ restent dans les rubriques des scripts concernés.
 - [Construire et publier les trois formats](scripts/generate_docs_html/README.md).
 - [Licence GNU GPL version 3 du projet](../README.md#licence).
 - [Outils, données tierces et licences](THIRD_PARTY.md).
+
+<a id="specifications"></a>
+
+## 6. Spécifications
+
+Les [spécifications](specifications/README.md) énoncent les exigences
+attendues du traitement, avec leurs justifications et leurs tests
+d’acceptation. Elles complètent les manuels, qui décrivent le comportement
+actuel, et signalent les écarts tant qu’elles ne sont pas appliquées.

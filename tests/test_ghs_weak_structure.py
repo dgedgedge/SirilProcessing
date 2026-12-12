@@ -306,7 +306,7 @@ def test_faint_centile_selection_is_exact_stable_and_fixed() -> None:
 
 
 def test_fallback_widens_when_the_lowest_centile_is_darker_than_the_sky() -> None:
-    """M_51 : des minima de bruit triés ne servent pas de référence faible."""
+    """Des minima de bruit triés ne servent pas de référence faible."""
     generator = np.random.default_rng(51)
     light = generator.normal(.015, .003, (80, 80)).clip(1e-3, 1)
     objects = np.zeros(light.shape, dtype=bool)
@@ -536,7 +536,7 @@ def test_histogram_bonus_cannot_reward_wasted_sky_lift() -> None:
 
 
 def test_large_disc_absorbed_by_the_local_trend_is_detected_as_extended() -> None:
-    """M_33 : un disque large est retenu par le plan de ciel et quitte le ciel."""
+    """Un disque large est retenu par le plan de ciel et quitte le ciel."""
     yy, xx = np.mgrid[:180, :180]
     radius = np.hypot(yy-90, xx-90)
     rng = np.random.default_rng(4)

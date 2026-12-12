@@ -314,7 +314,7 @@ Le point noir est calculé dans le type source, puis le GHS en float64 avant
 retour au type source, dans le même ordre numérique que le calcul plein champ.
 Aucun halo, lissage ou changement d'histogramme n'est introduit par les blocs.
 
-Sur M31 (2950 × 7828), un tableau RGB float64 plein champ représente environ
+Sur un champ de 2950 × 7828 pixels, un tableau RGB float64 plein champ représente environ
 529 Mio ; avec le budget par défaut, chaque tableau temporaire de bloc est
 limité à **6 Mio**. Plusieurs temporaires coexistent dans le noyau, mais leur
 taille est bornée par le bloc. La sortie d'un candidat reste une image complète
@@ -334,15 +334,6 @@ supplémentaire n'ajoute pas de collection d'images candidates sur CUDA ; les
 validations complètes et leurs blocs gardent le même budget. La reprise
 conditionnelle augmente aussi le temps de recherche lorsque les objectifs
 des deux premiers moteurs restent incomplets.
-
-Sur un essai CUDA réel de M31 (2950 × 7828), le GHS complet, depuis RANGE,
-a terminé cinq passes de rectitude et 60 validations complètes, avec quatre
-passes appliquées. Le maximum de mémoire CuPy active mesuré par hook est
-3,69 Go pour le GHS complet, dont 2,24 Go pendant la rectitude ; le pool a
-réservé jusqu'à 3,98 Go sur un GPU de 8 Go. Ces valeurs dépendent de cette
-entrée, du pilote et du budget par défaut ; elles ne constituent pas une
-borne universelle. Ce contrôle de mémoire est distinct de la validation des critères de qualité
-et ne prouve pas à lui seul leur atteinte.
 
 Les références nécessaires aux protections cumulatives restent disponibles :
 entrée de phase, résultat courant, et recomposition de référence si des étoiles
@@ -482,30 +473,12 @@ de population, les niveaux inconnus, la désactivation et le plafonnement du
 bonus. Un essai échantillonné est confronté au recomptage du champ complet et
 la hauteur de la recomposition est vérifiée avec des étoiles fixes.
 Ces cas synthétiques vérifient le critère et ne remplacent pas une validation
-sur des images réelles.
-
-Les essais réels réutilisent les couches StarNet et les entrées de phase de
-NGC7331, M33 et M31, sur des copies externes au dépôt. Ils vérifient le départ
-imposé à la sortie du pic, la régression soutenue à 0,8, la hauteur rouge à
-0,875 et les mesures diffuses avant/après. Ils ne réexécutent ni StarNet ni
-la couleur finale. La sortie du pic est auditée au même titre que les
+sur des images réelles. La sortie du pic est auditée au même titre que les
 bornes de la droite : les anciens segments de queue situés plus loin ne
 suffisent pas à satisfaire ce contrôle. Un résultat incomplet reste indiqué
-comme tel, même si son rendu visuel progresse.
-
-| Champ | Recherche retenue | Segment depuis la sortie du pic | Niveau à 0,8 (pixels/classe) | Objectifs |
-| --- | --- | --- | --- | --- |
-| M33 | niveau | 0,1172 → 0,8594 | 420,0 | atteints |
-| M31 | population | 0,2813 → 0,8047 | 10,5 | atteints |
-| NGC7331 | population | 0,1641 → 0,4375 | non validé : hors du segment | incomplets |
-
-Sur NGC7331, la reprise pondérée applique six passes puis s'arrête à la
-septième : ses deux derniers candidats améliorant le score estimé sont
-rejetés par les protections de contraste brillant et de chroma, avant le
-recomptage complet. Il ne s'agit pas d'un épuisement du budget de validations.
-Le seuil à 0,8 et la hauteur rouge à 0,875 restent non atteints. La recherche
-ne prouve pas qu'aucune autre courbe serait possible ; elle n'en trouve pas
-dans la grille explorée sous ces protections.
+comme tel, même si son rendu visuel progresse. La recherche ne prouve pas
+qu'aucune autre courbe serait possible ; elle n'en trouve pas dans la grille
+explorée sous ses protections.
 
 Le niveau d’histogramme est un proxy de présentation, pas une garantie de
 luminosité perçue ni une mesure photométrique.

@@ -130,19 +130,12 @@ SIRIL_API_INTEGRATION=1 .venv/bin/python -m pytest -q tests/test_siril_api_integ
 ```
 
 Le second scénario utilise des étoiles synthétiques sans coordonnées célestes,
-pour vérifier avec Siril le repli et l'échec final non bloquant. Le test de
-succès astrométrique réel nécessite deux poses fournies dans la variable
-`SIRIL_ASTROMETRY_IMAGES`, sous forme d'une liste JSON de deux chemins FITS.
-Elles sont copiées dans un répertoire temporaire et leurs empreintes contrôlées
-après traitement. Les catalogues et métadonnées nécessaires doivent être
-disponibles dans Siril.
+pour vérifier avec Siril le repli et l'échec final non bloquant.
 
-Un essai sur deux copies CFA de M101 avec Siril 1.4.5 a vérifié la résolution
-complète, les métadonnées de distorsion et `seqapplyreg`. Un autre essai sur
-leurs copies dématricées a vérifié le repli global, la conservation des deux
-poses, puis une résolution réussie du stack final. Ces essais ne quantifient
-pas un gain de qualité, et ne valident pas tous les champs ou toutes les
-optiques. Le cas de succès avec CFA Drizzle reste couvert par simulation du
+Les tests du dépôt n'embarquent pas de poses réelles : la résolution
+astrométrique réussie, les métadonnées de distorsion et `seqapplyreg` sur des
+poses réelles n'y sont pas couverts, et aucun gain de qualité n'est quantifié.
+Le cas de succès avec CFA Drizzle reste couvert par simulation du
 parcours, sans mesure réelle de qualité finale.
 
 Les copies de sécurité nécessitent temporairement l'espace disque des seules

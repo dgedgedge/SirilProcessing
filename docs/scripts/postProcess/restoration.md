@@ -262,8 +262,8 @@ Cosmic Clarity. Le déroulement est le suivant :
    évaluées : autres débruitages, nettetés seules et toutes les associations,
    y compris celles de GraXpert et de Cosmic Clarity.
 
-La netteté Cosmic Clarity n'est jamais une suite du raccourci : sur le lot du
-06/12/2026, son gain de FWHM retirait environ 30 % du flux stellaire. Elle
+La netteté Cosmic Clarity n'est jamais une suite du raccourci : son gain de
+FWHM peut retirer une part notable du flux stellaire. Elle
 reste essayée dans la recherche complète, où le critère
 [`stellar_flux_loss`](deconvolution.md#contrôles-dacceptation) la juge.
 Un débruiteur absent du plan (GraXpert sans poids locaux, moteur désactivé)
@@ -273,9 +273,9 @@ Le choix final reste le meilleur score strictement positif parmi les
 variantes **évaluées** ; les variantes non exécutées ne sont pas des rejets et
 leur score est inconnu. Le score est celui du
 [comparatif des chaînes](quality.md#comparatif-des-chaînes-acceptées), sans
-unité. Le seuil de 0,35 vient d'un lot de neuf images (04/12/2026) : GraXpert
-seul y obtenait 0,374 à 0,442, la meilleure chaîne sans GraXpert au plus 0,309.
-Il n'est pas validé au-delà de ce lot ; une image où une autre chaîne
+unité. Le seuil de 0,35 a été réglé empiriquement sur un petit lot d'images
+où GraXpert seul dépassait les chaînes sans GraXpert. Il n'est pas validé
+au-delà ; une image où une autre chaîne
 dépasserait nettement GraXpert seul peut être tranchée sans l'avoir essayée.
 
 | Option | Défaut | Rôle |

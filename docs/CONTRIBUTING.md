@@ -10,6 +10,7 @@
 - `scripts/lightProcess/filter/stacking/` : sélection des poses, profils stellaires et Drizzle.
 - `agents/` : organisation des assistants IA et tableau inter-agents.
 - `architecture/` : rôle général des bibliothèques et relations entre responsabilités, sans algorithmes ni référence d’API détaillée.
+- `specifications/` : exigences normatives (`SPEC-nnn`, exigences `EXG-nnn`), avec statut, justifications, tests d’acceptation et écarts avec le comportement actuel. Les manuels restent explicatifs et y renvoient.
 
 Chaque ensemble possède un `README.md` qui sert de sommaire. Un wrapper shell
 est documenté avec le script Python qu’il lance. Une information détaillée
@@ -30,7 +31,7 @@ chaque dossier, et les autres pages en `.html`. Ajouter une page demande
 donc de la relier depuis le README de son ensemble, pour qu’elle soit accessible
 dans les deux formats. La rubrique `nav` de `mkdocs.yml` définit le plan commun :
 installation, processus de traitement, manuels regroupés par script, architecture, puis maintenance et
-tests. Chaque script propose des accès au manuel, aux options et aux traitements
+tests, enfin spécifications. Chaque script propose des accès au manuel, aux options et aux traitements
 détaillés. Les options sont regroupées dans une page de référence `OPTIONS.md`
 (ou le guide d’options existant). Les anciens emplacements du manuel gardent
 leurs ancres et renvoient à cette référence. Les entrées de `nav` visent les

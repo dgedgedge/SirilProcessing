@@ -485,7 +485,7 @@ def test_postprocess_runs_by_default_without_activation_flag(
     caplog.set_level(logging.INFO)
     _, run, _, _, _ = pipeline
     roots = ([make_mosaic(tmp_path, [("north", 0), ("south", 0)])[0]] if mosaic
-             else [make_session(tmp_path, "M_33", 0)[0]])
+             else [make_session(tmp_path, "M33", 0)[0]])
     options = (
         ["--mosaic", "--force", "--keep-intermediate", "--output-name", "M31"]
         if mosaic else []
@@ -495,7 +495,7 @@ def test_postprocess_runs_by_default_without_activation_flag(
     image, _, args = postprocess_calls[0]
     assert image == (
         tmp_path / "out/M31/02_mosaic/image.fits" if mosaic
-        else tmp_path / "out/M_33/02_mosaic/image.fits"
+        else tmp_path / "out/M33/02_mosaic/image.fits"
     )
     assert "Post-traitement final : activé" in caplog.text
 

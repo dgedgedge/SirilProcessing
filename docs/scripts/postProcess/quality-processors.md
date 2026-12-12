@@ -91,7 +91,7 @@ voir [contrôles d'acceptation](deconvolution.md#contrôles-dacceptation).
 `ChromaticFringeProcessor` voit le liseré bleu d'un côté de l'étoile et orangé
 de l'autre que laisse une netteté appliquée canal par canal : chaque canal
 raidit son bord séparément, et un léger décalage d'origine entre canaux
-(≈ 0,16 FWHM, soit 0,6 px, sur M51 et M82), invisible sur un bord doux,
+(de l'ordre de 0,1 à 0,2 FWHM), invisible sur un bord doux,
 devient visible. Les contrôles canal par canal ne le voient pas. Pour chaque
 étoile appariée, les distances sont en multiples de sa FWHM avant traitement :
 

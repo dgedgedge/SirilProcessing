@@ -140,16 +140,8 @@ avec `--log-level DEBUG`. Le rapport JSON conserve tous ces détails.
 Les tests [test_stellar_quality.py](../../../../../tests/test_stellar_quality.py) couvrent
 des profils simples, flous, allongés, dédoublés et une binaire isolée, en
 monochrome et CFA, ainsi que le fond incliné, le bruit, la saturation,
-les erreurs de lecture et l’exclusion effective avant stacking.
-
-L’essai en lecture seule sur M33 du 17 septembre 2026 a analysé les 172 poses
-retenues par les mesures Siril en environ 57 secondes sur la machine de test.
-Le seuil R80 était de 8,240 pixels et celui d’allongement de 1,5. Les deux poses
-signalées par l’utilisateur avaient des R80 de 11,450 et 9,858 pixels : elles
-sont toutes deux exclues. Quatre poses dépassent le critère R80 et six le
-critère d’allongement, avec deux communes : huit retraits au total, 164 restantes.
-Ce constat ne mesure pas un taux de faux positifs : seules les deux premières
-poses disposaient d’une confirmation utilisateur du défaut.
+les erreurs de lecture et l’exclusion effective avant stacking. Le taux de
+faux positifs n’est pas mesuré.
 
 ## Limites
 
@@ -161,7 +153,7 @@ l’ouverture peuvent rendre les mesures non concluantes ou les biaiser.
 Le R80 peut manquer une composante secondaire peu lumineuse ; les moments
 peuvent être affectés par des aberrations optiques cohérentes. La réduction CFA
 limite la sensibilité aux déplacements inférieurs à quelques pixels natifs.
-La validation synthétique et l’essai M33 ne constituent pas un banc d’essai
+La validation synthétique ne constitue pas un banc d’essai
 représentatif de tous les instruments et types de bougé.
 
 ### Stockage des seuils communs

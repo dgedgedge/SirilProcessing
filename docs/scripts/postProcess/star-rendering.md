@@ -121,8 +121,7 @@ Le masque produit par Siril peut employer une loi **unscreen**. Pour disposer
 d'une couche additive vérifiable, l'adaptateur calcule donc, **après inversion
 MTF**, `stars_linear = original_linear - starless_linear`. La soustraction
 reste signée. Le rapport mesure la fraction négative, son minimum et le résidu
-`original-(starless+stars)` en float64. L'essai réel M33 a mesuré un maximum
-de reconstruction de `2.8e-8` environ ; cette cohérence algébrique ne prouve
+`original-(starless+stars)` en float64. Cette cohérence algébrique ne prouve
 pas que StarNet a conservé toutes les structures astrophysiques compactes.
 
 ## Politique des résidus négatifs
@@ -165,10 +164,8 @@ Son statut est `CORRECTED` en cas de dépassement, `SUCCESS` sinon.
 Le masque signé original reste dans les diagnostics : il n’est pas remplacé
 par un masque écrêté sans correction simultanée du fond.
 
-Sur la mosaïque M31 de validation, 1 221 valeurs RGB sur 69 277 800 étaient
-inférieures à `-0.005` (environ 0,00176 %), avec un minimum de `-0.36232`.
-La compensation garde les branches dans `[0,1]` et reconstruit l’entrée avec
-un écart maximal de `2.98e-8`. Cette propriété algébrique ne certifie pas la
+La compensation garde les branches dans `[0,1]` et reconstruit l’entrée à la
+précision numérique près. Cette propriété algébrique ne certifie pas la
 fidélité des structures retirées par le réseau ; l’inspection reste nécessaire.
 
 ## Étirement propre aux étoiles
@@ -431,7 +428,6 @@ Références : [StarNet Siril](https://siril.readthedocs.io/en/stable/processing
 [recomposition graphique](https://siril.readthedocs.io/en/stable/processing/stars/star-recomp.html),
 [algorithme GHS](auto-ghs-algorithm.md), [guide et paramètres](auto-ghs.md).
 
-<a id="verification-sur-les-couches-m33-et-m31"></a>
 <a id="comparaison-exploratoire-avec-une-courbe-ghs"></a>
 
 ### Vérification du rendu courant
@@ -446,8 +442,8 @@ invalides et l'exclusion des étoiles les plus brillantes ou invisibles par
 la garde. Ils vérifient aussi la limite propre au groupe brillant, le repli axial
 quand seul ce groupe est mesuré, que les
 cœurs blancs restent sous la luminosité plafond avec un seuil par canal de 1,
-et l'enregistrement puis le rejeu de `channel_ceiling`. Les rendus réels sont comparés sur les mêmes couches StarNet et les mêmes
-fonds GHS ; cette vérification ne valide pas une nouvelle séparation StarNet.
+et l'enregistrement puis le rejeu de `channel_ceiling`. Ces tests ne valident
+pas une séparation StarNet.
 Les sources et les FITS scientifiques restent inchangés.
 
 ## Objectifs indicatifs de visibilité et de forme

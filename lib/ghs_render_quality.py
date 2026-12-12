@@ -24,7 +24,7 @@ DEFAULT_OBJECT_TARGET = .1
 OBJECT_VISIBILITY_WEIGHT = .5
 # Coût, par doublement du bruit du ciel, d'une séparation très supérieure à la
 # cible. Faible à dessein : il départage des candidats de qualité quasi égale.
-# Au-delà de 0,05, un gain net de contraste/bruit serait sacrifié (NGC 7331).
+# Au-delà de 0,05, un gain net de contraste/bruit serait sacrifié.
 OVERSHOOT_NOISE_WEIGHT = .02
 # Sans objet mesurable, un doublement du contraste diffus suffit au bonus d'ouverture.
 VISIBILITY_WEIGHT = .2
@@ -36,7 +36,7 @@ RISE_WEIGHT = .5
 CNR_DEFICIT_WEIGHT = 2.
 # Un GHS n'est pas un débruitage : écraser les variations du ciel au-delà
 # d'un facteur deux dégrade aussi les détails faibles de cette région et
-# découpe les nébuleuses sur un fond moucheté (Luc_M45, M_33).
+# découpe les nébuleuses sur un fond moucheté.
 MIN_SKY_NOISE_GAIN = .5
 SKY_COMPRESSION_WEIGHT = 2.
 # Sous ce bruit de ciel, relatif à l'entrée, un fond plus sombre vient d'une
@@ -78,7 +78,7 @@ LINKED_FAINT_WEIGHT = .2
 LINKED_FAINT_FULL_SIGNIFICANCE = 3.
 # Ciel au noir : part de pixels actifs sous DARK_LEVEL (ghs_final_stretch)
 # tolérée au-dessus de celle de l'entrée de la recherche, puis excès donnant
-# toute la pénalité. Luc_M45, NGC_7380, M_101 : 15 à 23 % jugés écrasés.
+# toute la pénalité.
 DARK_FREE_EXCESS = .02
 DARK_FULL_EXCESS = .1
 DARK_WEIGHT = 1.
