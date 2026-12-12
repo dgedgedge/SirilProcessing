@@ -231,7 +231,7 @@ class Config:
         """
         common = {name for name in vars(args) if name.startswith("siril_")}
         common.update({
-            "cpu_threads", "compute_backend", "work_dir", "output_dir", "keep_intermediate",
+            "compute_backend", "work_dir", "output_dir", "keep_intermediate",
             "postprocess_steps_dir", "deconvolution_reference_measurements",
         })
         for cls, destinations in self._parameter_classes.items():
