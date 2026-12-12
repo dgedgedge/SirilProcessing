@@ -51,7 +51,15 @@ rendre chaque candidat artificiellement plus droit. L'implémentation utilise
 [`scipy.interpolate.make_smoothing_spline`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.make_smoothing_spline.html),
 disponible avec la dépendance SciPy ≥ 1.10 du projet, sur CPU.
 
-L'enveloppe est évaluée sur 61 points. Une programmation dynamique cherche
+L'enveloppe est évaluée sur 61 points, du début du support jusqu'à
+**0,8** au plus (`SHAPE_WINDOW_END`) : la forme comparée s'arrête là, alors
+que le support, sa couverture et le niveau à 0,8 restent mesurés jusqu'à
+0,875. Au-delà de 0,8, les hautes lumières sont gardées par la saturation,
+la couleur et la conservation brillante, non par la forme : une contrainte de
+forme jusqu'à 0,875 y bloquait des rendus plus lumineux sans déformer le
+corps de l'histogramme. Si cette fenêtre laisse moins de 0,1 après le début
+du support, l'enveloppe couvre tout le support. Le profil expose la borne
+utilisée dans `shape.window_end`. Une programmation dynamique cherche
 une couverture complète par **au plus six morceaux contigus**, avec au moins
 cinq points par morceau. Les voisins partagent leur extrémité. Chaque
 ajustement par moindres carrés doit respecter le RMS local demandé et un

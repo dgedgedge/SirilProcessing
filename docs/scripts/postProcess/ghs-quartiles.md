@@ -251,8 +251,11 @@ branches et affine les grands écarts de position du pic ; voir
 Chaque passage explore douze forces jusqu'à D maximal, complétées par les
 forces faibles D=0,0625, 0,125, 0,25, 0,5, 0,75 et 1 lorsqu'elles restent sous
 la limite. D=0 permet un point noir seul ; son identité n'est évaluée qu'une
-fois par point noir. B vaut 15 ou 5. HP explore 0,25, 0,5, 0,75 et 1, ainsi
-que Q90, Q95 et Q98 de luminosité estimés au début de la phase et figés.
+fois par point noir. B vaut 15 ou 5. HP explore 0,125 à 1 au pas de 0,125,
+ainsi que Q90, Q95, Q98 et Q99 de luminosité estimés au début de la phase et
+figés (`protected_hp` dans le rapport). Ce pas fin et Q99 donnent des
+raccords proches des hautes lumières de l'objet ; le classement échantillonné
+évalue en contrepartie davantage de candidats.
 Seules les combinaisons SP <= HP sont essayées. SP explore zéro, le pic et
 jusqu'à deux changements de pente. Ceux-ci sont estimés par deux droites
 locales sur huit classes de chaque côté, uniquement lorsque ces classes sont
