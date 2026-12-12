@@ -174,8 +174,10 @@ python bin/darkLibUpdate.py [OPTIONS]
 
 <a id="cle-de-groupe"></a>
 
-Les darks sont regroupés par caméra, température arrondie, pose, gain arrondi à
-l'entier, offset et binning. La clé de groupe donne le nom du master,
+Les darks sont regroupés par caméra, groupe de température, pose, gain arrondi
+à l'entier, offset et binning. Le groupe de température de centre `c` réunit les
+températures de `[c − l/2 ; c + l/2[`, `l` étant la largeur `-t` (1 °C par
+défaut) : −9,5 °C appartient au groupe `T-9.0`. La clé de groupe donne le nom du master,
 `<clé>.fit` :
 
 ```text
@@ -196,18 +198,47 @@ change ; un nom cible déjà pris n'est jamais écrasé (avertissement, fichier
 laissé en place). Avec `-D`, les renommages sont seulement annoncés au niveau
 INFO (« Renommage prévu du master dark »). Un master dont l'en-tête n'a pas
 d'`OFFSET` garde un nom sans offset : un groupe de darks portant `OFFSET` ne le
-reconnaît pas et produit un nouveau master.
+reconnaît pas et produit un nouveau master. Un master sans métadonnées
+thermiques valides n'est pas renommé (avertissement « non qualifié ») ; son
+manifeste suit le master renommé.
 
-#### `-t, --temperature-precision` (Précision température) ⭐⭐
+<a id="metadonnees-thermiques"></a>
+
+**Métadonnées thermiques.** Selon
+[SPEC-001](../../specifications/SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md),
+chaque master enregistre les températures réelles des darks admis à
+l'empilement, après validation :
+
+| Mot-clé FITS | Contenu |
+|---|---|
+| `TEMPNOM` | Centre du groupe de température (`CCD-TEMP` porte la même valeur) |
+| `TEMPMIN`, `TEMPMAX` | Températures extrêmes des darks contributeurs |
+| `TEMPMEAN`, `TEMPSTD` | Moyenne et écart-type (population) de ces températures |
+| `NDARKS` | Nombre de darks contributeurs |
+| `TEMPSCHV` | Version du schéma (1) |
+
+Le manifeste `<master>.thermal.json`, à côté du master, liste chaque dark
+contributeur (chemin, température d'origine, date, taille et date de
+modification) et les caractéristiques d'acquisition. `lightProcess` ne retient
+jamais un master sans ces mots-clés ou aux bornes incohérentes : un master
+existant dans ce cas est reconstruit au passage suivant, quelle que soit sa
+date, si ses darks sources sont encore fournis. Sinon, il reste en place, non
+qualifié, et `-L` l'indique.
+
+#### `-t, --temperature-precision` (Largeur des groupes de température) ⭐⭐
 ```bash
--t 0.1    # Précision de 0.1°C
--t 0.5    # Par défaut
--t 1.0    # Moins strict
+-t 0.5    # Groupes de 0,5 °C
+-t 1.0    # Par défaut
 ```
-- **Description** : Précision d'arrondi pour la température
-- **Défaut** : `0.5°C`
-- **Cohérence** : Même défaut dans `lightProcess` pour retrouver les masters.
-- **Usage** : Plus petit = groupes plus fins, plus grand = groupes plus larges
+- **Description** : Largeur des groupes de température des darks, strictement
+  positive
+- **Défaut** : `1.0°C`
+- **Cohérence** : même défaut dans `lightProcess`. La largeur organise la
+  bibliothèque ; elle ne décide pas de la compatibilité avec les lights, qui
+  compare les températures réelles des darks (`--temperature-tolerance` de
+  `lightProcess`).
+- **Changement de largeur** : les clés de groupe changent ; les masters
+  existants aux anciennes clés restent en place.
 
 #### `-a, --max-age` (Âge maximum)
 ```bash
@@ -239,7 +270,8 @@ reconnaît pas et produit un nouveau master.
 - **Description** : Liste tous les master darks disponibles
 - **Usage** : Inspection de la bibliothèque existante
 - **Sortie** : Tableau détaillé avec caractéristiques, dont l'offset (`N/A`
-  s'il manque)
+  s'il manque) ; sous chaque master, son fichier et la plage de températures de
+  ses darks, ou « non qualifié » avec le motif
 
 #### `-D, --dummy` (Mode test)
 ```bash
@@ -475,7 +507,7 @@ Le fichier `~/.siril_darklib_config.json` contient :
   "work_dir": "/tmp/sirilWorkDir",
   "validate_darks": true,
   "report": true,
-  "temperature_precision": 0.5,
+  "temperature_precision": 1.0,
   "rejection_method": "winsorizedsigma",
   "stack_method": "average",
   "input_dirs": ["/path/to/darks"]

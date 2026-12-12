@@ -12,7 +12,7 @@ actuel.
 
 | Identifiant | Spécification | Statut |
 |---|---|---|
-| SPEC-001 | [Compatibilité thermique des darks et des lights](SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md) | Proposée, non implémentée |
+| SPEC-001 | [Compatibilité thermique des darks et des lights](SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md) | En cours de mise en œuvre : code et tests faits, validation sur données réelles en attente |
 
 ## 2. Conventions
 

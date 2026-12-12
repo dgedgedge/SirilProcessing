@@ -10,7 +10,7 @@
 | Étape | Principales options |
 |---|---|
 | Chemins | `--output`, `--work-dir` ; [sorties numérotées](output-layout.md) |
-| Calibration | `--dark-lib`, `--no-dark`, `--flat` / `--no-flat`, `--temperature-precision`, `--force` |
+| Calibration | `--dark-lib`, `--no-dark`, `--flat` / `--no-flat`, `--temperature-precision`, `--temperature-tolerance`, `--force` |
 | Exécution | `--siril-path`, `--siril-mode`, `--dry-run`, `--log-level` |
 | Alignement | `--align-transform`, `--stack-platesolve` / `--no-stack-platesolve` |
 | Sélection | `--fwhm-filter`, `--max-fwhm`, `--fwhm-reject-percent`, `--roundness-filter`, `--nbstars-filter` |
@@ -41,7 +41,8 @@ entre 0 et 1 (Siril propose 0,2 et 0,1) ; d’autres valeurs sont refusées avan
 la calibration. Le nom court historique
 `winsor` reste accepté par `lightProcess`. Les valeurs JSON explicites restent
 prioritaires sur ces défauts.
-Les options de calibration, dont `--dark-lib` et `--temperature-precision`, sont
+Les options de calibration, dont `--dark-lib`, `--temperature-precision` et
+`--temperature-tolerance`, sont
 déclarées par [`SequenceCalibrationProcessor`](../../../lib/light_calibration.py).
 Les options de sélection, de Drizzle et de stacking sont déclarées par
 [`SessionStackingProcessor`](../../../lib/light_stacking.py) ; leur présence
@@ -50,11 +51,14 @@ dans la commande commune ne transfère pas leur responsabilité à `LightProcess
 `--help` expose toutes les options. Les réglages peuvent provenir du fichier
 persistant de configuration ; `--save-config` enregistre les arguments.
 
-`--temperature-precision` vaut **0,5 °C** par défaut, comme dans
-`darkLibUpdate`. Ce pas d'arrondi sert au regroupement des poses ; il fixe
-aussi l'écart maximal entre la température des poses et celle d'un master dark
-retenu (voir [la calibration](treatments/CALIBRATION.md#recherche-du-master-dark)). Une valeur explicite en configuration ou en ligne
-de commande reste prioritaire.
+`--temperature-precision` vaut **1 °C** par défaut, comme dans
+`darkLibUpdate`. C'est la largeur des groupes de température des lights et des
+masters de session, de panneau et de racine ; elle doit être strictement
+positive. `--temperature-tolerance` (**1 °C** par défaut, positive ou nulle) est
+l'écart maximal entre un light et chacun des darks d'un master, borne incluse ;
+une autre valeur est signalée dans le journal (voir
+[la calibration](treatments/CALIBRATION.md#recherche-du-master-dark)). Une
+valeur explicite en configuration ou en ligne de commande reste prioritaire.
 
 `--no-flat` désactive la recherche des flats, la création du master flat et son
 application aux lights, même si `flat/` ou `Flat/` contient des acquisitions.

@@ -23,58 +23,94 @@ exposition, température, gain, type d’image, caméra et binning sur les deux
 axes. Les fichiers identifiés comme darks ou bias sont ignorés dans les lights.
 Les rejets sont comptés dans les statistiques de sous-session.
 
-La clé de groupe rassemble caméra, température arrondie selon la précision
-configurée (pas de **0,5 °C** par défaut), exposition, gain, offset et binning,
-au même format que les masters darks
-([clé de groupe](../../darkLibUpdate/GUIDE.md#cle-de-groupe)). L'offset vient du
-mot-clé `OFFSET` arrondi à l'entier ; sans ce mot-clé, le segment `_O<offset>`
-est omis de la clé.
-`--temperature-precision` règle ce pas et la tolérance de recherche des masters
-darks ; cette option est déclarée par `SequenceCalibrationProcessor`.
-Chaque groupe est calibré séparément.
-Le premier light du groupe sert de référence pour chercher les masters ; la
-recherche du master dark prend toutefois la température médiane du groupe.
+La clé de groupe rassemble caméra, groupe de température, exposition, gain,
+offset et binning, au même format que les masters darks
+([clé de groupe](../../darkLibUpdate/GUIDE.md#cle-de-groupe)). Le groupe de
+température de centre `c` réunit les températures de `[c − l/2 ; c + l/2[`, où
+`l` est la largeur fixée par `--temperature-precision` (**1 °C** par défaut) :
+−9,5 °C appartient au groupe `T-9.0`, −10,4 °C au groupe `T-10.0`. L'offset
+vient du mot-clé `OFFSET` arrondi à l'entier ; sans ce mot-clé, le segment
+`_O<offset>` est omis de la clé. Cette option est déclarée par
+`SequenceCalibrationProcessor`. Le groupe nomme les lights ; il ne décide pas de
+leur compatibilité avec un master dark, qui compare les températures réelles
+(section suivante). Le premier light du groupe sert de référence pour les
+autres caractéristiques.
 
 ## Recherche du master dark
 
-`--dark-lib` indique la bibliothèque parcourue pour trouver les masters ; son
-chemin est un paramètre de `SequenceCalibrationProcessor`.
-Avec les darks activés, le script examine d’abord le dossier `dark/` ou
-`Dark/` situé à côté de `light/` dans la sous-session. S’il contient exactement
-un fichier, et que celui-ci porte une extension `.fit`, `.fits`, `.FIT` ou
-`.FITS`, il constitue un candidat prioritaire. Les sous-dossiers sont ignorés ;
-un fichier supplémentaire, même non FITS, exclut ce candidat. Si les deux
-répertoires existent, `dark/` est prioritaire.
+La sélection applique la spécification
+[SPEC-001](../../../specifications/SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md) :
+un light n'est calibré avec un master que si sa température s'écarte d'au plus
+`--temperature-tolerance` (**1,0 °C** par défaut, borne incluse) de celle de
+**chacun** des darks qui ont contribué au master.
 
-Le candidat local doit satisfaire les mêmes contrôles de métadonnées que les
-darks de la bibliothèque. Il est utilisé tel quel, sans empilement ni modification
-du fichier source. Il permet de travailler sans bibliothèque existante. S’il
-est absent, invalide ou incompatible, la recherche continue dans la bibliothèque.
+### Masters candidats
 
-Le script parcourt récursivement la bibliothèque à la recherche d’un FITS
-valide identifié comme dark, de même caméra, exposition et binning, avec une
-différence maximale de **1 entre les gains arrondis à l’entier**, pour les
-lights comme pour les flats. La température de référence est la médiane du
-groupe pour les lights, celle du premier flat retenu pour les flats. Son écart
-avec la température nominale du master (`CCD-TEMP`, arrondie au pas lors de
-sa création) ne doit pas dépasser la précision de température. L’égalité des
-températures arrondies refuserait deux valeurs voisines situées de part et
-d’autre d’une limite de pas : au pas de 0,5 °C, un light à −9,6 °C (groupe
-`T-9.5`) accepte ainsi le master `T-10.0`, à 0,4 °C. Les darks d’un master
-couvrent eux-mêmes un demi-pas autour de sa valeur nominale : l’écart avec
-ces darks peut donc atteindre une fois et demie la précision (0,75 °C au pas
-de 0,5 °C) lorsque aucun master plus proche n’existe. Cette tolérance ne change
-pas les groupes de lights ni ceux de la bibliothèque. Si les deux en-têtes
-portent un `OFFSET`, les offsets doivent être égaux ; s'il manque d'un côté,
-l'offset n'est pas comparé. De même, si les deux en-têtes portent une commande
-`STACKCMD`, leur compatibilité est aussi vérifiée. Parmi les masters
-compatibles de la bibliothèque, le plus proche en température est retenu ; à égalité, le premier
-dans l’ordre des chemins. Aucun classement par date ou nombre de darks n’est
-appliqué à cette recherche. Le nom du groupe et de son dossier calibré garde
-la température arrondie du light.
+Les masters sont cherchés par niveau, du plus proche au plus lointain :
 
-Sans correspondance, le groupe ne peut pas être calibré avec dark et est
-signalé en échec. `--no-dark` désactive cette recherche et cette soustraction,
+1. masters de la sous-session, compilés depuis son dossier `dark/` ou `Dark/` ;
+2. masters du panneau, puis de la racine de l'objet, compilés de la même façon ;
+3. bibliothèque `--dark-lib`, parcourue récursivement.
+
+Un dossier de darks bruts est compilé dans le dossier `master_dark` de sortie de
+son niveau, jamais dans la source. Les darks y sont groupés comme en
+bibliothèque ; un groupe de plusieurs darks est empilé avec les contrôles de
+[darkLibUpdate](../../darkLibUpdate/GUIDE.md), un groupe d'un seul dark est copié
+comme master. Un candidat doit être un FITS valide identifié comme dark, de même
+caméra, exposition et binning, avec une différence maximale de **1 entre les
+gains arrondis à l'entier**. Si les deux en-têtes portent un `OFFSET`, les
+offsets doivent être égaux ; s'il manque d'un côté, l'offset n'est pas comparé.
+De même, si les deux en-têtes portent une commande `STACKCMD`, elles doivent
+être identiques.
+
+### Compatibilité thermique
+
+Chaque master porte dans son en-tête les températures extrêmes réelles de ses
+darks contributeurs (`TEMPMIN`, `TEMPMAX`), leur nombre (`NDARKS`) et la version
+du schéma (`TEMPSCHV`) ; un manifeste voisin `<master>.thermal.json` liste ces
+darks ([métadonnées](../../darkLibUpdate/GUIDE.md#metadonnees-thermiques)). Un
+master de bornes `[Dmin ; Dmax]` accepte les lights de `[Dmax − τ ; Dmin + τ]`,
+où `τ` est la tolérance. Pour des lights de `[Lmin ; Lmax]`, le pire écart vaut
+`max(|Lmin − Dmax|, |Lmax − Dmin|)`. Les températures sont comparées en
+décimal exact, telles qu'écrites dans les en-têtes : 1,0 °C est accepté,
+1,01 °C refusé.
+
+Un master sans ces métadonnées, ou avec des bornes incohérentes, n'est jamais
+retenu, même à la bonne température nominale : le journal le signale comme
+« non qualifié ». Les masters produits avant SPEC-001 sont dans ce cas et
+doivent être reconstruits par darkLibUpdate.
+
+### Choix et scission
+
+Le premier niveau qui possède un master compatible avec **tout** le groupe de
+lights l'emporte. Dans ce niveau, le classement retient le plus petit pire
+écart, puis le plus petit écart entre les moyennes des températures, le plus
+grand nombre de darks, la plus faible amplitude du master et enfin le premier
+chemin. La priorité des niveaux passe avant le classement thermique : un master
+de session compatible l'emporte sur un master de bibliothèque plus proche en
+température.
+
+Si aucun master ne couvre tout le groupe, chaque light reçoit le meilleur master
+compatible avec sa propre température, et les lights d'un même master forment
+un sous-groupe nommé `<groupe>_D<n>` (numéroté dans l'ordre des chemins des
+masters). Les extrêmes de chaque sous-groupe sont vérifiés de nouveau avant la
+calibration. Un light sans master compatible n'est pas calibré : il est
+signalé et compté dans les rejets de la sous-session. Une température de light
+absente ou non finie exclut tout le groupe.
+
+Chaque décision est journalisée :
+
+```text
+Groupe <groupe>_D1 (12 light(s)) : master=<chemin> niveau=bibliothèque nominal=-10 °C
+darks=[-10.3 ; -9.8] lights=[-10.6 ; -10.1] écart_max=0.8 °C tolérance=1.0 °C décision=acceptée
+```
+
+Les flats d'un groupe sont calibrés par un seul darkflat, cherché à partir du
+niveau qui fournit les flats : il doit convenir à **tous** les flats retenus,
+sans scission. À défaut, un master bias les calibre.
+
+Sans master compatible pour aucun de ses lights, le groupe ne peut pas être
+calibré avec dark et est signalé en échec. `--no-dark` désactive cette recherche et cette soustraction,
 pour les lights comme pour les flats. Les masters sont produits par
 [darkLibUpdate](../../darkLibUpdate/README.md).
 Cette option est déclarée par `SequenceCalibrationProcessor` ; celui-ci résout
@@ -162,6 +198,13 @@ dossiers `*_calibrated`, un tel dossier est renommé
 | Plusieurs offsets, ou poses avec et sans `OFFSET` | Suffixe `.obsolete` ; les groupes sont recalibrés, un dossier par offset |
 | Poses sans `OFFSET` | Nom inchangé : c'est déjà celui de la clé |
 | Aucune pose `pp_*` | Ignoré |
+
+En fin de sous-session, les dossiers `*_calibrated` absents du plan de
+calibration courant reçoivent eux aussi le suffixe `.obsolete` (puis
+`.obsolete-2`…), sans suppression : changement de largeur des groupes, scission
+entre masters ou lights restés sans master. Une erreur imprévue pendant un
+groupe laisse le plan incomplet ; rien n'est alors écarté. En simulation, ces
+renommages sont seulement annoncés.
 
 Sans ce renommage, le groupe serait recalibré dans un second dossier et
 `--force-stacking` empilerait deux fois les mêmes poses. En simulation

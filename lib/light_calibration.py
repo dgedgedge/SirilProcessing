@@ -22,6 +22,7 @@ from pathlib import Path
 
 from astropy.io import fits
 
+from lib import dark_thermal
 from lib.fits_info import FitsInfo
 from lib.logging_utils import add_session_file_logging, remove_session_file_logging
 from lib.processor import processor
@@ -297,7 +298,8 @@ class SequenceCalibrationProcessor(processor):
     config_path_parameters = {"dark_library_path"}
     CONFIG_DEFAULTS = {
         "dark_library_path": os.path.abspath(os.path.expanduser("~/darkLib")),
-        "temperature_precision": 0.5,
+        "temperature_precision": dark_thermal.DEFAULT_GROUP_WIDTH_C,
+        "temperature_tolerance": dark_thermal.DEFAULT_TOLERANCE_C,
     }
 
     def __init__(
@@ -316,20 +318,34 @@ class SequenceCalibrationProcessor(processor):
         masters darks pour les lights et les flats. ``--no-flat`` ignore les
         flats et leur master ; ``--flat`` les réactive (défaut).
         ``dark_library_path`` permet de surcharger directement le chemin résolu.
-        ``--temperature-precision`` détermine le pas d'arrondi utilisé pour
-        grouper les images, et l'écart maximal entre leur température et la
-        température nominale d'un master dark compatible.
+        ``--temperature-precision`` fixe la largeur des groupes de température
+        des lights et des masters de niveau (1 °C par défaut) ;
+        ``--temperature-tolerance`` l'écart maximal entre un light et chacun
+        des darks d'un master (1 °C par défaut, borne incluse, SPEC-001).
+
+        Raises
+        ------
+        ValueError
+            Largeur non strictement positive, ou tolérance négative ou non finie.
         """
         if args is not None:
             self.set_from_args(args)
         options = self._get_args()
         self.use_dark = not getattr(options, "no_dark", False)
         self.use_flat = getattr(options, "use_flat", True)
-        self.temp_precision = getattr(
+        self.temp_precision = float(dark_thermal.validate_group_width(getattr(
             options,
             "temperature_precision",
             self.CONFIG_DEFAULTS["temperature_precision"],
-        )
+        )))
+        self.temp_tolerance = float(dark_thermal.validate_tolerance(getattr(
+            options,
+            "temperature_tolerance",
+            self.CONFIG_DEFAULTS["temperature_tolerance"],
+        )))
+        if self.temp_tolerance != dark_thermal.DEFAULT_TOLERANCE_C:
+            logging.warning("Tolérance thermique dark/light : %s °C au lieu de %s °C",
+                            self.temp_tolerance, dark_thermal.DEFAULT_TOLERANCE_C)
         configured_dark_library = getattr(
             options, "dark_library_path", self.CONFIG_DEFAULTS["dark_library_path"]
         )
@@ -667,9 +683,20 @@ class SequenceCalibrationProcessor(processor):
             type=float,
             default=cls.CONFIG_DEFAULTS["temperature_precision"],
             help=(
-                "Pas d'arrondi pour le regroupement des températures et la "
-                "recherche des master darks, en °C. "
+                "Largeur des groupes de température des lights et des masters "
+                "de niveau, en °C ; ne décide pas de la compatibilité des darks. "
                 f"(Défaut : {cls.CONFIG_DEFAULTS['temperature_precision']} °C)"
+            ),
+        )
+        parser.add_argument(
+            "--temperature-tolerance",
+            dest="temperature_tolerance",
+            type=float,
+            default=cls.CONFIG_DEFAULTS["temperature_tolerance"],
+            help=(
+                "Écart maximal entre un light et chacun des darks d'un master, "
+                "en °C, borne incluse. "
+                f"(Défaut : {cls.CONFIG_DEFAULTS['temperature_tolerance']} °C)"
             ),
         )
 

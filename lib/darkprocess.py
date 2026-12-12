@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 
+from lib import dark_thermal
 from lib.config import Config
 from lib.fits_info import FitsInfo
 from lib.logging_utils import add_session_file_logging, remove_session_file_logging
@@ -54,6 +55,31 @@ def find_master_bias(info: FitsInfo, directories: Sequence[Path]) -> Path | None
     return None
 
 
+def thermal_acquisition(info: FitsInfo) -> dict[str, object]:
+    """Caractéristiques non thermiques d'un master, pour son manifeste (EXG-020)."""
+    return {"camera": info.camera(), "exposure_s": info.exptime(), "gain": info.gain(),
+            "offset": info.offset(), "binning": info.binning()}
+
+
+def thermal_source(info: FitsInfo) -> dict[str, object]:
+    """Dark contributeur dans un manifeste : chemin, température d'origine, taille et date."""
+    stat = os.stat(info.filepath)
+    return {"path": os.path.abspath(info.filepath),
+            "temperature_c": str(dark_thermal.to_decimal(info.temperature())),
+            "date_obs": info.rawdate_obs(), "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns}
+
+
+def master_thermal_range(path: str | os.PathLike[str]) -> tuple[
+        dark_thermal.ThermalRange | None, str]:
+    """Bornes thermiques lues dans l'en-tête d'un master, ou None et le motif."""
+    try:
+        header = fits.getheader(path)
+    except (OSError, ValueError) as error:
+        return None, f"en-tête illisible : {error}"
+    return dark_thermal.read_master_range(header)
+
+
 def median_adu(path: Path) -> float:
     """Médiane d'un FITS en ADU 16 bits.
 
@@ -85,6 +111,9 @@ class DarkLib:
 
     FRAME_LABEL = "dark"
     """Type de pose compilé : préfixe des journaux Siril et libellé des messages."""
+
+    THERMAL = True
+    """Les masters portent leurs bornes thermiques réelles et un manifeste (SPEC-001)."""
 
     def accepts(self, info: FitsInfo) -> bool:
         """Indique si une pose brute valide appartient à cette bibliothèque."""
@@ -122,7 +151,7 @@ class DarkLib:
         "rejection_param2": 3.0,
         "max_age_days": 182,
         "stack_method": "average",
-        "temperature_precision": 0.5,
+        "temperature_precision": dark_thermal.DEFAULT_GROUP_WIDTH_C,
         "min_darks_threshold": 0,
         "validate_darks": True,
         "report": False,
@@ -250,7 +279,9 @@ class DarkLib:
             dest="temperature_precision",
             type=float,
             default=defaults["temperature_precision"],
-            help=f"Précision d'arrondi pour la température en degrés Celsius. (Défaut: {defaults['temperature_precision']}°C)",
+            help=("Largeur des groupes de température des darks, en °C ; le groupe de "
+                  "centre c réunit [c - largeur/2 ; c + largeur/2[. "
+                  f"(Défaut: {defaults['temperature_precision']}°C)"),
         )
         parser.add_argument(
             "-n",
@@ -357,8 +388,9 @@ class DarkLib:
         work_dir : path-like, optional
             Répertoire de travail Siril à la place de ``work_dir``.
         temperature_precision : float, optional
-            Pas de regroupement en °C à la place de ``temperature_precision``,
-            pour aligner les masters de niveau sur la calibration des lights.
+            Largeur des groupes de température en °C à la place de
+            ``temperature_precision``, pour aligner les masters de niveau sur
+            la calibration des lights. Finie et strictement positive.
         bias_levels : sequence of Path, optional
             Dossiers de master bias, du niveau des darks vers la racine. Le
             premier bias compatible retire l'offset de la médiane contrôlée
@@ -400,10 +432,10 @@ class DarkLib:
 
         # Initialisation de l'instance Siril avec la configuration par défaut
         self.siril = Siril.create_with_defaults()
-        self.temperature_precision = (
+        self.temperature_precision = float(dark_thermal.validate_group_width(
             temperature_precision if temperature_precision is not None
             else config.get("temperature_precision", defaults["temperature_precision"])
-        )
+        ))
         self.validate_darks = config.get("validate_darks", defaults["validate_darks"])
         self.min_darks_threshold = config.get(
             "min_darks_threshold", defaults["min_darks_threshold"]
@@ -613,9 +645,16 @@ class DarkLib:
                 existing_master.stack_command() is None
                 or stack_command != existing_master.stack_command()
             )
+            thermal, thermal_reason = (
+                dark_thermal.read_master_range(getattr(existing_master, "header", None))
+                if self.THERMAL else (None, ""))
 
+            # Sans bornes thermiques fiables, le master n'est jamais retenu
+            # pour une calibration (SPEC-001, EXG-021) : il est reconstruit.
+            if self.THERMAL and thermal is None:
+                logging.info("Master dark %s : %s. Reconstruction.", group_key, thermal_reason)
             # Si la commande de stacking est différente, toujours remplacer
-            if different_stack_cmd:
+            elif different_stack_cmd:
                 logging.info(
                     f"Existing master dark for {group_key} has different stacking command. Replacing."
                 )
@@ -756,10 +795,12 @@ class DarkLib:
 
         # Créer les liens symboliques après la validation (ou directement si pas de validation)
         linked_infos = []
+        contributors = []  # darks sources effectivement passés à Siril
         for i, info in enumerate(fitsinfo_list):
             newInfo = info.create_symlink(link_dir, index=i)
             if newInfo:
                 linked_infos.append(newInfo)
+                contributors.append(info)
 
         if not linked_infos:
             logging.warning(f"No dark files to stack for group {group_key}. Ignored.")
@@ -786,10 +827,35 @@ class DarkLib:
 
         temp_master_dark_path = os.path.join(process_dir, siril_output_name)
         if os.path.exists(temp_master_dark_path):
+            # En-tête complet avant installation : un master sans bornes
+            # thermiques ne remplace pas le précédent.
+            masterDark = FitsInfo(temp_master_dark_path)
+            try:
+                # Met à jour le header du master dark avec le nombre de fichiers réellement utilisés
+                masterDark.set_ndarks(len(linked_infos))
+                masterDark.set_stack_command(stack_command)
+                masterDark.update_header(latest_infoFile, self.temperature_precision)
+                thermal_metadata = (self._write_thermal_header(
+                    Path(temp_master_dark_path), latest_infoFile, contributors)
+                    if self.THERMAL else None)
+            except Exception as e:
+                logging.error(
+                    f"Failed to update FITS header for {master_dark_path}: {e}. "
+                    "Master not installed."
+                )
+                return
+            dark_thermal.manifest_path(master_dark_path).unlink(missing_ok=True)
             shutil.move(temp_master_dark_path, master_dark_path)
             logging.info(
                 f"Master dark successfully created/updated: {master_dark_path}"
             )
+            logging.info(
+                f"Header of {master_dark_path} updated with group metadata, stack command, "
+                f"and number of frames ({len(linked_infos)})."
+            )
+            if thermal_metadata is not None:
+                self._write_thermal_manifest(Path(master_dark_path), latest_infoFile,
+                                             contributors, *thermal_metadata)
 
             # Enregistrer les données de traitement pour le rapport
             master_info = {
@@ -803,31 +869,99 @@ class DarkLib:
 
             if rejected_files:
                 self.validation_data["rejected_files"][group_key] = rejected_files
-
-            masterDark = FitsInfo(master_dark_path)
-            try:
-                # Met à jour le header du master dark avec le nombre de fichiers réellement utilisés
-                masterDark.set_ndarks(len(linked_infos))
-                masterDark.set_stack_command(stack_command)
-                masterDark.update_header(latest_infoFile, self.temperature_precision)
-                logging.info(
-                    f"Header of {master_dark_path} updated with group metadata, stack command, and number of frames ({len(linked_infos)})."
-                )
-            except Exception as e:
-                logging.error(
-                    f"Failed to update FITS header for {master_dark_path}: {e}"
-                )
         else:
             logging.error(
                 f"Siril script executed, but master dark '{siril_output_name}' not found in {process_dir}."
             )
+
+    def _write_thermal_header(
+        self, master: Path, reference: FitsInfo, contributors: Sequence[FitsInfo],
+    ) -> tuple[object, dark_thermal.ThermalRange]:
+        """Écrit les bornes thermiques réelles des darks contributeurs (EXG-012, EXG-020).
+
+        Returns
+        -------
+        tuple
+            Température nominale du groupe et plage des contributeurs.
+
+        Raises
+        ------
+        ValueError
+            Température de contributeur absente ou non finie : le master ne
+            peut pas être qualifié.
+        """
+        thermal = dark_thermal.ThermalRange.from_temperatures(
+            info.temperature() for info in contributors)
+        nominal = dark_thermal.nominal_temperature(reference.temperature(),
+                                                   self.temperature_precision)
+        with fits.open(master, mode="update") as hdus:
+            hdus[0].header.update(dark_thermal.header_values(nominal, thermal))
+        return nominal, thermal
+
+    @staticmethod
+    def _write_thermal_manifest(
+        master: Path, reference: FitsInfo, contributors: Sequence[FitsInfo],
+        nominal: object, thermal: dark_thermal.ThermalRange,
+    ) -> None:
+        """Manifeste des contributeurs ; un échec n'invalide pas l'en-tête déjà écrit."""
+        logging.info("Master dark %s : %d dark(s) contributeur(s), plage %s °C, nominal %s °C",
+                     master.name, thermal.count, thermal,
+                     dark_thermal.format_temperature(nominal))
+        try:
+            dark_thermal.write_manifest(
+                master, nominal, thermal, [thermal_source(info) for info in contributors],
+                thermal_acquisition(reference))
+        except OSError as error:
+            logging.error("Manifeste thermique non écrit pour %s : %s", master, error)
+
+    def _single_master_is_current(self, source: Path, target: Path) -> bool:
+        """Copie qualifiée d'un dark seul, à jour de sa source (taille et date)."""
+        if not target.is_file():
+            return False
+        if not self.THERMAL:
+            before, after = source.stat(), target.stat()
+            return (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+        if master_thermal_range(target)[0] is None:
+            return False
+        manifest = dark_thermal.read_manifest(target) or {}
+        sources = manifest.get("source_darks")
+        if not isinstance(sources, list) or len(sources) != 1:
+            return False
+        stat = source.stat()
+        return sources[0] == {**sources[0], "path": os.path.abspath(source),
+                              "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+    def _install_single_master(self, info: FitsInfo, target: Path) -> None:
+        """Copie un dark seul comme master, avec ses métadonnées thermiques.
+
+        La source n'est jamais modifiée ; la copie est préparée sous un nom
+        temporaire et installée en une fois.
+        """
+        source = Path(info.filepath)
+        if not self.THERMAL:
+            shutil.copy2(source, target)
+            return
+        temporary = target.with_name(target.name + ".tmp")
+        try:
+            shutil.copy2(source, temporary)
+            with fits.open(temporary, mode="update") as hdus:
+                hdus[0].header["HISTORY"] = "Master dark: single dark frame copied as master"
+            nominal, thermal = self._write_thermal_header(temporary, info, [info])
+            dark_thermal.manifest_path(target).unlink(missing_ok=True)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self._write_thermal_manifest(target, info, [info], nominal, thermal)
 
     def normalize_master_dark_names(self, dry_run: bool = False) -> list[tuple[str, str]]:
         """Renomme les masters de la bibliothèque d'après la clé de leur en-tête.
 
         Le nom attendu est ``<clé>.fit``, la clé incluant l'offset quand
         l'en-tête le fournit. Seul le nom change : le contenu et l'en-tête ne
-        sont pas modifiés. Un nom cible déjà pris n'est jamais écrasé.
+        sont pas modifiés. Un nom cible déjà pris n'est jamais écrasé. Un
+        master sans métadonnées thermiques valides garde son nom : il n'est
+        plus retenu pour une calibration et doit être reconstruit. Le
+        manifeste thermique suit son master.
 
         Parameters
         ----------
@@ -843,6 +977,12 @@ class DarkLib:
         vacated: set[str] = set()
         claimed: set[str] = set()
         for info in sorted(self.read_existing_master_darks(), key=lambda item: item.filepath):
+            if self.THERMAL:
+                thermal, reason = dark_thermal.read_master_range(getattr(info, "header", None))
+                if thermal is None:
+                    logging.warning("Master dark non qualifié, non renommé : %s (%s)",
+                                    info.filepath, reason)
+                    continue
             key = info.group_key(self.temperature_precision)
             source = os.path.abspath(info.filepath)
             target = os.path.abspath(
@@ -860,6 +1000,9 @@ class DarkLib:
                 logging.info("Renommage prévu du master dark : %s -> %s", source, target)
             else:
                 os.rename(source, target)
+                manifest = dark_thermal.manifest_path(source)
+                if manifest.exists():
+                    os.replace(manifest, dark_thermal.manifest_path(target))
                 logging.info("Master dark renommé : %s -> %s", source, target)
             vacated.add(source)
             vacated.discard(target)
@@ -982,9 +1125,12 @@ class DarkLib:
             )
             print(main_row)
 
-            # Ligne secondaire avec le nom du fichier (avec indentation)
-            file_row = "{:<25} {:<10} {:<10} {:<8} {:<8} {:<10} {:<20} {:<8} → {}".format(
-                "", "", "", "", "", "", "", "", filename
+            # Ligne secondaire : nom du fichier et darks contributeurs (SPEC-001)
+            thermal, reason = dark_thermal.read_master_range(getattr(dark, "header", None))
+            thermal_text = (f"darks {thermal} °C" if thermal is not None
+                            else f"non qualifié : {reason}")
+            file_row = "{:<25} {:<10} {:<10} {:<8} {:<8} {:<10} {:<20} {:<8} → {}  ({})".format(
+                "", "", "", "", "", "", "", "", filename, thermal_text
             )
             print(file_row)
 
@@ -1099,6 +1245,9 @@ class DarkLib:
         comme un master et copié tel quel (``copy2``, recopié seulement si sa
         taille ou sa date change). Les masters de groupes disparus des darks
         bruts sont supprimés : ce répertoire ne contient que des sorties.
+        Pour les darks, la copie reçoit les métadonnées thermiques de son
+        unique contributeur et un manifeste ; elle est refaite si sa source
+        change ou si ses métadonnées manquent.
 
         Parameters
         ----------
@@ -1147,11 +1296,9 @@ class DarkLib:
                 continue
             source = Path(infos[0].filepath)
             target = master_dir / f"{key}.fit"
-            if target.is_file():
-                before, after = source.stat(), target.stat()
-                if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
-                    continue
-            shutil.copy2(source, target)
+            if self._single_master_is_current(source, target):
+                continue
+            self._install_single_master(infos[0], target)
             logging.info("Pose %s unique retenue comme master %s : %s",
                          self.FRAME_LABEL, key, source)
         if to_stack:
@@ -1161,6 +1308,10 @@ class DarkLib:
                 master.unlink()
                 logging.info("Master %s de niveau obsolète supprimé : %s",
                              self.FRAME_LABEL, master)
+        for manifest in master_dir.glob("*" + dark_thermal.MANIFEST_SUFFIX):
+            stem = manifest.name.removesuffix(dark_thermal.MANIFEST_SUFFIX)
+            if not any((master_dir / f"{stem}{suffix}").exists() for suffix in (".fit", ".fits")):
+                manifest.unlink()
         return self.level_master_files(master_dir)
 
     @staticmethod
@@ -1249,6 +1400,7 @@ class BiasLib(DarkLib):
 
     LEVEL_LOG_NAME = "master_bias.log"
     FRAME_LABEL = "bias"
+    THERMAL = False
 
     def __init__(self, *args, **kwargs) -> None:
         """Configure comme ``DarkLib``, sans les contrôles propres aux darks."""

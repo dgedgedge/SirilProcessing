@@ -5,29 +5,39 @@
 | Rubrique | Valeur |
 |---|---|
 | Identifiant | SPEC-001 |
-| Statut | Proposée, non implémentée |
+| Statut | En cours de mise en œuvre : code et tests faits, validation sur données réelles en attente |
 | Destinataires | Développeurs et agents de développement |
 | Périmètre | Constitution, référencement, sélection et exploitation des masters darks pour la calibration des lights |
 | Comportement actuel | [Recherche du master dark](../scripts/lightProcess/treatments/CALIBRATION.md#recherche-du-master-dark) |
 
 ## État de mise en œuvre
 
-Cette spécification n'est pas encore appliquée. Le code actuel diffère sur
-les points suivants :
+Les exigences sont implémentées dans
+[`lib/dark_thermal.py`](../../lib/dark_thermal.py) (compatibilité, classement,
+scission, métadonnées), [`lib/darkprocess.py`](../../lib/darkprocess.py)
+(métadonnées et manifeste des masters) et
+[`lib/lightprocessor.py`](../../lib/lightprocessor.py) (sélection et
+journalisation). Le comportement est décrit dans
+[la recherche du master dark](../scripts/lightProcess/treatments/CALIBRATION.md#recherche-du-master-dark).
+Adaptations retenues :
 
-- **Référence de comparaison :** la médiane des températures du groupe de
-  lights est comparée à la température nominale du master (`CCD-TEMP`, arrondie
-  au pas lors de sa création). EXG-001 exige de comparer chaque light à chacun
-  des darks contributeurs.
-- **Paramétrage :** un seul paramètre, `temperature_precision` (0,5 °C par
-  défaut), fixe à la fois le pas de regroupement et l'écart admis. EXG-040
-  sépare la tolérance (1,0 °C) des largeurs de groupe (1,0 °C).
-- **Métadonnées des masters :** un master n'enregistre que sa température
-  nominale et le nombre de darks (`NDARKS`). Les températures extrêmes et la
-  liste des contributeurs exigées par EXG-020 ne sont pas conservées.
-- **Scission des groupes de lights :** un groupe sans master compatible est
-  écarté en entier. EXG-032 demande de le répartir entre plusieurs masters
-  compatibles.
+- **EXG-040, largeurs de groupe :** une seule largeur, `temperature_precision`
+  (1,0 °C), sert aux darks et aux lights ; la tolérance
+  `temperature_tolerance` (1,0 °C) est un paramètre distinct.
+- **EXG-033, sélection :** l'ordre des niveaux (session, panneau, racine,
+  bibliothèque) passe avant le classement proposé, appliqué à l'intérieur du
+  premier niveau qui possède un master éligible. Les darks d'une acquisition
+  restent ainsi prioritaires.
+- **EXG-013, population :** la politique existante est conservée ; un dark seul
+  dans son groupe, à un niveau de session, de panneau ou de racine, est copié
+  comme master (`NDARKS` = 1).
+- **EXG-021, anciens masters :** un master sans métadonnées n'est jamais retenu ;
+  darkLibUpdate le reconstruit lorsque ses darks sources lui sont fournis.
+- **EXG-032, darks des flats :** un seul darkflat calibre les flats d'un groupe ;
+  il doit convenir à tous, sans scission.
+
+La validation sur un lot réel et la reconstruction de la bibliothèque de masters
+restent à faire.
 
 ## 1. Objectif et exigence principale
 

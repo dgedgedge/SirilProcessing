@@ -17,14 +17,19 @@ from lib.light_calibration import SequenceCalibrationProcessor
 from lib.siril import Siril
 
 
-def write_frame(path: Path, image_type: str, exposure: float) -> None:
-    """Écrit une acquisition synthétique avec les métadonnées de calibration."""
+def write_frame(path: Path, image_type: str, exposure: float, master: bool = False) -> None:
+    """Écrit une acquisition synthétique avec les métadonnées de calibration.
+
+    ``master`` ajoute les bornes thermiques d'un master dark (SPEC-001).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     header = fits.Header({
         "IMAGETYP": image_type, "EXPTIME": exposure, "CCD-TEMP": -10.0,
         "GAIN": 125.0, "INSTRUME": "TestCamera", "XBINNING": 1,
         "YBINNING": 1, "DATE-OBS": "2026-10-18T20:00:00",
     })
+    if master:
+        header.update({"TEMPSCHV": 1, "TEMPMIN": -10.0, "TEMPMAX": -10.0, "NDARKS": 2})
     fits.writeto(path, np.full((12, 12), 100, dtype=np.uint16), header)
 
 
@@ -38,8 +43,8 @@ def calibration(
         write_frame(session / "Light" / f"light_{index}.fit", "Light", 180)
         write_frame(session / "Flat" / f"flat_{index}.fit", "Flat", 0.1)
     dark_library = tmp_path / "darks"
-    write_frame(dark_library / "dark_light.fit", "Dark", 180)
-    write_frame(dark_library / "dark_flat.fit", "Dark", 0.1)
+    write_frame(dark_library / "dark_light.fit", "Dark", 180, master=True)
+    write_frame(dark_library / "dark_flat.fit", "Dark", 0.1, master=True)
 
     def run_script(
         content: str, working_dir: str, name: str,
@@ -128,8 +133,8 @@ def test_calibration_stages_match_actual_masters(
     assert ("-dark=" in _format_commands(run_script.call_args.args[0])) == use_dark
     assert any(message.startswith("Calibration terminée : 2 FITS") for message in info)
     details = ["Séquence préparée", "Séquence calibrée conservée"]
-    if use_dark:
-        details.append("  Light: T=")
+    # Décision de master dark tracée en INFO (SPEC-001, EXG-042).
+    assert any("décision=acceptée" in message for message in info) == use_dark
     for detail in details:
         assert any(detail in r.getMessage() for r in caplog.records)
         assert not any(detail in message for message in info)
@@ -409,7 +414,7 @@ def test_darkflats_follow_the_dark_search_from_the_flats_level(
 
     panel_darks = tmp_path / "out/panel/master_dark"
     panel_darks.mkdir(parents=True)
-    write_frame(panel_darks / "darkflat_panel.fit", "Dark Flat", 0.1)
+    write_frame(panel_darks / "darkflat_panel.fit", "Dark Flat", 0.1, master=True)
     raw = _move_session_flats(processor, tmp_path / "panel/flat")
     from lib.lightprocessor import FlatLevel
     level = FlatLevel(raw, tmp_path / "out/panel/master_flat",

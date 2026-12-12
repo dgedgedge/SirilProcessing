@@ -14,6 +14,8 @@ import numpy as np
 from astropy.io import fits
 from astropy.time import Time
 
+from lib.dark_thermal import format_temperature, nominal_temperature
+
 
 # Marge d'arrondi flottant : −9,5 − (−10,0) doit rester égal à une tolérance de 0,5.
 _TEMPERATURE_EPSILON = 1e-9
@@ -250,7 +252,7 @@ class FitsInfo:
         return (self.xbinning_value, self.ybinning_value)
 
     def group_key(
-        self, temperature_precision: float = 0.5, with_temperature: bool = True,
+        self, temperature_precision: float = 1.0, with_temperature: bool = True,
     ) -> str:
         """
         Retourne la clé de groupement pour cet objet FitsInfo sous forme de chaîne.
@@ -258,18 +260,17 @@ class FitsInfo:
         segment ``_O<offset>`` est omis quand l'en-tête n'a pas d'``OFFSET``.
 
         Args:
-            temperature_precision: Pas d'arrondi de la température en °C (défaut : 0.5)
+            temperature_precision: Largeur des groupes de température en °C
+                (défaut : 1.0). ``<temp>`` est le centre du groupe
+                ``[centre - largeur/2 ; centre + largeur/2[`` (SPEC-001,
+                EXG-011) : il nomme le groupe et ne prouve aucune compatibilité.
             with_temperature: Faux pour les flats, dont la température n'est
                 pas un critère : le segment ``_T<temp>`` est alors omis.
         """
         if self.validData():
-            rounded_temp = round(
-                round(self.temperature() / temperature_precision)
-                * temperature_precision,
-                1,
-            )
             rounded_gain = round(self.gain())
-            formatted_temp = str(rounded_temp)
+            formatted_temp = (format_temperature(nominal_temperature(
+                self.temperature(), temperature_precision)) if with_temperature else "")
             exposure = self.exptime()
             # Preserve subsecond exposures without rounding or scientific notation.
             formatted_exp = (
@@ -293,7 +294,7 @@ class FitsInfo:
             return None
 
     def is_equivalent(
-        self, other: FitsInfo, temperature_precision: float = 0.5,
+        self, other: FitsInfo, temperature_precision: float = 1.0,
         gain_tolerance: int = 0, temperature_tolerance: float | None = None,
     ) -> bool:
         """Compare les groupes de calibration avec une tolérance de gain.
@@ -303,19 +304,17 @@ class FitsInfo:
         other : FitsInfo
             Métadonnées à comparer. Deux entrées invalides ne sont pas équivalentes.
         temperature_precision : float, optional
-            Pas d'arrondi de la température en °C, par défaut 0,5.
+            Largeur des groupes de température en °C, par défaut 1,0.
         gain_tolerance : int, optional
             Écart maximal entre gains arrondis à l'entier, par défaut zéro.
             La recherche de darks pour la calibration utilise une unité ;
             le regroupement et la mise à jour de bibliothèque restent stricts.
         temperature_tolerance : float, optional
-            Écart maximal en °C entre les températures des deux en-têtes
-            (``CCD-TEMP`` ; pour un master, la valeur nominale arrondie au pas
-            lors de sa création), à la place de l'égalité des températures
-            arrondies. Sans valeur, l'arrondi au pas
-            ``temperature_precision`` s'applique ; il sépare deux températures
-            voisines situées de part et d'autre d'une limite de pas (−9,6 °C
-            et −10,0 °C au pas de 0,5 °C).
+            Écart maximal en °C entre les températures des deux en-têtes, à la
+            place de l'appartenance au même groupe de température ; ``inf``
+            ignore la température. La sélection des master darks ignore ainsi
+            la température ici, puis compare les lights à chacun des darks
+            contributeurs (``lib.dark_thermal``).
 
         Returns
         -------
@@ -390,7 +389,7 @@ class FitsInfo:
         return new_info
 
     def update_header(
-        self, source_info: FitsInfo | None = None, temperature_precision: float = 0.5
+        self, source_info: FitsInfo | None = None, temperature_precision: float = 1.0
     ) -> None:
         """
         Met à jour l'entête FITS du fichier associé à cette instance (self.filepath)
@@ -402,18 +401,16 @@ class FitsInfo:
 
         Args:
             source_info: FitsInfo source pour les métadonnées (None = utiliser self)
-            temperature_precision: Pas d'arrondi de la température en °C (défaut : 0.5)
+            temperature_precision: Largeur des groupes de température en °C
+                (défaut : 1.0) ; ``CCD-TEMP`` reçoit le centre du groupe.
         """
         # Si aucune source fournie, utiliser self comme source
         if source_info is None:
             source_info = self
 
-        # Calculer la température arrondie selon la précision configurée
-        rounded_temp = round(
-            round(source_info.temperature() / temperature_precision)
-            * temperature_precision,
-            1,
-        )
+        # Centre du groupe de température : nom du master, pas sa plage réelle.
+        rounded_temp = float(nominal_temperature(source_info.temperature(),
+                                                 temperature_precision))
 
         try:
             with fits.open(self.filepath, mode="update") as hdul:
