@@ -115,6 +115,9 @@ class ProcessingHtmlReport:
         '06_autoghs': ('Rendu GHS',
             'Séparation des étoiles et du fond, étirement GHS du fond, rendu conservateur '
             'des étoiles puis recomposition et diagnostics. Les couches restent disponibles pour la reprise couleur.'),
+        '00_normalisation': ('Normalisation de l’entrée',
+            'Décalage et gain communs aux trois canaux : le minimum RGB passe à 0 et le maximum '
+            'RGB à 1, sans écrêtage. Le rapport donne les extrêmes, leur canal et leur pixel.'),
         '01_separation': ('Séparation des étoiles',
             'Extraction du fond sans étoiles et de la couche stellaire. Les FITS intermédiaires, '
             'scripts et journaux documentent la décomposition de l’image linéaire.'),

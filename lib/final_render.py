@@ -163,7 +163,7 @@ class AutoGHSFinalRenderer(processor):
 
     @staticmethod
     def prepare_render_input(data: np.ndarray) -> tuple[np.ndarray, JSONReport]:
-        """Met un RGB linéaire fini dans [0, 1] sans écrêtage des pixels.
+        """Normalise un RGB linéaire fini : minimum à 0 et maximum à 1, sans écrêtage.
 
         Parameters
         ----------
@@ -174,10 +174,15 @@ class AutoGHSFinalRenderer(processor):
         -------
         tuple[np.ndarray, dict]
             Plans float32 et audit de la transformation globale
-            ``(data - offset) / scale``. Offset et scale sont communs aux
-            trois canaux ; une entrée déjà dans [0, 1] reste inchangée.
-            La source n'est jamais modifiée en place. Le calcul float64
-            évite le débordement lors de la différence des extrêmes float32.
+            ``(data - offset) / scale``, avec offset = minimum RGB et
+            scale = maximum RGB - minimum RGB, communs aux trois canaux.
+            Le canal le plus bas d'un pixel vaut exactement 0, le canal le
+            plus haut d'un pixel exactement 1 ; aucune valeur ne sort de
+            [0, 1]. Les positions (canal, ligne, colonne) de ces deux
+            extrêmes sont consignées. Une entrée déjà bornée par 0 et 1, ou
+            constante, reste inchangée. La source n'est jamais modifiée en
+            place. Le calcul float64 rend exactes la différence des
+            extrêmes float32 et les deux bornes.
 
         Raises
         ------
@@ -190,18 +195,28 @@ class AutoGHSFinalRenderer(processor):
         if not np.isfinite(data).all():
             raise ValueError("AutoGHS refuse les pixels NaN/Inf")
         minimum, maximum = float(data.min()), float(data.max())
-        offset = min(0.0, minimum)
-        scale = max(1.0, maximum - offset)
+        constant = maximum <= minimum
+        offset = 0.0 if constant else minimum
+        scale = 1.0 if constant else maximum - minimum
         applied = offset != 0.0 or scale != 1.0
         prepared = (
             ((data.astype(np.float64) - offset) / scale).astype(np.float32)
             if applied else data
         )
         validate_rgb(prepared)
+
+        def location(index: int) -> JSONReport:
+            """Canal et pixel d'un extrême, dans l'ordre des plans RGB."""
+            channel, row, column = np.unravel_index(index, data.shape)
+            return dict(channel='RGB'[int(channel)], row=int(row), column=int(column))
+
         return prepared, dict(
-            applied=applied, method="global_affine_no_clipping",
-            formula="(input - offset) / scale", offset=offset, scale=scale,
+            applied=applied, method="global_affine_min_max",
+            formula="(input - minimum) / (maximum - minimum)", offset=offset, scale=scale,
+            gain=1.0/scale, constant=constant,
             input_minimum=minimum, input_maximum=maximum,
+            black_point=location(int(np.argmin(data))),
+            white_point=location(int(np.argmax(data))),
             below_zero_count=int(np.count_nonzero(data < 0)),
             above_one_count=int(np.count_nonzero(data > 1)),
             output_minimum=float(prepared.min()), output_maximum=float(prepared.max()),
@@ -373,27 +388,31 @@ class AutoGHSFinalRenderer(processor):
             )
             report_path.parent.mkdir(parents=True, exist_ok=True)
             work_root = reset_autoghs_work_dir(report_path, source)
+            normalisation_dir = work_root / "00_normalisation"
             separation_dir = work_root / "01_separation"
             stars_dir = work_root / "03_ghs_stars"
             ghs_dir = work_root / "03_ghs_starless"
             recomposition_dir = work_root / "04_recomposition"
-            for directory in (separation_dir, stars_dir, ghs_dir,
+            for directory in (normalisation_dir, separation_dir, stars_dir, ghs_dir,
                               recomposition_dir):
                 directory.mkdir()
             separation_input = source
             if input_preparation["applied"]:
-                separation_input = separation_dir / "render_input_linear.fits"
+                separation_input = normalisation_dir / "render_input_linear.fits"
                 write_rgb(source, separation_input, data)
                 LOGGER.info(
-                    "AutoGHS — préparation du rendu sans écrêtage : "
-                    "min=%g ; max=%g ; %d valeurs négatives ; "
-                    "%d valeurs au-dessus de 1 ; offset=%g ; échelle=%g",
-                    input_preparation["input_minimum"], input_preparation["input_maximum"],
+                    "AutoGHS — normalisation du rendu sans écrêtage : "
+                    "min=%g (%s) ; max=%g (%s) ; %d valeurs négatives ; "
+                    "%d valeurs au-dessus de 1 ; offset=%g ; gain=%g",
+                    input_preparation["input_minimum"],
+                    input_preparation["black_point"]["channel"],
+                    input_preparation["input_maximum"],
+                    input_preparation["white_point"]["channel"],
                     input_preparation["below_zero_count"], input_preparation["above_one_count"],
-                    input_preparation["offset"], input_preparation["scale"],
+                    input_preparation["offset"], input_preparation["gain"],
                 )
             input_preparation["image_path"] = str(separation_input)
-            atomic_report(separation_dir / "input_preparation.json", input_preparation)
+            atomic_report(normalisation_dir / "input_preparation.json", input_preparation)
             separation = StarNetSeparator().post_process(
                 separation_input, separation_dir / "separation.json", args
             )
