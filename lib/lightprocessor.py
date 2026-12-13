@@ -142,16 +142,26 @@ class LightProcessor(ParameterizedComponent):
 
     @classmethod
     def _should_rebuild_stack(
-        cls, combined_output: Path, calibrated_dirs: list[Path]
+        cls, combined_output: Path, calibrated_dirs: list[Path],
+        set_aside_dirs: Sequence[Path] = (),
     ) -> bool:
-        """Indique si une calibration est plus récente que le stack existant."""
+        """Indique si les poses ont changé depuis le stack existant.
+
+        Une calibration plus récente, ou un dossier ``*_calibrated`` écarté
+        (``.obsolete``) depuis le stack, impose sa reconstruction : le stack
+        contiendrait sinon des poses retirées du plan. Le renommage met à jour
+        la date de changement (ctime) du dossier écarté.
+        """
         if not combined_output.exists():
             return True
+        stack_time = combined_output.stat().st_mtime
         latest_input = max(
             (cls._directory_last_modified(directory) for directory in calibrated_dirs),
             default=0.0,
         )
-        return latest_input > combined_output.stat().st_mtime
+        set_aside = max((directory.stat().st_ctime for directory in set_aside_dirs),
+                        default=0.0)
+        return latest_input > stack_time or set_aside > stack_time
 
     @classmethod
     def process_target(
@@ -253,6 +263,7 @@ class LightProcessor(ParameterizedComponent):
                     dark_levels=dark_levels,
                     flat_levels=flat_levels,
                     bias_levels=bias_levels,
+                    rebuilt_master_flats=getattr(args, "rebuilt_master_flats", None),
                 )
                 succeeded = child.process_session(stack_params)
                 stats = child.get_session_stats()
@@ -356,11 +367,19 @@ class LightProcessor(ParameterizedComponent):
                 ).rglob("*_calibrated")
                 if directory.is_dir()
             ]
+            set_aside_dirs = [
+                directory
+                for subsession in subsessions
+                for directory in (
+                    target_output / sessions_name / subsession.name
+                ).rglob(f"*_calibrated{SequenceCalibrationProcessor.OBSOLETE_SUFFIX}*")
+                if directory.is_dir()
+            ]
             if (
                 not args.force_stacking
                 and existing
                 and cache_matches(existing, stack_params)
-                and not cls._should_rebuild_stack(existing, calibrated_dirs)
+                and not cls._should_rebuild_stack(existing, calibrated_dirs, set_aside_dirs)
             ):
                 log_section(f"Réutilisation du stack existant : {root.name}")
                 logging.info("Stack final déjà à jour pour %s : %s", root.name, existing)
@@ -523,9 +542,10 @@ class LightProcessor(ParameterizedComponent):
             "input_dir",
             metavar="répertoire",
             help=(
-                "Répertoire de l'objet : <répertoire>/<session>/light, ou avec "
-                "--mosaic <répertoire>/<panneau>/<session>/light ; dark/ admis "
-                "à chaque niveau"
+                "Répertoire de l'objet : <répertoire>/light (session unique), "
+                "<répertoire>/<session>/light, ou avec --mosaic "
+                "<répertoire>/<panneau>/<session>/light ; dark/, flat/ et bias/ "
+                "admis à chaque niveau"
             ),
         )
 
@@ -597,6 +617,7 @@ class LightProcessor(ParameterizedComponent):
         dark_levels: Sequence[Path] = (),
         flat_levels: Sequence[FlatLevel] = (),
         bias_levels: Sequence[Path] = (),
+        rebuilt_master_flats: set[str] | None = None,
     ) -> None:
         """
         Initialise le processeur de light.
@@ -619,8 +640,13 @@ class LightProcessor(ParameterizedComponent):
             bias_levels: Dossiers de master bias des niveaux supérieurs,
                 consultés après ceux de la session pour calibrer les flats de
                 la session qui n'ont pas de darkflat compatible.
+            rebuilt_master_flats: Master flats déjà reconstruits par --force
+                dans le traitement courant, partagés par ses sessions ; un
+                ensemble propre à cette session à défaut.
         """
         self.session_dir = Path(session_dir)
+        self.rebuilt_master_flats = (set() if rebuilt_master_flats is None
+                                     else rebuilt_master_flats)
         self.dark_levels = tuple(Path(level) for level in dark_levels)
         self.bias_levels = tuple(Path(level) for level in bias_levels)
         self.flat_levels = tuple(flat_levels)
@@ -1554,6 +1580,9 @@ class LightProcessor(ParameterizedComponent):
                     f"Impossible de traiter le groupe '{group_key}': "
                     "aucun master dark ni master bias adapté pour calibrer les flats"
                 )
+                # Ses anciennes sorties, calibrées avec un darkflat devenu
+                # absent, ne sont plus empilables : elles sont écartées.
+                self.planned_calibrated_dirs.discard(calibrated_output_dir)
                 return False
 
         calibration_processor = self.calibration_processor
@@ -1578,6 +1607,8 @@ class LightProcessor(ParameterizedComponent):
                     ),
                     master_flat_output_base=master_flat_output_base,
                     master_flat_work_dir=flat_level.work_dir,
+                    force_master_flat=self.force_reprocess,
+                    rebuilt_master_flats=self.rebuilt_master_flats,
                     calibration_stage=calibration_stage,
                     stack_params=stack_params,
                     dry_run=self.dry_run,

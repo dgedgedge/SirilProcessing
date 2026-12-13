@@ -7,14 +7,14 @@
 
 ## Découverte des acquisitions
 
-Chaque chemin fourni est une session. S’il contient directement `light/` ou
-`Light/`, il constitue son unique sous-session. Sinon, le script cherche les
-sous-sessions dans ses sous-répertoires immédiats contenant ce dossier. La
-recherche n’est pas récursive au-delà de ce niveau.
+Le répertoire fourni est validé en entier avant tout calcul : session unique,
+sessions, ou panneaux et sessions avec `--mosaic`. Les règles et les messages
+d’erreur sont décrits dans [la structure d’entrée](../SESSIONS.md).
 
-Dans chaque sous-session, les acquisitions sont les fichiers `.fit`, `.fits`,
-`.FIT` et `.FITS` directement présents dans `light/` ou `Light/`. Les flats
-sont recherchés de même dans `flat/` ou `Flat/`. Les listes sont triées.
+Dans chaque session (« sous-session » dans le journal), les acquisitions sont
+les fichiers `.fit`, `.fits`, `.FIT` et `.FITS` directement présents dans
+`light/` ou `Light/`. Les flats d’un niveau sont lus de même, directement dans
+`flat/`, `Flat/`, `flats/` ou `Flats/`. Les listes sont triées.
 
 ## Métadonnées et groupes
 
@@ -48,15 +48,19 @@ un light n'est calibré avec un master que si sa température s'écarte d'au plu
 
 Les masters sont cherchés par niveau, du plus proche au plus lointain :
 
-1. masters de la sous-session, compilés depuis son dossier `dark/` ou `Dark/` ;
-2. masters du panneau, puis de la racine de l'objet, compilés de la même façon ;
+1. masters de la session, compilés depuis son dossier `dark/` (ou `Dark/`,
+   `darks/`, `Darks/`) ;
+2. masters du panneau (en mosaïque), puis de l'objet, compilés de la même façon ;
 3. bibliothèque `--dark-lib`, parcourue récursivement.
 
 Un dossier de darks bruts est compilé dans le dossier `master_dark` de sortie de
-son niveau, jamais dans la source. Les darks y sont groupés comme en
-bibliothèque ; un groupe de plusieurs darks est empilé avec les contrôles de
-[darkLibUpdate](../../darkLibUpdate/GUIDE.md), un groupe d'un seul dark est copié
-comme master. Un candidat doit être un FITS valide identifié comme dark, de même
+son niveau, jamais dans la source
+([emplacements et journaux](../SESSIONS.md#calibration-par-niveau)). Les darks
+y sont groupés comme en bibliothèque ; un groupe de plusieurs darks est empilé
+avec les contrôles de [darkLibUpdate](../../darkLibUpdate/GUIDE.md), dont la
+[médiane au-dessus du master bias](../../darkLibUpdate/ROBUST_STATISTICS_UPDATE.md#2-tests-appliqués)
+quand un master bias compatible existe à ce niveau ou au-dessus ; un groupe
+d'un seul dark est copié comme master. Un candidat doit être un FITS valide identifié comme dark, de même
 caméra, exposition et binning, avec une différence maximale de **1 entre les
 gains arrondis à l'entier**. Si les deux en-têtes portent un `OFFSET`, les
 offsets doivent être égaux ; s'il manque d'un côté, l'offset n'est pas comparé.
@@ -106,8 +110,9 @@ darks=[-10.3 ; -9.8] lights=[-10.6 ; -10.1] écart_max=0.8 °C tolérance=1.0 °
 ```
 
 Les flats d'un groupe sont calibrés par un seul darkflat, cherché à partir du
-niveau qui fournit les flats : il doit convenir à **tous** les flats retenus,
-sans scission. À défaut, un master bias les calibre.
+niveau qui fournit les flats (voir [les flats](#sélection-et-préparation-des-flats)) :
+il doit convenir à **tous** les flats retenus, sans scission. À défaut, un
+master bias les calibre.
 
 Sans master compatible pour aucun de ses lights, le groupe ne peut pas être
 calibré avec dark et est signalé en échec. `--no-dark` désactive cette recherche et cette soustraction,
@@ -126,36 +131,71 @@ recherche, leur calibration et leur application, même s'ils sont présents.
 `--flat` les réactive et prime sur une configuration qui les désactive.
 Ce réglage est indépendant de `--no-dark` et peut être sauvegardé avec `-S`.
 
-Le mode de flats est enregistré dans `calibration_settings.json` auprès des
-FITS calibrés. Un changement de mode déclenche leur recalcul avant le stacking.
-Les anciennes sorties sans ce marqueur restent réutilisables en mode normal ;
-`--no-flat` impose leur recalibration. Un marqueur invalide impose également
-un recalcul. Le mode simulation annonce les opérations sans écrire ce fichier.
+Le mode de flats et l'empreinte des sources (master dark des lights, flats
+retenus, master dark ou bias des flats, identifiés par chemin, taille et date)
+sont enregistrés dans `calibration_settings.json` auprès des FITS calibrés. Un
+changement de mode ou de sources déclenche leur recalibration avant le
+stacking. Des sorties sans empreinte, produites par une version antérieure,
+sont recalibrées une fois, puis l'empreinte est enregistrée. Un marqueur
+invalide impose également un recalcul. Le mode simulation annonce les
+opérations sans écrire ce fichier.
 
-Les flats doivent avoir des métadonnées valides et un type contenant `flat`.
-La compatibilité avec les lights porte sur la caméra, le gain arrondi et le
-binning. Leur température et leur durée d’exposition n’ont pas à être celles
-des lights.
+Les flats doivent avoir des métadonnées valides et un type contenant `flat`
+sans `dark` ni `bias`. Un darkflat ou un bias placé dans un dossier de flats
+est écarté avec un avertissement : un darkflat est un dark et se range dans
+`dark/`. La compatibilité avec les lights porte sur la caméra, le gain arrondi
+et le binning. Leur température et leur durée d’exposition n’ont pas à être
+celles des lights.
 
-Si plusieurs durées de flats existent, le sous-groupe majoritaire est conservé,
-avec regroupement de l’exposition arrondie à six décimales. Un seul master dark
-adapté à ces flats est recherché lorsque les darks sont actifs. Une absence de
-ce dark empêche de terminer le groupe ; l’absence de flats compatibles permet
-de poursuivre sans correction par flat.
+Les flats sont cherchés du niveau le plus proche au plus lointain : session,
+panneau (en mosaïque), puis objet. Le premier niveau qui fournit au moins un
+flat compatible est seul retenu ; sans flat compatible nulle part, le groupe
+est calibré sans correction par flat. Si plusieurs durées de flats existent, le
+sous-groupe majoritaire est conservé, avec regroupement de l’exposition
+arrondie à six décimales.
+
+Lorsque les darks sont actifs, ces flats sont d'abord corrigés par **un seul**
+master dark (darkflat), compatible avec chacun d'eux comme pour les lights
+([compatibilité thermique](#compatibilité-thermique)). Il est cherché à partir
+du niveau qui fournit les flats, vers l'objet, puis dans la bibliothèque :
+session > panneau > objet > bibliothèque pour les flats de la session,
+panneau > objet > bibliothèque pour ceux du panneau, objet > bibliothèque pour
+ceux de l'objet. Sans darkflat compatible, un **master bias** est cherché dans
+les mêmes niveaux, sans bibliothèque : même caméra et binning, gain arrondi à
+une unité près, même offset s'il est présent des deux côtés ; température et
+durée ne sont pas comparées. Dans un niveau, le premier master bias compatible
+dans l'ordre des chemins est retenu. Sans darkflat ni master bias, le groupe
+échoue ; l'absence de flats compatibles permet au contraire de poursuivre sans
+correction par flat.
+
+Les master bias sont compilés depuis les dossiers `bias/` (ou `Bias/`) de
+chaque niveau, avant les darks, dans le dossier `master_bias` de sortie du
+niveau. Ils sont groupés par caméra, durée, gain, offset et binning, sans
+température ni contrôle statistique ; un groupe d'un seul fichier est copié
+comme master.
 
 Les opérations Siril sont :
 
 ```text
 convert <flats> -out=<travail>/flat_process
-calibrate <flats> -dark=<dark_flat> -cc=dark -cfa
+calibrate <flats> -dark=<dark_flat> -cc=dark -cfa     # avec darkflat
+calibrate <flats> -bias=<master_bias>                 # sinon, avec master bias
 stack pp_<flats> median -norm=mul -out=<master_flat>
 ```
 
 Avec `--no-dark`, la commande `calibrate` des flats est omise et `stack` utilise
 la séquence convertie directement. Si les lights calibrées du groupe sont
-réutilisables, cette étape n’est pas exécutée. Lorsqu’une nouvelle calibration
-est nécessaire, le master flat est recréé à partir des flats sélectionnés ; sa
-seule présence sur disque ne déclenche pas une réutilisation indépendante.
+réutilisables, cette étape n’est pas exécutée.
+
+Le master flat est rangé dans le dossier `master_flat` du niveau qui fournit
+les flats, sous le nom `master_flat_<clé>` : la clé des flats, sans
+température, points remplacés par `_`. Il est accompagné d'une empreinte
+`master_flat_<clé>.json` (flats et master dark ou bias des flats). Il est
+réutilisé tel quel tant que cette empreinte est identique, par exemple par une
+autre session qui partage les flats du panneau ou de l'objet ; sinon il est
+reconstruit. Avec `--force`, il est reconstruit une fois par exécution (voir
+[Sessions](../SESSIONS.md#3-calibration-par-niveau)). Sa création est ajoutée au journal `master_flat.log` du dossier
+`flat_process` du niveau, dans l'arborescence de travail.
 
 ## Calibration des lights
 
@@ -202,9 +242,12 @@ dossiers `*_calibrated`, un tel dossier est renommé
 En fin de sous-session, les dossiers `*_calibrated` absents du plan de
 calibration courant reçoivent eux aussi le suffixe `.obsolete` (puis
 `.obsolete-2`…), sans suppression : changement de largeur des groupes, scission
-entre masters ou lights restés sans master. Une erreur imprévue pendant un
-groupe laisse le plan incomplet ; rien n'est alors écarté. En simulation, ces
-renommages sont seulement annoncés.
+entre masters, lights restés sans master, ou groupe en échec faute de dark ou
+de bias pour ses flats. Une erreur imprévue pendant un groupe laisse le plan
+incomplet ; rien n'est alors écarté. En simulation, ces renommages sont
+seulement annoncés. Un stack final plus ancien qu'un dossier écarté est
+reconstruit au lancement suivant, même si ses réglages sont inchangés : il
+contiendrait sinon des poses retirées du plan.
 
 Sans ce renommage, le groupe serait recalibré dans un second dossier et
 `--force-stacking` empilerait deux fois les mêmes poses. En simulation

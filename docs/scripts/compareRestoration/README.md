@@ -19,8 +19,8 @@ Comparer plusieurs objets en choisissant un préfixe de sortie :
 
 ```bash
 .venv/bin/python bin/compareRestoration.py \
-  /chemin/resultats/M45 /chemin/resultats/M33 \
-  /chemin/resultats/NGC7331 \
+  /chemin/resultats/objet_A /chemin/resultats/objet_B \
+  /chemin/resultats/objet_C \
   -o /tmp/restoration_comparison
 ```
 

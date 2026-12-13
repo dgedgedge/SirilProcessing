@@ -61,7 +61,12 @@ python bin/darkLibUpdate.py [OPTIONS]
 ```
 - **Description** : Répertoire de travail temporaire
 - **Défaut** : configuration sauvegardée, sinon `~/tmp/sirilWorkDir`
-- **Usage** : Espace temporaire pour les opérations Siril
+- **Usage** : Espace temporaire pour les opérations Siril. Chaque groupe est
+  empilé dans un sous-dossier `processs/`, supprimé ensuite ; le journal et le
+  plan d'appels Siril du groupe (`dark_<groupe>.log`,
+  `dark_<groupe>.commands.json`, points de la clé remplacés par `_`) sont
+  copiés à la racine du répertoire de travail, même en cas d'échec, et y
+  restent.
 
 <a id="configuration-siril"></a>
 
@@ -100,7 +105,10 @@ python bin/darkLibUpdate.py [OPTIONS]
   `false` sauvegardée reste respectée ; `--no-validate-darks` désactive le contrôle
   pour l’exécution courante.
 - **Fonctionnement** : 
-  - Test 1 : médiane au plus `--max-median-adu` (200 ADU)
+  - Test 1 : médiane au plus `--max-median-adu` (200 ADU) ; ce seuil est
+    absolu dans la bibliothèque. Pour les masters de niveau compilés par
+    `lightProcess`, il porte sur l'écart à la médiane du master bias compatible
+    quand il en existe un ([détail](ROBUST_STATISTICS_UPDATE.md#mediane-au-dessus-du-bias))
   - Test 2 : pixels chauds (au-dessus de moyenne + 3 σ) au plus
     `--max-hot-pixels-percent` (1 %)
   - Test 3 : uniformité du fond, écart entre blocs d'une grille 16 × 16
@@ -521,6 +529,13 @@ Le fichier `~/.siril_darklib_config.json` contient :
 - **0** : Succès
 - **1** : Interruption utilisateur (Ctrl+C)
 - **1** : Erreur d'exécution
+
+Un échec de Siril pendant l'empilement d'un groupe lève une erreur qui arrête
+le traitement : les groupes suivants ne sont pas traités, le message
+`Erreur inattendue: Erreur critique : l'exécution du script Siril a échoué pour
+le groupe <groupe>…` est journalisé et le code de sortie vaut 1. Le dossier
+`processs/` du groupe est alors conservé pour inspection, avec le journal Siril
+copié dans le répertoire de travail.
 
 Cette documentation couvre toutes les fonctionnalités avancées ajoutées au système de gestion des master darks ! 🎯
 

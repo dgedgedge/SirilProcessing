@@ -4,9 +4,11 @@
 
 Étapes du processus : [01 — calibration](../../../process/01_calibration.md), [02 — mosaïque](../../../process/02_mosaic.md).
 
-Le CLI parcourt les sessions fournies et délègue chacune à `LightProcessor`.
-Cette classe découvre et calibre ses sous-sessions, rassemble leurs sorties et
-produit un stack unique. Le CLI gère ensuite la mosaïque optionnelle.
+Le CLI valide la [structure d’entrée](../SESSIONS.md), compile les masters de
+l’objet et des panneaux, puis délègue l’objet, ou chaque panneau avec
+`--mosaic`, à `LightProcessor`. Cette classe calibre ses sessions (appelées
+sous-sessions dans le code et le journal), rassemble leurs sorties et produit
+un stack unique. Le CLI gère ensuite la mosaïque optionnelle.
 `--postprocess` ajoute le [post-traitement commun](../../postProcess/pipeline.md)
 des stacks finaux ou de la mosaïque assemblée.
 La découverte des sous-sessions appartient également à `LightProcessor` : la
@@ -22,24 +24,24 @@ et un sous-traitement des flats. Les schémas ci-dessous détaillent ces niveaux
 
 ## Vocabulaire et périmètre du stacking
 
-Une **session** est un répertoire fourni en paramètre à la commande.
-Ses **sous-sessions** sont les répertoires d’acquisition contenant `light/`
-ou `Light/`, avec éventuellement `flat/` ou `Flat/`, immédiatement en dessous.
-Si la session contient directement `light/`, elle est traitée comme une unique
-sous-session. Un **groupe de calibration** réunit des lights compatibles par
-leurs métadonnées au sein d’une sous-session.
+Les schémas suivent le vocabulaire du code : une **session** y désigne
+l’ensemble empilé (l’objet, ou un panneau avec `--mosaic`) et une
+**sous-session** un répertoire d’acquisition contenant `light/` ou `Light/`,
+appelé session dans [la structure d’entrée](../SESSIONS.md). Un **groupe de
+calibration** réunit des lights compatibles par leurs métadonnées au sein
+d’une sous-session.
 
 Les FITS calibrés de toutes les sous-sessions d’une session sont réunis pour
 produire un seul résultat de stacking. Ce traitement est identique avec une
 ou plusieurs sous-sessions. Avec `--mosaic`, les résultats de stacking des
-sessions sont ensuite assemblés ; les poses calibrées ne sont pas ajoutées
+panneaux sont ensuite assemblés ; les poses calibrées ne sont pas ajoutées
 aux entrées de la mosaïque.
 
 <a id="diagramme-boucles-lightprocess"></a>
 
 ## 1. Boucles principales et mosaïque finale
 
-Pour chaque session fournie, `LightProcessor` calibre les sous-sessions puis
+Pour l’objet, ou chaque panneau, `LightProcessor` calibre les sous-sessions puis
 empile leurs sorties en une image unique. Le CLI conserve la coordination des
 sessions indépendantes, de la mosaïque et du post-traitement. Le mode simulation
 journalise les traitements prévus sans lancer Siril ; le schéma montre le
@@ -96,7 +98,7 @@ flowchart TD
     POST --> END
 ```
 
-La mosaïque nécessite au moins deux sessions fournies et deux résultats de
+La mosaïque nécessite au moins deux panneaux et deux résultats de
 stacking disponibles. Son nom est validé avant la calibration ; le schéma
 regroupe les erreurs de ses traitements dans la branche d’échec finale.
 Si la mosaïque est demandée mais indisponible ou en échec, les stacks des
@@ -109,10 +111,11 @@ Voir [la mosaïque](../MOSAIC.md) pour ses traitements et les replis du recadrag
 ## 2. Sous-traitement d’une sous-session : groupes, flats et lights
 
 Les groupes sont indépendants : l’échec d’un groupe est journalisé puis la
-boucle poursuit avec le suivant. Les flats de la sous-session sont chargés
-et filtrés pour chaque groupe de lights concerné. Le code conserve la durée
-majoritaire des flats compatibles ; il ne produit pas un master pour chaque
-durée de flat présente.
+boucle poursuit avec le suivant. Pour chaque groupe de lights, les flats
+compatibles sont cherchés d’abord dans la sous-session, puis au niveau du
+panneau et de la racine ; le premier niveau qui en fournit est seul retenu.
+Le code conserve la durée majoritaire des flats compatibles ; il ne produit pas
+un master pour chaque durée de flat présente.
 
 ```mermaid
 flowchart TD
@@ -122,29 +125,27 @@ flowchart TD
     NEXT -->|Non| SUMMARY["Résumé de la sous-session<br/>Retour des FITS calibrés<br/>produits ou réutilisés"]
     subgraph GROUP_LOOP["Boucle sur les groupes de calibration"]
         NEXT -->|Oui| DARK_MODE{"Darks activés ?"}
-        DARK_MODE -->|Oui| DARK_LIGHT["Chercher le master dark adapté aux lights"]
-        DARK_LIGHT --> DARK_FOUND{"Master dark trouvé ?"}
+        DARK_MODE -->|Oui| DARK_PLAN["Répartir les lights entre<br/>masters darks compatibles"]
+        DARK_PLAN --> DARK_FOUND{"Au moins un master dark ?"}
         DARK_FOUND -->|Non| EARLY_FAILURE["Échec du groupe<br/>sans séquence préparée"]
         EARLY_FAILURE --> NEXT
-        DARK_FOUND -->|Oui| FLAT_SELECTION
-        DARK_MODE -->|Non| FLAT_SELECTION["Sélectionner les flats compatibles<br/>Caméra, gain et binning<br/>Garder la durée de pose majoritaire"]
-        FLAT_SELECTION --> CALIBRATED_CACHE{"Calibrations exportées réutilisables<br/>sans --force et avec CFA adapté ?"}
+        DARK_FOUND -->|"Oui : groupe entier<br/>ou sous-groupes _D1, _D2…"| FLAT_SELECTION
+        DARK_MODE -->|Non| FLAT_SELECTION["Sélectionner les flats compatibles<br/>sous-session, panneau puis racine<br/>Garder la durée de pose majoritaire"]
+        FLAT_SELECTION --> FLAT_MASTER["Darks activés : chercher le dark des flats<br/>depuis leur niveau, sinon un master bias"]
+        FLAT_MASTER --> CALIBRATED_CACHE{"Calibrations exportées réutilisables ?<br/>même empreinte des sources,<br/>sans --force, CFA adapté"}
         CALIBRATED_CACHE -->|Non| PREPARE_LIGHTS["Préparer la séquence de lights"]
         CALIBRATED_CACHE -->|Oui| REUSE_GROUP["Réutiliser les calibrations<br/>et leur séquence"]
         REUSE_GROUP --> NEXT
         PREPARE_LIGHTS --> HAS_FLATS{"Flats compatibles disponibles ?"}
-        subgraph FLAT_PROCESS["Sous-traitement : master flat du groupe"]
-            HAS_FLATS -->|Oui| FLAT_DARK_MODE{"Darks activés ?"}
-            FLAT_DARK_MODE -->|Oui| FIND_FLAT_DARK["Chercher le master dark adapté aux flats"]
-            FIND_FLAT_DARK --> FLAT_DARK_FOUND{"Dark des flats trouvé ?"}
-            FLAT_DARK_FOUND -->|Non| FAILURE["Échec du groupe : journaliser la cause"]
-            FLAT_DARK_FOUND -->|Oui| PREPARE_FLATS["Préparer les flats et<br/>convertir dans flat_process"]
-            FLAT_DARK_MODE -->|Non| PREPARE_FLATS
-            PREPARE_FLATS --> CALIBRATE_FLATS["Calibrer les flats avec<br/>leur dark si activé<br/>Sinon conserver la séquence convertie"]
-            CALIBRATE_FLATS --> STACK_FLATS["Empiler les flats en médiane<br/>avec normalisation multiplicative"]
+        subgraph FLAT_PROCESS["Sous-traitement : master flat du niveau des flats"]
+            HAS_FLATS -->|Oui| FLAT_CAL_FOUND{"Darks désactivés, ou dark<br/>ou bias des flats trouvé ?"}
+            FLAT_CAL_FOUND -->|Non| FAILURE["Échec du groupe : journaliser la cause"]
+            FLAT_CAL_FOUND -->|Oui| FLAT_REUSE{"Master flat existant<br/>de même empreinte ?"}
+            FLAT_REUSE -->|Non| STACK_FLATS["Calibrer les flats par leur dark ou bias<br/>Empiler en médiane avec<br/>normalisation multiplicative"]
             STACK_FLATS --> FLAT_OK{"Siril réussi et master flat présent ?"}
             FLAT_OK -->|Non| FAILURE
-            FLAT_OK -->|Oui| USE_FLAT["Utiliser le master flat créé"]
+            FLAT_OK -->|Oui| USE_FLAT["Utiliser le master flat"]
+            FLAT_REUSE -->|Oui| USE_FLAT
         end
 
         HAS_FLATS -->|Non| CONVERT_LIGHTS["Nettoyer process et convertir les lights"]
@@ -161,10 +162,16 @@ flowchart TD
 
 Les échecs de préparation ou de lecture rejoignent aussi la sortie d’échec du
 groupe. Sans lights ou sans groupe valide, la sous-session s’arrête avant la
-boucle. L’absence de dark des lights interrompt le groupe avant toute reprise
-des calibrations. Le nettoyage protégé par `finally` commence seulement après
-la préparation réussie de la séquence de lights ; il concerne ensuite les
-séquences temporaires, sauf `--keep-intermediate`.
+boucle. Quand aucun master dark ne convient à tout le groupe, chaque light
+reçoit le meilleur master compatible avec sa température et les lights d’un
+même master forment un sous-groupe `<groupe>_D<n>`, calibré séparément ; les
+lights sans master compatible restent non calibrés. Sans darkflat compatible,
+un master bias calibre les flats ; sans l’un ni l’autre, le groupe échoue.
+Le master flat, rangé au niveau de ses flats, est réutilisé tant que son
+empreinte est identique, par exemple par une autre session qui partage ces
+flats ; sinon il est reconstruit. Avec `--force`, il est reconstruit une fois
+par exécution. Le nettoyage protégé par `finally` concerne
+les séquences temporaires, sauf `--keep-intermediate`.
 Les règles de choix des masters figurent dans [Calibration](CALIBRATION.md).
 
 <a id="diagramme-stacking-lightprocess"></a>

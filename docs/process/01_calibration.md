@@ -10,14 +10,18 @@ l’instrument, aligne les poses, écarte les moins bonnes et combine les autres
 
 | Entrées | Sorties |
 |---|---|
-| Poses brutes (`light/`) et, si elles existent, poses de flat (`flat/`) | `stack_combined.fits` : image linéaire du champ |
-| Master dark local ou [bibliothèque de darks](../scripts/darkLibUpdate/README.md) | `stack_combined.drizzle.json` : poses retenues, rejets et réglages |
+| Poses brutes (`light/`) et, si elles existent, flats (`flat/`) | `stack_combined.fits` : image linéaire du champ |
+| Darks et bias bruts (`dark/`, `bias/`) de l’objet, du panneau ou de la session, puis [bibliothèque de darks](../scripts/darkLibUpdate/README.md) | `stack_combined.drizzle.json` : poses retenues, rejets et réglages |
+| | `master_dark/`, `master_bias/`, `master_flat/` : masters compilés à chaque niveau |
 
 ## 2. Organisation du répertoire
 
 ```text
 01_calibration/
-  01_session/       calibration de chaque série de poses
+  master_dark/      masters compilés depuis les dossiers de l’objet, s’ils existent
+  master_bias/
+  master_flat/
+  01_session/       calibration de chaque session (série de poses)
   02_registration/  alignement initial
   03_quality/       sélection des poses
   04_drizzle/       décision de sur-échantillonnage
@@ -26,7 +30,12 @@ l’instrument, aligne les poses, écarte les moins bonnes et combine les autres
 ```
 
 Dans une mosaïque, chaque panneau possède ces mêmes répertoires sous
-`part_01/`, `part_02/`, etc. Un champ simple les possède directement.
+`01_calibration/<panneau>/`, du nom de son répertoire d’entrée ; les masters de
+l’objet restent sous `01_calibration/`. Un champ simple les possède
+directement. Chaque répertoire `master_*` n’existe qu’au niveau qui fournit les
+poses correspondantes. Chaque session peut aussi avoir ses propres
+`master_dark/`, `master_bias/` et `master_flat/` sous `01_session/<session>/`.
+Voir [la structure d’entrée](../scripts/lightProcess/SESSIONS.md).
 
 ```mermaid
 flowchart TD
@@ -42,24 +51,38 @@ flowchart TD
 
 ### 3.1. 01_session — calibration
 
-Une **session** est un répertoire fourni à la commande. Elle contient une ou
-plusieurs **sous-sessions** d’acquisition, par exemple une par nuit. Chaque
-sous-session est calibrée séparément :
+Le répertoire fourni à la commande désigne l’**objet**. Il contient une ou
+plusieurs **sessions** d’acquisition, par exemple une par nuit, ou, pour une
+mosaïque, des **panneaux** qui contiennent chacun leurs sessions. Des dossiers
+de darks, de flats et de bias peuvent être placés à chaque niveau : objet,
+panneau ou session.
+
+Avant les poses, les bias puis les darks bruts de chaque niveau sont empilés en
+**masters de niveau**. Les bias passent en premier : la médiane des darks,
+contrôlée pour écarter une fuite de lumière, est mesurée au-dessus de celle du
+master bias quand il en existe un compatible.
+
+Chaque session est ensuite calibrée séparément :
 
 1. Les poses sont regroupées par caméra, température, durée, gain, offset
    (s'il est connu) et binning.
-2. Un master dark compatible est cherché à côté des poses, puis dans la
-   bibliothèque. Il retire le signal thermique et sert à corriger les pixels
-   défectueux. Sans dark compatible, le groupe échoue, sauf si les darks sont
+2. Un master dark compatible est cherché du niveau le plus proche au plus
+   lointain : session, panneau, objet, puis bibliothèque. Il retire le signal
+   thermique et sert à corriger les pixels défectueux. Sans dark compatible,
+   les poses concernées ne sont pas calibrées, sauf si les darks sont
    désactivés.
-3. Si des flats compatibles existent, ils sont empilés en un master flat, qui
-   corrige les différences d’éclairement et les poussières. Sans flat, la
-   calibration continue sans cette correction.
+3. Les flats compatibles sont pris dans la session ou, à défaut, au niveau
+   supérieur le plus proche qui en a. Ils sont empilés en un master flat, qui
+   corrige les différences d’éclairement et les poussières. Les flats sont
+   d’abord corrigés par un darkflat (un dark de même durée, rangé avec les
+   darks) cherché à partir de leur niveau, ou à défaut par un master bias. Sans
+   flat, la calibration continue sans cette correction.
 4. Chaque pose est corrigée et copiée. Pour une caméra couleur, la matrice de
    Bayer est conservée tant que la décision Drizzle n’est pas prise.
 
 Un groupe en échec n’empêche pas la calibration des autres. Les poses calibrées
-de toutes les sous-sessions sont ensuite réunies.
+de toutes les sessions de l’objet, ou du panneau, sont ensuite réunies.
+Référence : [structure d’entrée et calibration par niveau](../scripts/lightProcess/SESSIONS.md#calibration-par-niveau).
 Référence : [découverte et calibration](../scripts/lightProcess/treatments/CALIBRATION.md).
 
 ### 3.2. 02_registration — alignement initial

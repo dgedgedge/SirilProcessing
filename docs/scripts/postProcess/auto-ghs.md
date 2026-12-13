@@ -77,7 +77,7 @@ classement par score et ne peut pas être compensé par les objectifs lumineux.
   l'utilisateur pour un fichier externe. Aucun diagnostic d'histogramme ne
   permet de certifier qu'une image a conservé sa réponse linéaire.
 
-Avant StarNet, AutoGHS Avant StarNet, l'étape `00_normalisation` normalise toujours l'image complète,
+Avant StarNet, l'étape `00_normalisation` normalise toujours l'image complète,
 étoiles comprises :
 
 ```text
@@ -108,7 +108,8 @@ blanc, les nombres de valeurs négatives ou supérieures à 1 et le chemin
 réellement séparé, y compris en cas d'échec après préparation. Une ligne INFO
 annonce toute normalisation. Le séparateur StarNet conserve son contrat strict
 `[0,1]` et refuse toujours NaN/Inf.
-rrige pas la cause d'éventuels artefacts du moteur de
+
+Cette préparation ne corrige pas la cause d'éventuels artefacts du moteur de
 restauration : examiner également ses diagnostics.
 
 L'installation de StarNet et de son modèle reste externe au dépôt. Les

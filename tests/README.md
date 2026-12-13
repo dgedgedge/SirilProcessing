@@ -149,6 +149,9 @@ Pour une exécution simple sans ce contrôle supplémentaire :
 | Boucle solaire : centrage, corrections et sélection vide | `test_solar_eclipse_sequence.py` |
 | Qualité astrophotographique, chaînes et GraXpert | `test_restoration_quality.py`, `test_restoration_chains.py`, `test_restoration_summary.py`, `test_graxpert.py`, `test_restoration.py` |
 | Mosaïque : noms, entrées, préparation et script généré | `test_mosaic.py`, `test_mosaic_validation.py`, `test_integrated_script.py`, `test_simplified_mosaic.py` |
+| Structure d'entrée imposée : racine, panneaux, sessions, dossiers dark/flat | `test_acquisition_tree.py` |
+| SPEC-001 : compatibilité thermique des darks, métadonnées et répartition des lights | `test_dark_thermal.py` |
+| Exécution ordonnée de calculs indépendants (processus, threads, série) | `test_parallel_tasks.py` |
 | Configuration, lancement et journaux Siril | `test_siril_validation.py` |
 | Génération et navigation HTML, titres uniques et ancres du monofichier | `test_docs_html.py` |
 | Synthèse de non-régression | `test_regression_summary.py` |

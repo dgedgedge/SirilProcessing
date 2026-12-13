@@ -491,6 +491,7 @@ def _process_sessions(
         logging.error('Plan des calibrations invalide : %s', error)
         return 1
     calibration_results = []
+    rebuilt_master_flats: set[str] = set()
     try:
         # Bias d'abord : le contrôle des darks retire leur médiane.
         root_bias = _build_level_masters(
@@ -500,7 +501,7 @@ def _process_sessions(
             tree.dark_dir, layout.master_darks,
             work_layout.calibration / DARK_PROCESS_DIR_NAME, args,
             bias_levels=[root_bias] if root_bias else [])
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         logging.error("Master darks ou bias de %s impossibles : %s", tree.root, error)
         return 1
     for panel, calibration_dir in zip(tree.panels, calibration_dirs):
@@ -519,7 +520,7 @@ def _process_sessions(
                     panel.dark_dir, calibration_dir / MASTER_DARK_DIR_NAME,
                     panel_level_work / DARK_PROCESS_DIR_NAME, args,
                     bias_levels=bias_levels)
-            except (OSError, RuntimeError) as error:
+            except (OSError, RuntimeError, ValueError) as error:
                 logging.error("Master darks ou bias du panneau %s impossibles : %s",
                               root_dir, error)
                 return 1
@@ -540,6 +541,9 @@ def _process_sessions(
             if raw is not None
         ]
         panel_args = argparse.Namespace(**vars(args))
+        # Un seul ensemble par traitement : --force reconstruit chaque master
+        # flat une fois, même partagé par plusieurs panneaux ou sessions.
+        panel_args.rebuilt_master_flats = rebuilt_master_flats
         panel_args.calibration_output_dir = calibration_dir
         panel_args.calibration_work_dir = work_layout.root / calibration_dir.relative_to(layout.root)
         if not args.dry_run:

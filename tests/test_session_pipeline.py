@@ -933,3 +933,23 @@ def test_mosaic_builds_root_and_panel_dark_levels(
         'south': [root_flats],
     }
     assert stack.call_count == 2
+
+
+@pytest.mark.parametrize('options', [(), ('--mosaic',)])
+def test_invalid_level_master_options_end_with_code_one(tmp_path, pipeline, monkeypatch, options):
+    """Une option invalide pour les masters de niveau donne le code 1, sans trace."""
+    cli, run, *_ = pipeline
+    if options:
+        root, _ = make_mosaic(tmp_path, [('A', 0), ('B', 0)])
+    else:
+        root, _ = make_session(tmp_path, 'target', 0)
+    calls = []
+
+    def fail(raw_dir, *args, **kwargs):
+        calls.append(raw_dir)
+        if len(calls) > (2 if options else 0):
+            raise ValueError("largeur de groupe de température non strictement positive")
+        return None
+
+    monkeypatch.setattr(cli, '_build_level_masters', fail)
+    assert run([root], *options) == 1

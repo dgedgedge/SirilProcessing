@@ -731,9 +731,9 @@ class SequenceCalibrationProcessor(processor):
     ) -> dict[str, object]:
         """Empreinte des darks, bias et flats d'une calibration, comparable en JSON.
 
-        Les masters sont identifiés par chemin résolu, taille et date de
-        modification (ns) : un master reconstruit au même chemin change
-        d'empreinte. Les flats sont identifiés par leurs chemins résolus triés.
+        Les masters et chaque flat sont identifiés par chemin résolu, taille
+        et date de modification (ns) : un fichier remplacé ou reconstruit au
+        même chemin change d'empreinte. Les flats sont triés par chemin.
 
         Parameters
         ----------
@@ -762,7 +762,8 @@ class SequenceCalibrationProcessor(processor):
             "master_dark": master(dark_path),
             "flat_dark": master(flat_dark_path),
             "flat_bias": master(flat_bias_path),
-            "flat_files": sorted(str(Path(path).resolve()) for path in flat_files),
+            "flat_files": [master(path) for path in
+                           sorted(flat_files, key=lambda path: str(Path(path).resolve()))],
         }
 
     @staticmethod
@@ -788,6 +789,8 @@ class SequenceCalibrationProcessor(processor):
         work_dir: Path,
         group_key: str,
         flat_bias_path: str | Path | None = None,
+        force: bool = False,
+        rebuilt: set[str] | None = None,
     ) -> Path:
         """Réutilise ou construit le master flat rangé au niveau de ses flats.
 
@@ -795,7 +798,11 @@ class SequenceCalibrationProcessor(processor):
         empreinte de ses flats et de leur master dark
         (``calibration_sources``). Il est réutilisé tel quel si l'empreinte est
         identique, par exemple par une autre session qui partage les flats du
-        panneau ou de la racine ; sinon il est reconstruit. La création est
+        panneau ou de la racine ; sinon il est reconstruit. Avec ``force``
+        (``--force``), il est reconstruit une seule fois par exécution, puis
+        réutilisé par les autres groupes. L'empreinte est retirée avant toute
+        reconstruction : un échec ne laisse pas un master partiel réutilisable.
+        La création est
         journalisée à la suite de ``<work_dir>/master_flat.log`` ; le journal
         et le plan d'appels Siril restent dans ``work_dir``.
 
@@ -815,6 +822,11 @@ class SequenceCalibrationProcessor(processor):
             Groupe de lights demandeur, pour les messages.
         flat_bias_path : str, Path or None, optional
             Master bias des flats, utilisé sans ``flat_dark_path``.
+        force : bool, optional
+            Reconstruire le master une fois dans l'exécution courante.
+        rebuilt : set of str, optional
+            Masters déjà reconstruits par ``force`` dans ce traitement, créé
+            par son orchestrateur et partagé par ses sessions ; complété ici.
 
         Returns
         -------
@@ -836,10 +848,13 @@ class SequenceCalibrationProcessor(processor):
             stored = json.loads(fingerprint.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             stored = None
-        if existing is not None and stored == sources:
+        rebuilt = set() if rebuilt is None else rebuilt
+        if existing is not None and stored == sources and (
+                not force or str(output_base) in rebuilt):
             logging.info("Réutilisation du master flat %s pour le groupe %s",
                          existing, group_key)
             return existing
+        fingerprint.unlink(missing_ok=True)
 
         level = logging.getLevelName(logging.getLogger().getEffectiveLevel())
         handler = add_session_file_logging(
@@ -873,6 +888,8 @@ class SequenceCalibrationProcessor(processor):
             )
             master = Path(str(flat_report["output_image"]))
             fingerprint.write_text(json.dumps(sources, indent=2), encoding="utf-8")
+            if force:
+                rebuilt.add(str(output_base))
             return master
         finally:
             remove_session_file_logging(handler)
@@ -1030,6 +1047,8 @@ class SequenceCalibrationProcessor(processor):
                     flat_files, flat_dark_path, flat_sequence_name,
                     master_flat_base, master_flat_work_dir, group_key,
                     flat_bias_path=flat_bias_path,
+                    force=bool(getattr(args, "force_master_flat", False)),
+                    rebuilt=getattr(args, "rebuilt_master_flats", None),
                 )
             else:
                 logging.info("Master flat non utilisé : aucun flat compatible")

@@ -208,6 +208,8 @@ def test_missing_flat_dark_fails_before_light_calibration(
     assert "aucun master dark ni master bias adapté pour calibrer les flats" in caplog.text
     assert "=== Calibration des lights" not in caplog.text
     run_script.assert_not_called()
+    # Les anciennes sorties du groupe ne restent pas au plan : elles seront écartées.
+    assert not processor.planned_calibrated_dirs
 
 
 @pytest.mark.parametrize('no_dark', [False, True])

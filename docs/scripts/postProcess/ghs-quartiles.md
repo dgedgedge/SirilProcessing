@@ -273,6 +273,22 @@ gain commence. Dans chaque groupe, le meilleur candidat de chaque famille
 (B, HP, octile de SP) précède ses variantes de force et de point noir.
 Cette diversification ne modifie pas le score qui choisit le résultat final.
 
+<a id="essais-en-parallele"></a>
+
+**Essais en parallèle.** Les essais d'une passe sur l'échantillon, puis ceux de
+chaque tour d'affinage du pic, sont indépendants : ils sont répartis entre
+processus enfants créés par `fork` (`lib.parallel_tasks.ordered_map`), au plus
+`N − 1` pour `N` processeurs logiques, sans dépasser les processeurs
+utilisables ni le nombre d'essais. Les enfants ne calculent qu'avec NumPy, sans
+appel CUDA, et ne modifient pas l'état du processus principal. Leurs résultats
+sont fusionnés dans l'ordre des essais, comme en série : départages, refus de
+forme retenus, finalistes et rapports sont inchangés. Sans `fork`, ou avec
+`SIRIL_PARALLEL_MODE=thread`, les essais utilisent des threads ;
+`SIRIL_PARALLEL_MODE=serial` les exécute un par un (voir
+[l'exécution simultanée](quality-processors.md#execution-simultanee)). Les
+validations sur tous les pixels, sur le backend NumPy ou CuPy (GPU), restent
+exécutées une à une, dans l'ordre des candidats.
+
 Les candidats doivent passer les gardes sur l'échantillon avant validation
 sur tous les pixels du backend NumPy/CuPy déjà choisi. Le budget est de
 **12 validations complètes par passe**, réglable par
@@ -474,7 +490,9 @@ La formule de hauteur est vérifiée avec un pic de 10 000 pixels et une queue
 de 10 pixels (hauteur 0,25), les maxima indépendants des canaux, le changement
 de population, les niveaux inconnus, la désactivation et le plafonnement du
 bonus. Un essai échantillonné est confronté au recomptage du champ complet et
-la hauteur de la recomposition est vérifiée avec des étoiles fixes.
+la hauteur de la recomposition est vérifiée avec des étoiles fixes. Pour les
+deux moteurs (droite et forme), la recherche avec essais en processus `fork`
+ou en threads donne la même image et le même rapport qu'en série.
 Ces cas synthétiques vérifient le critère et ne remplacent pas une validation
 sur des images réelles. La sortie du pic est auditée au même titre que les
 bornes de la droite : les anciens segments de queue situés plus loin ne

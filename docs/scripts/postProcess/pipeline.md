@@ -142,8 +142,7 @@ bin/lightProcess.sh /chemin/M33 --postprocess \
   --compute-backend auto --ghs-chroma enhanced --ghs-dynamic-target 0.8 -S
 
 # Assemblage linéaire des panneaux, puis rendu de la mosaïque finale
-bin/lightProcess.sh /chemin/nord /chemin/sud \
-  --mosaic --mosaic-name M33 --postprocess
+bin/lightProcess.sh /chemin/M33 --mosaic --postprocess
 
 # Désactiver un enchaînement enregistré dans la configuration
 bin/lightProcess.sh /chemin/M33 --no-postprocess

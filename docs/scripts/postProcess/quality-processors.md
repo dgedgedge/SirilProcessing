@@ -44,6 +44,10 @@ l'orchestrateur complet même si la cohorte stellaire est insuffisante : les
 mesures stellaires manquantes sont alors inconnues. Une erreur technique ou
 une géométrie invalide reste bloquante.
 
+Les contrôles indépendants d'un même niveau s'exécutent simultanément ; l'ordre
+de l'arbre reste celui des audits et des rapports
+([exécution simultanée](#execution-simultanee)).
+
 Le mode `legacy` n'exécute pas les diagnostics fiables de référence : il conserve
 ses anciennes règles de bruit et d'anneaux. La comparaison de chaînes utilise
 le mode `reliable`. Les critères d'acceptation et le classement restent dans les
@@ -186,12 +190,15 @@ Chaque processeur ajoute un champ `processing` à son résultat :
 | `children` | Audits de durée des enfants réellement exécutés |
 
 Une feuille a une liste `children` vide. Un parent inclut le coût de ses enfants :
-**ne pas additionner les durées de plusieurs niveaux**. Les journaux INFO
-annoncent chaque durée à la fin de l'appel, y compris en cas d'échec.
-Un rapport demandé conserve l'erreur et les durées déjà disponibles, puis
-l'exception d'origine est propagée. Les enfants suivants ne sont pas exécutés
-après une erreur technique ; un simple verdict scientifique `UNKNOWN` n'a pas
-cet effet sur les diagnostics indépendants.
+**ne pas additionner les durées de plusieurs niveaux**. Les durées de contrôles
+exécutés simultanément se recouvrent aussi : leur somme dépasse le temps écoulé.
+Les journaux INFO annoncent chaque durée à la fin de l'appel, y compris en cas
+d'échec. Un rapport demandé conserve l'erreur et les durées déjà disponibles,
+puis l'exception d'origine est propagée. Après une erreur technique, les audits
+`children` s'arrêtent au contrôle en échec, dans l'ordre de l'arbre ; les
+contrôles déjà lancés en même temps vont toutefois à leur terme, sans figurer
+dans l'audit. Un simple verdict scientifique `UNKNOWN` n'a pas cet effet sur
+les diagnostics indépendants.
 
 La préparation partagée reste accessible dans
 `quality_reference.preparation_processing`, ou dans
@@ -204,14 +211,62 @@ de déconvolution. Ces détails complètent les [temps par moteur et par chaîne
 La détection est séparée du calcul de débruitage ou de déconvolution Siril pour
 mesurer son propre coût. Cela implique des appels Siril distincts, dont les
 temps de démarrage et de lecture sont inclus. La séparation ne garantit donc
-pas une accélération. Les calculs restent séquentiels ; aucun parallélisme
-implicite ni nouveau cache entre lancements n'est introduit.
+pas une accélération. Aucun cache entre lancements n'est introduit.
+
+<a id="execution-simultanee"></a>
+
+### 3.1. Exécution simultanée
+
+Les contrôles qui ne dépendent pas les uns des autres s'exécutent dans des
+threads du même processus (`QualityProcessor.children`, `lib.parallel_tasks`) :
+contexte, référence scellée, GPU et journaux restent partagés en lecture.
+
+| Orchestrateur | Contrôles simultanés |
+|---|---|
+| `ArtifactQualityProcessor` | `LegacyNoiseProcessor`, `StellarRingProcessor`, `StellarHaloProcessor`, `ChromaticFringeProcessor` et, en mode `reliable`, `ReferenceEvaluationProcessor` |
+| `ReferenceEvaluationProcessor` | après `GeometryQualityProcessor`, exécuté seul en premier : `SkyNoiseProcessor`, `DiffuseSignalProcessor`, `StellarFluxProcessor`, `SaturationQualityProcessor` |
+| `RestorationEvaluationProcessor` | `StellarAssessmentProcessor` (détection Siril, appariement, ajustements) en même temps que les contrôles sans paires d'étoiles : bruit historique, bruit sur tuiles, signal diffus et saturation |
+
+Le chevauchement avec l'étape stellaire n'a lieu que si la référence du
+contrôle final est celle déjà préparée ; sinon l'étape stellaire précède les
+autres contrôles. Les contrôles déjà calculés pendant ce chevauchement ne sont
+pas relancés : leur rapport et leur audit sont repris à leur place dans l'arbre.
+Les résultats, les audits `children`, les départages et les rapports suivent
+donc l'ordre de l'arbre ci-dessus, comme en série.
+
+Chaque lot de contrôles simultanés utilise au plus `N − 1` threads, `N` étant
+le nombre de processeurs logiques (`CpuConfig`, au moins un), sans jamais
+dépasser les processeurs utilisables par le processus ni le nombre de
+contrôles du lot. Des lots imbriqués (diagnostics de référence dans le lot des
+artefacts, chevauchement stellaire) ajoutent leurs threads.
+
+La variable d'environnement `SIRIL_PARALLEL_MODE` règle l'exécution :
+
+| Valeur | Contrôles de qualité | Essais AutoGHS sur échantillon |
+|---|---|---|
+| absente | threads | processus `fork` si le système le permet, sinon threads |
+| `fork` | threads | processus `fork` |
+| `thread` | threads | threads |
+| `serial` | un par un, arrêt au premier échec, sans chevauchement stellaire | un par un |
+
+Une autre valeur est refusée par une erreur au premier calcul parallèle
+d'AutoGHS. Les contrôles de qualité, qui partagent le GPU, Siril et des objets
+en mémoire, ne sont jamais placés dans des processus séparés. Voir les
+[essais AutoGHS en parallèle](ghs-quartiles.md#essais-en-parallele).
+
+Limite : deux contrôles qui utilisent le GPU (bruit sur tuiles et filtrages du
+signal diffus avec PyTorch) peuvent tourner en même temps. Ce partage n'a pas
+été testé sur MPS (Mac) ; `SIRIL_PARALLEL_MODE=serial` permet de l'écarter.
 
 ## 4. Vérifications
 
 `tests/test_quality_processors.py` vérifie les feuilles autonomes, le gain connu
 de bruit, l'ordre récursif, le partage des plans, les diagnostics inconnus,
-les rapports et les échecs. Une horloge déterministe vérifie une durée distincte
+les rapports et les échecs. Il vérifie aussi que l'exécution simultanée donne
+les mêmes résultats qu'en série, garde l'audit série et l'exception d'origine
+en cas d'échec, et ne relance pas les contrôles calculés pendant l'étape
+stellaire ; `tests/test_parallel_tasks.py` vérifie l'ordre des résultats, les
+modes, la limite de processeurs et l'isolement des processus `fork`. Une horloge déterministe vérifie une durée distincte
 par feuille et une durée englobante par parent, sans attente artificielle.
 Les tests stellaires vérifient les mesures réelles sur étoiles synthétiques ;
 Siril est simulé dans les tests d'orchestration. Les contrôles existants de

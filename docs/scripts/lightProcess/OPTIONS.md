@@ -9,7 +9,7 @@
 
 | Étape | Principales options |
 |---|---|
-| Chemins | `--output`, `--work-dir` ; [sorties numérotées](output-layout.md) |
+| Chemins | `--output`, `--output-name`, `--work-dir` ; [sorties numérotées](output-layout.md) |
 | Calibration | `--dark-lib`, `--no-dark`, `--flat` / `--no-flat`, `--temperature-precision`, `--temperature-tolerance`, `--force` |
 | Exécution | `--siril-path`, `--siril-mode`, `--dry-run`, `--log-level` |
 | Alignement | `--align-transform`, `--stack-platesolve` / `--no-stack-platesolve` |
@@ -19,11 +19,24 @@
 | Empilement | `--stack-method`, `--rejection-method`, `--rejection-param1`, `--rejection-param2` |
 | Drizzle | `--drizzle`, `--drizzle-scale`, `--drizzle-pixfrac`, `--drizzle-kernel` |
 | Relance et conservation | `--force-stacking`, `--keep-intermediate`, `--purge-target` |
-| Mosaïque | `--mosaic`, `--mosaic-name` |
+| Mosaïque | `--mosaic` ; nom donné par `--output-name` |
 | Post-traitement | `--postprocess`, `--no-postprocess`, mêmes options que `postProcess` |
 
-Une seule entrée est obligatoire hors `--mosaic`, même en simulation.
-Au moins deux répertoires distincts sont nécessaires avec `--mosaic`.
+La commande reçoit un seul répertoire, avec ou sans `--mosaic` ; avec
+`--mosaic`, il doit contenir au moins deux panneaux. Voir
+[la structure d’entrée](SESSIONS.md).
+
+<a id="nom-de-sortie"></a>
+
+`--output-name NOM` nomme le répertoire principal des résultats,
+`<output>/NOM/`, et celui du travail, `<work-dir>/NOM/` ; avec `--mosaic`, il
+est aussi le nom de la mosaïque (`mosaic_name` de `02_mosaic/mosaic.json`). Par défaut, `NOM` est le nom
+du répertoire d’entrée. Si `--output` (ou `--work-dir`) se termine déjà par
+`NOM`, il n’est pas ajouté une seconde fois. Un nom vide, `.`, `..`, ou
+contenant `/`, `\`, un guillemet `"`, un saut de ligne, un retour chariot ou
+un caractère nul est refusé avant tout calcul (code 1). L’option n’est ni lue
+ni enregistrée dans la configuration (`-S`) : elle ne vaut que pour la commande
+courante. Elle remplace l’ancienne option `--mosaic-name`.
 
 L'[astrométrie avant empilement](filter/stacking/ASTROMETRY.md) est active par
 défaut (`enable_stack_platesolve=True`) et intervient après sélection qualité.

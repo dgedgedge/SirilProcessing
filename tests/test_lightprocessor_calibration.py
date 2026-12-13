@@ -1526,3 +1526,94 @@ def test_upper_dark_levels_replace_missing_library(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="librairie de darks"):
         LightProcessor(session, tmp_path / "out/s1", tmp_path / "work/s1", siril=Mock(),
                        calibration_processor=calibration)
+
+
+def test_calibration_sources_detect_a_flat_replaced_in_place(tmp_path):
+    """Un flat remplacé sous le même nom change l'empreinte et impose la recalibration."""
+    flat = tmp_path / "flat_001.fits"
+    flat.write_bytes(b"a" * 16)
+    first = SequenceCalibrationProcessor.calibration_sources(None, [flat], None)
+    calibrated = tmp_path / "group_calibrated"
+    calibrated.mkdir()
+    (calibrated / "calibration_settings.json").write_text(
+        __import__("json").dumps({"sources": first}), encoding="utf-8")
+    assert SequenceCalibrationProcessor.sources_match(calibrated, first)
+    flat.write_bytes(b"b" * 32)
+    second = SequenceCalibrationProcessor.calibration_sources(None, [flat], None)
+    assert second["flat_files"][0]["path"] == str(flat.resolve())
+    assert second != first
+    assert not SequenceCalibrationProcessor.sources_match(calibrated, second)
+
+
+class _CountingFlatProcessor:
+    """Remplace MasterFlatProcessor : compte les constructions du master."""
+
+    calls = 0
+    fail = False
+    work_dir = None
+
+    def post_process(self, input_path, output_base, args):
+        if _CountingFlatProcessor.fail:
+            raise RuntimeError("Siril a échoué")
+        _CountingFlatProcessor.calls += 1
+        output = Path(f"{output_base}.fits")
+        output.write_bytes(b"m" * _CountingFlatProcessor.calls)
+        return {"output_image": str(output)}
+
+
+def test_level_master_flat_reuse_rebuild_force_and_failure(tmp_path, monkeypatch):
+    """Réutilisé à empreinte égale ; reconstruit si un flat change, une fois par traitement avec --force."""
+    monkeypatch.setattr(_CountingFlatProcessor, "calls", 0)
+    monkeypatch.setattr(_CountingFlatProcessor, "fail", False)
+    processor = SequenceCalibrationProcessor(Mock(), tmp_path / "work")
+    processor.master_flat_processor = _CountingFlatProcessor()
+    flat = tmp_path / "flat" / "flat_001.fits"
+    flat.parent.mkdir()
+    flat.write_bytes(b"a" * 16)
+    base = tmp_path / "master_flat" / "master_flat_G"
+    work = tmp_path / "flat_process"
+    work.mkdir()
+
+    def build(**options):
+        return processor.level_master_flat([flat], None, "flat_G", base, work, "G", **options)
+
+    master = build()
+    assert _CountingFlatProcessor.calls == 1 and master.is_file()
+    assert build() == master and _CountingFlatProcessor.calls == 1
+    flat.write_bytes(b"b" * 32)
+    build()
+    assert _CountingFlatProcessor.calls == 2
+    rebuilt: set[str] = set()
+    build(force=True, rebuilt=rebuilt)
+    build(force=True, rebuilt=rebuilt)
+    assert _CountingFlatProcessor.calls == 3
+    build(force=True, rebuilt=set())  # traitement suivant : nouvelle reconstruction
+    assert _CountingFlatProcessor.calls == 4
+    flat.write_bytes(b"c" * 64)
+    _CountingFlatProcessor.fail = True
+    with pytest.raises(RuntimeError):
+        build()
+    assert not Path(f"{base}.json").exists()
+
+
+def test_stack_is_rebuilt_after_a_calibrated_dir_is_set_aside(tmp_path):
+    """Un dossier écarté après le stack impose sa reconstruction (poses retirées)."""
+    import os
+    import time
+
+    stack = tmp_path / "stack_combined.fits"
+    stack.write_bytes(b"s")
+    kept = tmp_path / "A_calibrated"
+    kept.mkdir()
+    old = time.time() - 1000
+    os.utime(kept, (old, old))
+    set_aside = tmp_path / "B_calibrated"
+    set_aside.mkdir()
+    future = time.time() + 1000
+    os.utime(stack, (future, future))
+    set_aside = set_aside.rename(tmp_path / "B_calibrated.obsolete")
+    assert not LightProcessor._should_rebuild_stack(stack, [kept], [set_aside])
+    past = time.time() - 100
+    os.utime(stack, (past, past))
+    assert LightProcessor._should_rebuild_stack(stack, [kept], [set_aside])
+    assert not LightProcessor._should_rebuild_stack(stack, [kept])

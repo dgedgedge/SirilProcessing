@@ -119,7 +119,8 @@ le statut d'exécution, `duration_seconds` et les `children`. Il distingue
 masques, tuiles, détection Siril, ajustements stellaires, appariement, bruit,
 flux diffus/stellaire, anneaux, géométrie et saturation. Voir les
 [processeurs récursifs](quality-processors.md) pour les emplacements et les
-règles de réutilisation. Les durées parent/enfant se recouvrent.
+règles de réutilisation. Les durées parent/enfant se recouvrent, de même que
+celles des contrôles [exécutés simultanément](quality-processors.md#execution-simultanee).
 
 L'audit du bruit précise également les tuiles disponibles/évaluées, leurs
 coordonnées, le backend CPU/CUDA et la taille effective des lots. Le premier
