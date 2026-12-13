@@ -197,6 +197,7 @@ Le statut d’AutoGHS devient alors `TARGETS_NOT_REACHED`, avec
 06_autoghs/
   autoghs.json
   render.fits, render.jpg     # copie du rendu, rafraîchie à chaque export
+  00_normalisation/           # copie normalisée [0,1] et input_preparation.json
   01_separation/              # separation.json et separation_work/
   03_star_field/
     <image>_render_star_field.fits

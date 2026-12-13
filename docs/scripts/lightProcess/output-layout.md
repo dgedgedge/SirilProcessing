@@ -69,6 +69,7 @@ M31/
     09_denoise_graxpert_then_sharpen_siril/  # exemple d’essai enchaîné
   06_autoghs/
     autoghs.json
+    00_normalisation/
     01_separation/
     03_ghs_stars/
       stars.json

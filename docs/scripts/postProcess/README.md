@@ -737,6 +737,7 @@ rapports/
     ├── 06_autoghs.json
     ├── 06_final_color.json
     ├── 06_final_color_work/
+    ├── 00_normalisation/
     ├── 01_separation/separation_work/
     ├── 03_ghs_stars/
     ├── 03_ghs_starless/

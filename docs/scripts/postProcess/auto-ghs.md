@@ -69,38 +69,46 @@ classement par score et ne peut pas être compensé par les objectifs lumineux.
   `StarNet.py` cible StarNet 2.5 et n'est pas utilisé avec le binaire V2.
 - FITS RGB à trois plans `(3, hauteur, largeur)`, linéaire, dématricé, étoilé.
   Les entiers sont normalisés selon le mécanisme existant `normalized_planes` ;
-  les flottants finis hors de `[0,1]` sont adaptés sur une copie de rendu
-  par la transformation affine commune aux canaux décrite ci-dessous.
+  les flottants finis, dans `[0,1]` ou non, passent par la normalisation
+  affine commune aux canaux décrite ci-dessous.
   NaN, Inf, monochrome, CFA et entrée déclarée starless sont refusés.
 - Les images marquées `SPNLIN=True`, ou `SPROLE=STARLESS/STARS`, sont refusées. L'absence de cette carte
   **ne prouve pas la linéarité** : celle-ci relève du contrat du pipeline ou de
   l'utilisateur pour un fichier externe. Aucun diagnostic d'histogramme ne
   permet de certifier qu'une image a conservé sa réponse linéaire.
 
-Avant StarNet, AutoGHS contrôle la plage RGB. Les restaurations flottantes
-peuvent conserver des valeurs négatives ou dépasser 1. Dans ce cas uniquement,
-une copie `01_separation/render_input_linear.fits` est créée avec :
+Avant StarNet, AutoGHS Avant StarNet, l'étape `00_normalisation` normalise toujours l'image complète,
+étoiles comprises :
 
 ```text
-offset = min(0, minimum RGB)
-scale = max(1, maximum RGB - offset)
+offset = minimum RGB
+scale = maximum RGB - minimum RGB
 render_input = (input - offset) / scale
 ```
 
-La transformation utilise un même décalage et une même échelle pour les trois
-canaux, sans écrêtage ni normalisation indépendante des couleurs. Elle conserve
-les différences de signal à un facteur commun et reste inversible aux arrondis
-float32 près ; le décalage modifie toutefois le zéro du fond et les rapports de
-couleurs des faibles signaux. Cette copie est destinée au rendu, pas aux mesures
-scientifiques. Le FITS de restauration est préservé. Une entrée déjà dans
-`[0,1]` est utilisée directement, sans transformation ni copie supplémentaire.
+Le décalage et le gain `1 / scale` sont les mêmes pour les trois canaux, sans
+écrêtage ni normalisation indépendante des couleurs. Après l'étape, un canal
+d'un pixel vaut exactement 0, un canal d'un pixel vaut exactement 1, et aucune
+valeur ne sort de `[0,1]`. Cette normalisation fixe l'échelle de départ des
+étapes suivantes, quelle que soit la plage laissée par la restauration.
 
-Les extrema, les nombres de valeurs hors plage, l'offset, l'échelle et le
-chemin réellement séparé sont consignés dans `01_separation/input_preparation.json`
-et dans `input_preparation` du rapport AutoGHS, y compris en cas d'échec après
-préparation. Une ligne INFO annonce toute transformation. Le séparateur
-StarNet conserve son contrat strict `[0,1]` et refuse toujours NaN/Inf.
-Cette préparation ne corrige pas la cause d'éventuels artefacts du moteur de
+Le gain conserve les rapports de couleur ; le décalage commun modifie le zéro du
+fond et, un peu, les rapports de couleur des faibles signaux. Un gain propre à
+chaque canal n'est pas appliqué : il changerait la balance des couleurs issue
+de la calibration photométrique. La transformation reste inversible aux arrondis
+float32 près. La copie normalisée `00_normalisation/render_input_linear.fits`
+est destinée au rendu, pas aux mesures scientifiques ; le FITS de restauration
+est préservé. Une image constante, ou dont le minimum vaut déjà 0 et le maximum
+1, est séparée directement, sans copie.
+
+`00_normalisation/input_preparation.json`, repris dans `input_preparation` du
+rapport AutoGHS, consigne l'offset, l'échelle, le gain, les extrema d'entrée et
+de sortie, le canal et le pixel (ligne, colonne) du point noir et du point
+blanc, les nombres de valeurs négatives ou supérieures à 1 et le chemin
+réellement séparé, y compris en cas d'échec après préparation. Une ligne INFO
+annonce toute normalisation. Le séparateur StarNet conserve son contrat strict
+`[0,1]` et refuse toujours NaN/Inf.
+rrige pas la cause d'éventuels artefacts du moteur de
 restauration : examiner également ses diagnostics.
 
 L'installation de StarNet et de son modèle reste externe au dépôt. Les
@@ -160,14 +168,16 @@ les quatre sous-étapes sont directement à côté de `06_autoghs.json`. Le nive
 ```text
 06_autoghs/
   autoghs.json
+  00_normalisation/    # copie normalisée [0,1] et input_preparation.json
   01_separation/separation_work/  # entrée, fond et étoiles linéaires, script et journal Siril
   03_ghs_stars/        # étoiles étirées, diagnostics, stars.json et histogram_trials/
   03_ghs_starless/     # fond étiré RANGE, diagnostics, starless.json et histogram_trials/
   04_recomposition/   # résultat final avec étoiles, FITS, JPEG et histogramme recomposé
 ```
 
-La séparation est une étape nommée `01_separation`, au même niveau que
-les autres traitements ; aucun répertoire nommé `001` n’est créé.
+La normalisation et la séparation sont des étapes nommées `00_normalisation`
+et `01_separation`, au même niveau que les autres traitements ; aucun
+répertoire nommé `001` n’est créé.
 À chaque relance, seuls les dossiers de produits, les anciens dossiers
 `02_stars/`, `03_ghs/`, `05_diagnostics/` et l'ancienne enveloppe
 `<rapport>_work/` sont nettoyés. Les fichiers voisins, notamment les exports
