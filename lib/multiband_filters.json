@@ -1,0 +1,240 @@
+{
+  "schema": 1,
+  "description": "Catalogue des filtres multibandes (SPEC-002, FIL-04). Les caractéristiques viennent des fiches publiées par les fabricants ou reprises par les revendeurs ; null signale une valeur non publiée ou non vérifiée.",
+  "profiles": {
+    "ha-oiii": {
+      "label": "Hα/OIII",
+      "strategy": "r-gb-extraction",
+      "enabled": true,
+      "components": {"red": "Ha", "blue_green": "OIII"},
+      "mixed": [],
+      "limitations": "Photosites non idéaux : une fraction de Hα peut atteindre les photosites G et B, et OIII les photosites R. Les composantes ne sont pas des séparations spectrales exactes."
+    },
+    "sii-oiii": {
+      "label": "SII/OIII",
+      "strategy": "r-gb-extraction",
+      "enabled": true,
+      "components": {"red": "SII", "blue_green": "OIII"},
+      "mixed": [],
+      "limitations": "Même extraction que Hα/OIII : la composante rouge est SII pour les bandes déclarées ; SII est en général bien plus faible que OIII."
+    },
+    "sii-hbeta": {
+      "label": "SII/Hβ",
+      "strategy": "r-gb-extraction",
+      "enabled": false,
+      "components": {"red": "SII", "blue_green": "Hb"},
+      "mixed": [],
+      "limitations": "Stratégie non validée : traitement RGB historique tant qu'elle n'est pas activée (SPEC-002, FIL-06)."
+    },
+    "ha-oiii-hbeta": {
+      "label": "Hα/OIII/Hβ",
+      "strategy": "r-gb-extraction",
+      "enabled": true,
+      "components": {"red": "Ha", "blue_green": "OIII+Hb"},
+      "mixed": ["blue_green"],
+      "limitations": "OIII et Hβ partagent les photosites G et B : la composante bleu-vert est un mélange OIII+Hβ, non séparé."
+    },
+    "ha-sii-oiii": {
+      "label": "Hα/SII/OIII",
+      "strategy": "r-gb-extraction",
+      "enabled": true,
+      "components": {"red": "Ha+SII", "blue_green": "OIII"},
+      "mixed": ["red"],
+      "limitations": "Hα et SII (et NII) partagent les photosites R : la composante rouge est un mélange Hα+SII, non séparé."
+    },
+    "broadband-rgb": {
+      "label": "Multibande large (RGB)",
+      "strategy": "rgb",
+      "enabled": true,
+      "components": {},
+      "mixed": [],
+      "limitations": "Bandes larges : reconstruction RGB historique, physiquement appropriée."
+    }
+  },
+  "filters": [
+    {
+      "id": "optolong-l-extreme",
+      "manufacturer": "Optolong",
+      "name": "L-eXtreme",
+      "aliases": ["l-extreme", "lextreme", "optolong-lextreme", "l-extreme-7nm"],
+      "profile": "ha-oiii",
+      "bands": [
+        {"line": "Ha", "center_nm": 656.3, "fwhm_nm": 7},
+        {"line": "OIII", "center_nm": 500.7, "fwhm_nm": 7}
+      ],
+      "references": [
+        "https://www.highpointscientific.com/optolong-2-inch-l-extreme-dual-band-7nm-ha-oiii-filter-lxt-200",
+        "https://agenaastro.com/optolong-l-extreme-dual-bandpass-light-pollution-reduction-imaging-filter-2.html"
+      ],
+      "notes": "Aucune transmission entre Hβ et OIII selon le fabricant."
+    },
+    {
+      "id": "optolong-l-extreme-f2",
+      "manufacturer": "Optolong",
+      "name": "L-eXtreme F2",
+      "aliases": ["l-extreme-f2", "lextreme-f2"],
+      "profile": "ha-oiii",
+      "bands": [
+        {"line": "Ha", "center_nm": 656.28, "fwhm_nm": 7},
+        {"line": "OIII", "center_nm": 500.7, "fwhm_nm": 7}
+      ],
+      "references": [
+        "https://www.firstlightoptics.com/narrowband/optolong-l-extreme-f2-high-speed-narrow-band-filter.html"
+      ],
+      "notes": "Variante pour optiques rapides."
+    },
+    {
+      "id": "optolong-l-ultimate",
+      "manufacturer": "Optolong",
+      "name": "L-Ultimate",
+      "aliases": ["l-ultimate", "lultimate"],
+      "profile": "ha-oiii",
+      "bands": [
+        {"line": "Ha", "center_nm": 656.3, "fwhm_nm": 3},
+        {"line": "OIII", "center_nm": 500.7, "fwhm_nm": 3}
+      ],
+      "references": [
+        "https://optcorp.com/products/optolong-l-ultimate-dual-3nm-filter",
+        "https://www.firstlightoptics.com/all-filters/optolong-3nm-dual-band-l-ultimate-light-pollution-filter.html"
+      ],
+      "notes": "Déconseillé sur optiques très rapides (décalage des bandes)."
+    },
+    {
+      "id": "optolong-l-enhance",
+      "manufacturer": "Optolong",
+      "name": "L-eNhance",
+      "aliases": ["l-enhance", "lenhance"],
+      "profile": "ha-oiii-hbeta",
+      "bands": [
+        {"line": "Ha", "center_nm": 656.3, "fwhm_nm": 10},
+        {"line": "OIII+Hb", "center_nm": null, "fwhm_nm": 24}
+      ],
+      "references": [
+        "https://firstlightoptics.com/latest-filters/optolong-l-enhance-tri-band-deep-sky-imaging-filter.html",
+        "https://astrobackyard.com/optolong-l-enhance-filter/"
+      ],
+      "notes": "Une bande commune Hβ (486,1 nm) et OIII (495,9 et 500,7 nm) ; largeurs publiées divergentes selon les sources (10/24 nm ou 11/25 nm)."
+    },
+    {
+      "id": "optolong-l-synergy",
+      "manufacturer": "Optolong",
+      "name": "L-Synergy",
+      "aliases": ["l-synergy", "lsynergy"],
+      "profile": "sii-oiii",
+      "bands": [
+        {"line": "SII", "center_nm": 672.4, "fwhm_nm": 7},
+        {"line": "OIII", "center_nm": 500.7, "fwhm_nm": 7}
+      ],
+      "references": [
+        "https://agenaastro.com/optolong-filters-l-synergy-dual-band-sii-oiii-7nm-filter-2-mounted.html",
+        "https://www.diyphotography.net/optolong-launches-l-synergy-filter-dual-narrowband-imaging-with-oiii-and-sii/"
+      ],
+      "notes": "Conçu pour f/3.3 et plus lent."
+    },
+    {
+      "id": "optolong-l-pro",
+      "manufacturer": "Optolong",
+      "name": "L-Pro",
+      "aliases": ["l-pro", "lpro"],
+      "profile": "broadband-rgb",
+      "bands": [],
+      "references": [
+        "https://astrobackyard.com/optolong-l-pro-filter-review/"
+      ],
+      "notes": "Filtre antipollution multibande large (380-750 nm) ; bornes de bandes non publiées."
+    },
+    {
+      "id": "askar-colourmagic-d1",
+      "manufacturer": "Askar",
+      "name": "ColourMagic D1 (Hα/OIII 6 nm)",
+      "aliases": ["colourmagic-d1", "colormagic-d1", "askar-d1"],
+      "profile": "ha-oiii",
+      "bands": [
+        {"line": "Ha", "center_nm": 656.3, "fwhm_nm": null},
+        {"line": "OIII", "center_nm": 500.7, "fwhm_nm": null}
+      ],
+      "references": [
+        "https://www.robtics.nl/en/filters/askar-colour-magic-6nm-haoiii-duo-band-d1-filter-2-inch",
+        "https://agenaastro.com/askar-color-magic-duo-narrowband-6nm-h-a-o-iii-imaging-filter-2-mounted.html"
+      ],
+      "notes": "Vendu comme 6 nm ; d'autres fiches donnent 8-9 nm (Hα) et 6-7 nm (OIII) : largeurs non retenues."
+    },
+    {
+      "id": "askar-colourmagic-d2",
+      "manufacturer": "Askar",
+      "name": "ColourMagic D2 (SII/OIII 6 nm)",
+      "aliases": ["colourmagic-d2", "colormagic-d2", "askar-d2"],
+      "profile": "sii-oiii",
+      "bands": [
+        {"line": "SII", "center_nm": null, "fwhm_nm": null},
+        {"line": "OIII", "center_nm": 500.7, "fwhm_nm": null}
+      ],
+      "references": [
+        "https://www.highpointscientific.com/askar-color-magic-6nm-duo-narrowband-2-inch-d-filter-package-ha-oiii-sii-d1-d2"
+      ],
+      "notes": "Centre SII publié à 671 ou 672 nm selon les sources ; largeurs divergentes."
+    },
+    {
+      "id": "antlia-alp-t-ha-oiii-5nm",
+      "manufacturer": "Antlia",
+      "name": "ALP-T Dual Band 5nm Hα&OIII",
+      "aliases": ["alp-t", "alp-t-5nm", "antlia-alp-t"],
+      "profile": "ha-oiii",
+      "bands": [
+        {"line": "Ha", "center_nm": null, "fwhm_nm": 5},
+        {"line": "OIII", "center_nm": null, "fwhm_nm": 5}
+      ],
+      "references": [
+        "https://firstlightoptics.com/narrowband/antlia-alp-t-dual-band-5nm-filter.html",
+        "https://agenaastro.com/antlia-alp-t-dual-narrow-band-oiii-ha-imaging-filter-2-mounted.html"
+      ],
+      "notes": "Centres publiés 656,3/500,7 nm ou 657,8/502,2 nm selon les sources. Pour f/3.6 et plus lent ; variante Highspeed distincte."
+    },
+    {
+      "id": "antlia-alp-t-ha-oiii-5nm-highspeed",
+      "manufacturer": "Antlia",
+      "name": "ALP-T Dual Band 5nm Hα&OIII Highspeed",
+      "aliases": ["alp-t-highspeed"],
+      "profile": "ha-oiii",
+      "bands": [
+        {"line": "Ha", "center_nm": null, "fwhm_nm": 5},
+        {"line": "OIII", "center_nm": null, "fwhm_nm": 5}
+      ],
+      "references": [
+        "https://www.firstlightoptics.com/narrowband/antlia-alp-t-dual-band-highspeed-5nm-filter.html"
+      ],
+      "notes": "Bandes décalées pour optiques f/2.2 à f/3.6 ; centres non publiés de façon concordante."
+    },
+    {
+      "id": "antlia-alp-t-sii-hb-5nm",
+      "manufacturer": "Antlia",
+      "name": "ALP-T Dual Band 5nm SII&Hβ",
+      "aliases": ["alp-t-sii-hb"],
+      "profile": "sii-hbeta",
+      "bands": [
+        {"line": "SII", "center_nm": 672.4, "fwhm_nm": 5},
+        {"line": "Hb", "center_nm": 486.1, "fwhm_nm": 5}
+      ],
+      "references": [
+        "https://www.firstlightoptics.com/all-filters/antlia-alp-t-dual-band-5nm-h-beta-and-sii-filter.html",
+        "https://agenaastro.com/antlia-alp-t-dual-narrowband-sii-5nm-h-b-5nm-filter-for-f-3-6-slower-telescopes-2-mounted.html"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "antlia-triband-rgb-ultra",
+      "manufacturer": "Antlia",
+      "name": "Triband RGB Ultra",
+      "aliases": ["triband-rgb-ultra"],
+      "profile": "ha-sii-oiii",
+      "bands": [
+        {"line": "Ha+NII+SII", "center_nm": null, "fwhm_nm": null},
+        {"line": "OIII", "center_nm": null, "fwhm_nm": null}
+      ],
+      "references": [
+        "https://firstlightoptics.com/antlia-filters/antlia-triband-rgb-ultra-filter.html"
+      ],
+      "notes": "Transmet Hα, NII, SII et OIII ; largeurs non publiées de façon fiable. La version Ultra II, qui ajoute Hβ, n'est pas couverte."
+    }
+  ]
+}

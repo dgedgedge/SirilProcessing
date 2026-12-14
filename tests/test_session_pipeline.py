@@ -1,6 +1,7 @@
 """Orchestration CLI : calibration par sous-session, stack par session, mosaïque."""
 import importlib.util
 import argparse
+import logging
 from contextlib import contextmanager, nullcontext
 from collections.abc import Callable
 import sys
@@ -953,3 +954,44 @@ def test_invalid_level_master_options_end_with_code_one(tmp_path, pipeline, monk
 
     monkeypatch.setattr(cli, '_build_level_masters', fail)
     assert run([root], *options) == 1
+
+
+@pytest.mark.parametrize('declaration, options, message', [
+    ('inconnu', (), 'filtre inconnu'),
+    ('', ('--filter', 'xyz'), '--filter : filtre inconnu'),
+    ('l-ultimate', ('--filter', 'l-extreme'), 'contredit'),
+    ('l-extreme', (), 'pas encore mise en œuvre'),
+])
+def test_filter_declarations_are_checked_before_any_processing(
+    tmp_path, pipeline, monkeypatch, caplog, declaration, options, message,
+):
+    """SPEC-002 : déclaration invalide ou contradictoire, code 1 avant tout calcul."""
+    cli, run, *_ = pipeline
+    root, _ = make_session(tmp_path, 'target', 0)
+    if declaration:
+        (root / 'filter.txt').write_text(declaration, encoding='utf-8')
+    monkeypatch.setattr(cli, '_build_level_masters', Mock(side_effect=AssertionError))
+    with caplog.at_level(logging.ERROR):
+        assert run([root], *options) == 1
+    assert message in caplog.text
+    assert not (tmp_path / 'out').exists()
+
+
+def test_broadband_filter_keeps_the_historical_processing(tmp_path, pipeline, caplog):
+    """Profil RGB déclaré : traitement historique, filtre journalisé."""
+    _, run, *_ = pipeline
+    root, _ = make_session(tmp_path, 'target', 0)
+    with caplog.at_level(logging.INFO):
+        run([root], '--filter', 'l-pro', '--dry-run')
+    assert 'optolong-l-pro (--filter) ; profil broadband-rgb ; stratégie rgb' in caplog.text
+
+
+def test_list_filters_needs_no_input_directory(monkeypatch, capsys):
+    """--list-filters : liste et code 0, sans répertoire d'entrée."""
+    spec = importlib.util.spec_from_file_location(
+        'light_process_list', Path(__file__).parents[1] / 'bin/lightProcess.py')
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(sys, 'argv', ['lightProcess.py', '--list-filters'])
+    assert cli.main() == 0
+    assert 'optolong-l-extreme' in capsys.readouterr().out

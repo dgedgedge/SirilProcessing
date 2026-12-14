@@ -92,6 +92,7 @@ class LightProcessor(ParameterizedComponent):
         (
             "input_dir",
             "output_name",
+            "filter_name",
             "force_reprocess",
             "purge_target",
         ),
@@ -549,6 +550,25 @@ class LightProcessor(ParameterizedComponent):
                 "<répertoire>/<panneau>/<session>/light ; dark/, flat/ et bias/ "
                 "admis à chaque niveau"
             ),
+        )
+
+        parser.add_argument(
+            "--filter",
+            dest="filter_name",
+            metavar="FILTRE",
+            default=None,
+            help=(
+                "Filtre multibande utilisé pour toutes les sessions (identifiant "
+                "ou alias, voir --list-filters). Un filter.txt de session, de "
+                "panneau ou de l'objet le déclare aussi ; une contradiction arrête "
+                "le traitement. Sans déclaration : traitement RGB historique."
+            ),
+        )
+        parser.add_argument(
+            "--list-filters",
+            dest="list_filters",
+            action="store_true",
+            help="Afficher les filtres multibandes pris en charge et quitter",
         )
 
         SequenceCalibrationProcessor.add_arguments(parser)

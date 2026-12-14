@@ -188,6 +188,11 @@ def main() -> int:
     Une protection énergétique unique couvre tous les calculs et exports,
     sans activation en simulation, et est libérée même en cas d’exception.
     """
+    if "--list-filters" in sys.argv[1:]:
+        # Option autonome : ni répertoire d'entrée, ni traitement (FIL-05).
+        from lib.multiband_filters import FilterCatalog
+        print(FilterCatalog.load().describe())
+        return 0
     config = Config.from_command_line()
 
     siril_pipeline_epilog = """
@@ -393,6 +398,35 @@ def _process_sessions(
         logging.error("%s", error)
         return 1
     input_roots = [panel.path for panel in tree.panels]
+    # Filtre de chaque session, résolu et validé avant tout calcul (SPEC-002).
+    from lib.multiband_filters import (
+        R_GB_EXTRACTION_STRATEGY, FilterCatalog, resolve_filters)
+    try:
+        session_filters = resolve_filters(
+            [(panel.path, panel.sessions) for panel in tree.panels], tree.root,
+            FilterCatalog.load(), getattr(args, "filter_name", None))
+    except ValueError as error:
+        logging.error("%s", error)
+        return 1
+    for session, resolved in session_filters.items():
+        if resolved is None:
+            continue
+        profile = resolved.profile
+        logging.info(
+            "Filtre de %s : %s (%s) ; profil %s ; stratégie %s%s",
+            session, resolved.filter.id, resolved.source, profile.id,
+            profile.effective_strategy,
+            "" if profile.enabled else " (profil non activé : RGB historique)")
+        if profile.limitations:
+            logging.info("Limitations du profil %s : %s", profile.id, profile.limitations)
+    if any(resolved is not None
+           and resolved.profile.effective_strategy == R_GB_EXTRACTION_STRATEGY
+           for resolved in session_filters.values()):
+        logging.error(
+            "Extraction R/GB des filtres étroits pas encore mise en œuvre "
+            "(SPEC-002 en cours) : traitement refusé plutôt qu'un RGB non annoncé")
+        return 1
+    args.session_filters = session_filters
     # Le répertoire d'entrée nomme la sortie, sauf nom court explicite.
     object_name = (tree.root.name if args.output_name is None
                    else args.output_name)
