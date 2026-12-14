@@ -13,8 +13,9 @@ d’erreur sont décrits dans [la structure d’entrée](../SESSIONS.md).
 
 Dans chaque session (« sous-session » dans le journal), les acquisitions sont
 les fichiers `.fit`, `.fits`, `.FIT` et `.FITS` directement présents dans
-`light/` ou `Light/`. Les flats d’un niveau sont lus de même, directement dans
-`flat/`, `Flat/`, `flats/` ou `Flats/`. Les listes sont triées.
+`light/` (ou `Light/`, `lights/`, `Lights/`). Les flats d’un niveau sont lus de
+même, directement dans `flat/`, `Flat/`, `flats/` ou `Flats/`. Les listes sont
+triées.
 
 ## Métadonnées et groupes
 

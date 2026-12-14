@@ -26,9 +26,9 @@ et un sous-traitement des flats. Les schémas ci-dessous détaillent ces niveaux
 
 Les schémas suivent le vocabulaire du code : une **session** y désigne
 l’ensemble empilé (l’objet, ou un panneau avec `--mosaic`) et une
-**sous-session** un répertoire d’acquisition contenant `light/` ou `Light/`,
-appelé session dans [la structure d’entrée](../SESSIONS.md). Un **groupe de
-calibration** réunit des lights compatibles par leurs métadonnées au sein
+**sous-session** un répertoire d’acquisition contenant `light/` (ou `Light/`,
+`lights/`, `Lights/`), appelé session dans [la structure d’entrée](../SESSIONS.md).
+Un **groupe de calibration** réunit des lights compatibles par leurs métadonnées au sein
 d’une sous-session.
 
 Les FITS calibrés de toutes les sous-sessions d’une session sont réunis pour

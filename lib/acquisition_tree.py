@@ -36,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-LIGHT_DIR_NAMES = ("light", "Light")
+LIGHT_DIR_NAMES = ("light", "Light", "lights", "Lights")
 """Noms admis du dossier des poses d'une session, par ordre de priorité."""
 
 DARK_DIR_NAMES = ("dark", "Dark", "darks", "Darks")
@@ -86,15 +86,17 @@ class AcquisitionTreeError(ValueError):
         self.root = root
         self.problems = list(problems)
         self.mosaic = mosaic
+        aliases = "(ou Light, lights, Lights)"
         expected = (
-            "<racine>/<panneau>/<session>/light (au moins deux panneaux)"
-            if mosaic else "<racine>/<session>/light"
+            f"<racine>/<panneau>/<session>/light {aliases}, au moins deux panneaux"
+            if mosaic else f"<racine>/<session>/light {aliases}"
         )
         details = "\n".join(f"  - {problem}" for problem in self.problems)
         super().__init__(
             f"Structure d'entrée non conforme dans {root} :\n{details}\n"
-            f"Structure attendue : {expected} ; dark/ (Dark, darks, Darks) et flat/ "
-            "(Flat, flats, Flats) et bias/ (Bias) admis à chaque niveau."
+            f"Structure attendue : {expected} ; dark/ "
+            "(Dark, darks, Darks) et flat/ (Flat, flats, Flats) et bias/ (Bias) admis "
+            "à chaque niveau."
         )
 
 
@@ -110,7 +112,7 @@ def _light_dir(directory: Path) -> Path | None:
 
 
 def _level_dir(directory: Path, names: tuple[str, ...], problems: list[str]) -> Path | None:
-    """Retourne l'unique dossier de calibration ``names`` d'un niveau, ou None.
+    """Retourne l'unique dossier ``names`` d'un niveau (poses ou calibration), ou None.
 
     Plusieurs dossiers distincts (``dark`` et ``Darks`` par exemple) au même
     niveau sont ambigus et signalés dans ``problems``. Sur un système de
@@ -257,8 +259,9 @@ class AcquisitionTree:
         ----------
         container : Path
             Répertoire dont chaque sous-dossier non caché, hors dark/ et flat/,
-            est une session contenant light/ ou Light/ ; ou session unique avec
-            light/ directement, à côté de ses seuls dark/ et flat/.
+            est une session contenant light/ (ou Light/, lights/, Lights/) ; ou
+            session unique avec light/ directement, à côté de ses seuls dark/,
+            flat/ et bias/.
 
         Returns
         -------
@@ -294,6 +297,7 @@ class AcquisitionTree:
                     and child.name not in CALIBRATION_DIR_NAMES]
         if _light_dir(container) is not None:
             # Session unique : seuls light, dark, flat et bias sont admis à côté.
+            _level_dir(container, LIGHT_DIR_NAMES, problems)
             for child in children:
                 if child.name not in LIGHT_DIR_NAMES:
                     problems.append(
@@ -306,6 +310,7 @@ class AcquisitionTree:
             if _light_dir(child) is None:
                 problems.append(f"{child} : n'est pas une session (light/ absent)")
                 continue
+            _level_dir(child, LIGHT_DIR_NAMES, problems)
             sessions.append(child)
         if not sessions:
             problems.append(f"{container} : aucune session")

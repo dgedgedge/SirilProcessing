@@ -11,9 +11,10 @@
 - **Panneau** : avec `--mosaic`, chaque sous-répertoire de l’objet. Les
   sessions d’un panneau sont empilées ensemble ; les stacks des panneaux sont
   ensuite assemblés.
-- **Session** : un répertoire d’acquisition contenant `light/` ou `Light/`,
-  par exemple une nuit. Chaque session est calibrée séparément ; toutes les
-  sessions de l’objet (ou d’un panneau) sont empilées ensemble.
+- **Session** : un répertoire d’acquisition contenant `light/` (ou `Light/`,
+  `lights/`, `Lights/`), par exemple une nuit. Chaque session est calibrée
+  séparément ; toutes les sessions de l’objet (ou d’un panneau) sont empilées
+  ensemble.
 - **Groupe de calibration** : lights d’une session de mêmes caractéristiques
   ([groupes](treatments/CALIBRATION.md#métadonnées-et-groupes)).
 
@@ -55,15 +56,17 @@ M31/                     ← objet (avec --mosaic)
 
 Règles de validation :
 
-- Dossiers reconnus : `light` ou `Light` ; `dark`, `Dark`, `darks` ou `Darks` ;
-  `flat`, `Flat`, `flats` ou `Flats` ; `bias` ou `Bias`. Ces dossiers de
-  calibration sont admis à **chaque niveau** (objet, panneau, session), un seul
-  de chaque type par niveau : `dark/` et `Darks/` côte à côte sont refusés. Sur
+- Dossiers reconnus : `light`, `Light`, `lights` ou `Lights` ; `dark`, `Dark`,
+  `darks` ou `Darks` ; `flat`, `Flat`, `flats` ou `Flats` ; `bias` ou `Bias`.
+  Les dossiers de calibration sont admis à **chaque niveau** (objet, panneau,
+  session). Un seul dossier de chaque type par niveau, lights compris :
+  `dark/` et `Darks/`, ou `light/` et `Lights/`, côte à côte sont refusés. Sur
   un système de fichiers insensible à la casse, deux variantes d’un même
   dossier ne sont pas ambiguës.
 - Aux niveaux objet et panneau, les fichiers et les entrées cachées (nom
   commençant par un point) sont ignorés. Tout autre sous-répertoire doit être
-  une session (contenir `light/` ou `Light/`), ou un panneau en mosaïque.
+  une session (contenir `light/` ou l’un de ses alias), ou un panneau en
+  mosaïque.
 - Un répertoire qui contient lui-même `light/` est une **session unique** : il
   ne peut contenir, en plus, que ses dossiers `dark`, `flat` et `bias`, qui
   sont alors ceux de la session. L’intérieur d’une session n’est pas contrôlé
@@ -83,7 +86,7 @@ avec le code 1 :
 Structure d'entrée non conforme dans /donnees/M33 :
   - /donnees/M33 : dark/ et Darks/ coexistent ; n'en garder qu'un
   - /donnees/M33/notes : n'est pas une session (light/ absent)
-Structure attendue : <racine>/<session>/light ; dark/ (Dark, darks, Darks) et flat/ (Flat, flats, Flats) et bias/ (Bias) admis à chaque niveau.
+Structure attendue : <racine>/<session>/light (ou Light, lights, Lights) ; dark/ (Dark, darks, Darks) et flat/ (Flat, flats, Flats) et bias/ (Bias) admis à chaque niveau.
 ```
 
 Les lights sont les fichiers `.fit`, `.fits`, `.FIT` et `.FITS` placés

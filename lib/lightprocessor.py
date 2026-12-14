@@ -18,6 +18,7 @@ from lib.acquisition_tree import (
     BIAS_PROCESS_DIR_NAME,
     DARK_PROCESS_DIR_NAME,
     FLAT_PROCESS_DIR_NAME,
+    LIGHT_DIR_NAMES,
     MASTER_BIAS_DIR_NAME,
     MASTER_DARK_DIR_NAME,
     MASTER_FLAT_DIR_NAME,
@@ -110,8 +111,9 @@ class LightProcessor(ParameterizedComponent):
         """Retourne les sessions d’un panneau, ou de la racine hors mosaïque.
 
         Délègue à ``AcquisitionTree.sessions_of`` : chaque sous-dossier non
-        caché, hors dark/Dark, doit contenir light/ ou Light/ ; un light/
-        placé directement dans ``session_dir`` est refusé.
+        caché, hors dossiers de calibration, doit contenir light/ (ou Light/,
+        lights/, Lights/) ; un light/ placé directement dans ``session_dir``
+        en fait une session unique.
 
         Raises
         ------
@@ -754,15 +756,16 @@ class LightProcessor(ParameterizedComponent):
 
         # Vérifier l'existence du répertoire light (insensible à la casse)
         light_found = False
-        for light_name in ["light", "Light"]:
+        for light_name in LIGHT_DIR_NAMES:
             light_dir = self.session_dir / light_name
-            if light_dir.exists():
+            if light_dir.is_dir():
                 light_found = True
                 break
 
         if not light_found:
             raise ValueError(
-                f"Aucun répertoire 'light' ou 'Light' trouvé dans: {self.session_dir}"
+                f"Aucun répertoire de lights ({', '.join(LIGHT_DIR_NAMES)}) trouvé dans: "
+                f"{self.session_dir}"
             )
 
         if (
@@ -779,22 +782,23 @@ class LightProcessor(ParameterizedComponent):
 
     def find_light_files(self) -> list[Path]:
         """
-        Trouve tous les fichiers FITS dans le répertoire light ou Light.
+        Trouve tous les fichiers FITS du répertoire de lights (light, Light, lights ou Lights).
 
         Returns:
             Liste des chemins vers les fichiers light trouvés
         """
         # Chercher le répertoire light (insensible à la casse)
         light_dir = None
-        for light_name in ["light", "Light"]:
+        for light_name in LIGHT_DIR_NAMES:
             potential_light_dir = self.session_dir / light_name
-            if potential_light_dir.exists():
+            if potential_light_dir.is_dir():
                 light_dir = potential_light_dir
                 break
 
         if light_dir is None:
             logging.error(
-                f"Aucun répertoire 'light' ou 'Light' trouvé dans {self.session_dir}"
+                f"Aucun répertoire de lights ({', '.join(LIGHT_DIR_NAMES)}) trouvé dans "
+                f"{self.session_dir}"
             )
             return []
 

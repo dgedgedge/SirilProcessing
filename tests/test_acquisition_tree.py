@@ -181,3 +181,22 @@ def test_singular_and_plural_directories_are_ambiguous(tmp_path: Path) -> None:
     assert any("dark/ et Darks/ coexistent" in problem for problem in error.value.problems)
     with pytest.raises(AcquisitionTreeError, match="flat/ et flats/ coexistent"):
         AcquisitionTree.session_flat_dir(root / "s1")
+
+
+def test_plural_light_directories_are_sessions(tmp_path: Path) -> None:
+    """lights/ et Lights/ désignent une session, unique ou parmi d'autres."""
+    single = _tree(tmp_path / "M27", "Lights", "Darks")
+    assert AcquisitionTree.discover(single, mosaic=False).sessions == (single,)
+    root = _tree(tmp_path / "M33", "s1/lights", "s2/Lights", "s3/light")
+    assert AcquisitionTree.discover(root, mosaic=False).sessions == (
+        root / "s1", root / "s2", root / "s3")
+
+
+@pytest.mark.parametrize("layout", [("light", "Lights"), ("s1/light", "s1/lights")])
+def test_coexisting_light_directories_are_refused(
+    tmp_path: Path, layout: tuple[str, ...],
+) -> None:
+    """Deux dossiers de lights au même niveau sont ambigus : aucun n'est ignoré."""
+    root = _tree(tmp_path / "M33", *layout)
+    with pytest.raises(AcquisitionTreeError, match="coexistent"):
+        AcquisitionTree.discover(root, mosaic=False)
