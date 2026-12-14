@@ -10,6 +10,7 @@ from lib.multiband_filters import (
     FilterCatalog,
     FilterCatalogError,
     FilterDeclarationError,
+    group_sessions,
     normalize_name,
     resolve_filters,
 )
@@ -178,12 +179,14 @@ def test_unknown_cli_filter_is_refused(tmp_path: Path, catalog: FilterCatalog) -
         resolve_filters([(root, [root])], root, catalog, cli_filter="xyz")
 
 
-def test_sessions_of_one_stack_must_share_their_filter(
+def test_sessions_of_different_filters_form_separate_groups(
     tmp_path: Path, catalog: FilterCatalog,
 ) -> None:
-    """FIL-08 : filtres différents (ou absents) dans un panneau empilé ensemble."""
+    """FIL-08 : filtres différents (ou absents) dans un même panneau, sans erreur."""
     root = tmp_path / "M33"
-    s1, s2 = _declare(root / "s1", "l-extreme"), root / "s2"
+    s1, s2, s3 = _declare(root / "s1", "l-extreme"), root / "s2", _declare(root / "s3", "lextreme")
     s2.mkdir(parents=True)
-    with pytest.raises(FilterDeclarationError, match="filtres différents"):
-        resolve_filters([(root, [s1, s2])], root, catalog)
+    resolved = resolve_filters([(root, [s1, s2, s3])], root, catalog)
+    groups = group_sessions([s1, s2, s3], resolved)
+    assert [(group.suffix, group.sessions) for group in groups] == [
+        ("optolong-l-extreme", (s1, s3)), ("sans-filtre", (s2,))]

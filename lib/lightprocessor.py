@@ -177,8 +177,13 @@ class LightProcessor(ParameterizedComponent):
         dark_levels: Sequence[Path] = (),
         flat_levels: Sequence[FlatLevel] = (),
         bias_levels: Sequence[Path] = (),
+        sessions: Sequence[Path] | None = None,
     ) -> SessionProcessingResult:
         """Calibre toutes les sous-sessions d’une session et empile leurs FITS.
+
+        ``sessions`` limite le traitement et le stack à ces sous-sessions,
+        validées par la découverte (un groupe de même filtre, SPEC-002) ; par
+        défaut, toutes celles de ``session_dir``.
 
         ``dark_levels`` liste les dossiers de masters des niveaux supérieurs
         (panneau puis racine), du plus proche au plus lointain ; chaque
@@ -208,6 +213,9 @@ class LightProcessor(ParameterizedComponent):
         except ValueError as error:
             logging.error("%s", error)
             subsessions = []
+        if sessions is not None:
+            wanted = {Path(session).resolve() for session in sessions}
+            subsessions = [s for s in subsessions if Path(s).resolve() in wanted]
         result = SessionProcessingResult(
             session_dir=root,
             output_image=None,

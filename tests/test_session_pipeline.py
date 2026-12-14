@@ -995,3 +995,40 @@ def test_list_filters_needs_no_input_directory(monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['lightProcess.py', '--list-filters'])
     assert cli.main() == 0
     assert 'optolong-l-extreme' in capsys.readouterr().out
+
+
+def test_sessions_of_different_filters_are_stacked_separately(tmp_path, pipeline):
+    """FIL-08 : un stack et une sortie par filtre, sessions jamais mélangées."""
+    _, run, stack, _, calibrated = pipeline
+    root, children = make_session(tmp_path, 'field', 3)
+    (children[0] / 'filter.txt').write_text('l-pro', encoding='utf-8')
+    (children[2] / 'filter.txt').write_text('optolong-l-pro', encoding='utf-8')
+    assert run([root]) == 0
+    calls = {call.kwargs['output_path']: set(call.kwargs['args'].output_files)
+             for call in stack.call_args_list}
+    out = tmp_path / 'out'
+    assert calls == {
+        out / 'field_optolong-l-pro/01_calibration/stack_combined.fits':
+            set(calibrated[children[0]]) | set(calibrated[children[2]]),
+        out / 'field_sans-filtre/01_calibration/stack_combined.fits': set(calibrated[children[1]]),
+    }
+
+
+def test_single_filter_group_keeps_the_object_name(tmp_path, pipeline):
+    """Un seul filtre déclaré : sortie sous le nom de l'objet, sans suffixe."""
+    _, run, stack, *_ = pipeline
+    root, _ = make_session(tmp_path, 'field', 2)
+    (root / 'filter.txt').write_text('l-pro', encoding='utf-8')
+    assert run([root]) == 0
+    assert stack.call_args.kwargs['output_path'] == (
+        tmp_path / 'out/field/01_calibration/stack_combined.fits')
+
+
+def test_mosaic_filter_group_needs_two_panels(tmp_path, pipeline, caplog):
+    """Mosaïque : un groupe de filtre limité à un panneau est refusé."""
+    _, run, *_ = pipeline
+    root, panels = make_mosaic(tmp_path, [('A', 0), ('B', 0)])
+    (panels[0] / 'filter.txt').write_text('l-pro', encoding='utf-8')
+    with caplog.at_level(logging.ERROR):
+        assert run([root], '--mosaic') == 1
+    assert 'Mosaïque impossible pour le groupe de filtre' in caplog.text

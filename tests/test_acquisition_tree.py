@@ -200,3 +200,13 @@ def test_coexisting_light_directories_are_refused(
     root = _tree(tmp_path / "M33", *layout)
     with pytest.raises(AcquisitionTreeError, match="coexistent"):
         AcquisitionTree.discover(root, mosaic=False)
+
+
+def test_restricted_tree_keeps_level_directories(tmp_path: Path) -> None:
+    """Un sous-ensemble de sessions garde les dossiers de calibration de ses niveaux."""
+    root = _tree(tmp_path / "M31", "A/a1/light", "A/a2/light", "B/b1/light", "A/flat", "dark")
+    tree = AcquisitionTree.discover(root, mosaic=True)
+    subset = tree.restricted([root / "A/a2"])
+    assert [(panel.name, panel.sessions) for panel in subset.panels] == [("A", (root / "A/a2",))]
+    assert subset.panels[0].flat_dir == root / "A/flat"
+    assert subset.dark_dir == root / "dark"

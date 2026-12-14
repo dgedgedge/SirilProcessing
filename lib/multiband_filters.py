@@ -9,8 +9,9 @@ Met en œuvre les exigences FIL-01 à FIL-05 et FIL-08 de
 - un filtre se déclare par ``--filter`` ou par un fichier ``filter.txt`` placé
   dans une session, un panneau (mosaïque) ou l'objet ;
 - la résolution, faite avant tout calcul, retient la déclaration la plus proche
-  de la session, refuse un ``--filter`` qui la contredit, et refuse d'empiler
-  ensemble les sessions d'un panneau déclarées avec des filtres différents.
+  de la session et refuse un ``--filter`` qui la contredit ;
+- les sessions sont regroupées par filtre : chaque groupe est empilé et traité
+  séparément, sans jamais mélanger deux filtres dans un même stack (FIL-08).
 
 Sans aucune déclaration, aucun filtre n'est résolu : le traitement historique
 s'applique. Le mot-clé FITS ``FILTER`` n'est pas lu (pas de sélection implicite).
@@ -347,8 +348,9 @@ def resolve_filters(
     Ordre de priorité : ``--filter`` ; ``filter.txt`` de la session ; celui du
     panneau (mosaïque, si distinct de la session) ; celui de l'objet. Une
     déclaration locale remplace celle des niveaux supérieurs. ``--filter`` ne
-    doit contredire aucune déclaration applicable. Toutes les sessions d'un
-    panneau, empilées ensemble, doivent avoir le même filtre (ou aucun).
+    doit contredire aucune déclaration applicable. Des sessions d'un même
+    panneau peuvent avoir des filtres différents : ``group_sessions`` les
+    sépare ensuite.
 
     Parameters
     ----------
@@ -370,7 +372,7 @@ def resolve_filters(
     ------
     FilterDeclarationError
         Avec tous les écarts : valeur inconnue, fichier vide ou multiple,
-        conflit avec ``--filter``, filtres différents dans un même panneau.
+        conflit avec ``--filter``.
     """
     problems: list[str] = []
     declared: dict[Path, tuple[MultibandFilter | None, Path | None]] = {}
@@ -407,13 +409,55 @@ def resolve_filters(
                                            if forced is not None else None)
             else:
                 resolved[Path(session)] = ResolvedFilter(item, str(path)) if item else None
-        ids = {(resolved[Path(session)].filter.id if resolved.get(Path(session)) else None)
-               for session in sessions}
-        if len(ids) > 1:
-            listed = ", ".join(sorted(str(value) if value else "aucun" for value in ids))
-            problems.append(
-                f"{panel} : sessions déclarées avec des filtres différents ({listed}) ; "
-                "elles seraient empilées ensemble, les traiter séparément")
     if problems:
         raise FilterDeclarationError(problems)
     return resolved
+
+
+NO_FILTER_SUFFIX = "sans-filtre"
+"""Suffixe de sortie du groupe des sessions sans filtre déclaré."""
+
+
+@dataclass(frozen=True)
+class FilterGroup:
+    """Sessions d'un même filtre, empilées ensemble et séparément des autres.
+
+    Attributes
+    ----------
+    filter : MultibandFilter or None
+        Filtre commun ; ``None`` pour les sessions sans déclaration.
+    sessions : tuple of Path
+        Sessions du groupe, dans l'ordre de l'arborescence.
+    """
+
+    filter: MultibandFilter | None
+    sessions: tuple[Path, ...]
+
+    @property
+    def suffix(self) -> str:
+        """Suffixe du nom de sortie : identifiant du filtre ou ``sans-filtre``."""
+        return self.filter.id if self.filter is not None else NO_FILTER_SUFFIX
+
+
+def group_sessions(
+    sessions: Sequence[Path], resolved: Mapping[Path, ResolvedFilter | None],
+) -> list[FilterGroup]:
+    """Regroupe les sessions par filtre résolu (FIL-08).
+
+    Deux sessions ne partagent un groupe, donc un stack, que si elles ont le
+    même filtre, ou aucun. Les groupes suivent l'ordre de leur première
+    session ; les sessions gardent leur ordre.
+
+    Examples
+    --------
+    >>> group_sessions([Path("a"), Path("b")], {Path("a"): None, Path("b"): None})[0].suffix
+    'sans-filtre'
+    """
+    groups: dict[str | None, list[Path]] = {}
+    filters: dict[str | None, MultibandFilter | None] = {}
+    for session in sessions:
+        entry = resolved.get(Path(session))
+        key = entry.filter.id if entry is not None else None
+        groups.setdefault(key, []).append(Path(session))
+        filters[key] = entry.filter if entry is not None else None
+    return [FilterGroup(filters[key], tuple(members)) for key, members in groups.items()]

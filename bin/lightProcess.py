@@ -68,6 +68,7 @@ from lib.logging_utils import (
 )
 
 if TYPE_CHECKING:
+    from lib.acquisition_tree import AcquisitionTree
     from lib.mosaic import Mosaic
 
 
@@ -370,10 +371,6 @@ def _process_sessions(
     Retourne 0 si toutes les opérations requises réussissent, 1 sinon.
     Les exceptions non traitées remontent vers main et libèrent son contexte.
     """
-    from lib.lightprocessor import FlatLevel, LightProcessor
-    from lib.light_stacking import SessionStackingProcessor
-    from lib.postprocess import PostProcessingProcessor
-    from lib.siril import Siril
 
     # Définition des répertoires par défaut
     if not args.output_dir:
@@ -397,10 +394,9 @@ def _process_sessions(
     except ValueError as error:
         logging.error("%s", error)
         return 1
-    input_roots = [panel.path for panel in tree.panels]
     # Filtre de chaque session, résolu et validé avant tout calcul (SPEC-002).
     from lib.multiband_filters import (
-        R_GB_EXTRACTION_STRATEGY, FilterCatalog, resolve_filters)
+        R_GB_EXTRACTION_STRATEGY, FilterCatalog, group_sessions, resolve_filters)
     try:
         session_filters = resolve_filters(
             [(panel.path, panel.sessions) for panel in tree.panels], tree.root,
@@ -426,10 +422,55 @@ def _process_sessions(
             "Extraction R/GB des filtres étroits pas encore mise en œuvre "
             "(SPEC-002 en cours) : traitement refusé plutôt qu'un RGB non annoncé")
         return 1
-    args.session_filters = session_filters
+    groups = group_sessions(tree.sessions, session_filters)
+    if len(groups) == 1:
+        args.session_filters = session_filters
+        return _process_tree(args, config, mosaic_processor, tree, output_base_dir,
+                             work_base_dir)
+    # FIL-08 : un filtre par stack ; chaque groupe est un objet de sortie distinct.
+    logging.info(
+        "Sessions de %d filtres différents : empilements et sorties séparés (%s)",
+        len(groups), ", ".join(group.suffix for group in groups))
+    statuses = []
+    for group in groups:
+        log_section(f"Groupe de filtre {group.suffix} : {len(group.sessions)} session(s)")
+        group_args = argparse.Namespace(**vars(args))
+        group_args.session_filters = {
+            session: session_filters[session] for session in group.sessions}
+        statuses.append(_process_tree(
+            group_args, config, mosaic_processor, tree.restricted(group.sessions),
+            output_base_dir, work_base_dir, suffix=group.suffix))
+    return max(statuses)
+
+
+def _process_tree(
+    args: argparse.Namespace, config: Config, mosaic_processor: Mosaic,
+    tree: AcquisitionTree, output_base_dir: Path, work_base_dir: Path,
+    suffix: str | None = None,
+) -> int:
+    """Traite les sessions d'une arborescence validée jusqu'au rendu final.
+
+    ``tree`` peut être restreint aux sessions d'un même filtre ; ``suffix``
+    (identifiant du filtre ou ``sans-filtre``) est alors ajouté au nom de sortie
+    de l'objet, pour que chaque filtre ait ses stacks et son rendu. Retourne
+    0 si toutes les opérations requises réussissent, 1 sinon.
+    """
+    from lib.lightprocessor import FlatLevel, LightProcessor
+    from lib.light_stacking import SessionStackingProcessor
+    from lib.postprocess import PostProcessingProcessor
+    from lib.siril import Siril
+
+    if args.create_mosaic and len(tree.panels) < 2:
+        logging.error(
+            "Mosaïque impossible pour le groupe de filtre %s : %d panneau(x) seulement",
+            suffix, len(tree.panels))
+        return 1
+    input_roots = [panel.path for panel in tree.panels]
     # Le répertoire d'entrée nomme la sortie, sauf nom court explicite.
     object_name = (tree.root.name if args.output_name is None
                    else args.output_name)
+    if suffix is not None:
+        object_name = f"{object_name}_{suffix}"
     if object_name in ("", ".", "..") or any(c in object_name for c in '/\\\n\r\x00"'):
         logging.error("Nom de sortie incompatible avec un nom de répertoire : %r", object_name)
         return 1
@@ -591,6 +632,7 @@ def _process_sessions(
             dark_levels=dark_levels,
             flat_levels=flat_levels,
             bias_levels=bias_levels,
+            sessions=panel.sessions,
         )
         calibration_results.append(dict(
             source=str(root_dir.resolve()), directory=str(panel_args.calibration_output_dir),
