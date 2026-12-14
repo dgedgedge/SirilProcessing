@@ -49,9 +49,8 @@ non contigus, erreur fatale du repli, résolution finale sans retournement et
 conservation du stack en cas d'échec. Les tests de calibration vérifient aussi
 que la sélection précède l'astrométrie et que le stack précède le solveur final.
 Avec `SIRIL_API_INTEGRATION=1`, `test_siril_api_integration.py` vérifie le repli
-réel sur des étoiles synthétiques. Son test de succès SIP reçoit deux poses
-réelles via `SIRIL_ASTROMETRY_IMAGES` (liste JSON de chemins), travaille sur
-des copies, vérifie `seqapplyreg` et contrôle les empreintes des sources.
+réel sur des étoiles synthétiques. Le succès SIP sur des poses réelles n'est
+pas couvert : le dépôt n'en contient pas.
 
 `test_stack_coverage.py` couvre le recadrage du stack à la zone couverte par
 toutes les poses : union des bords vides de plusieurs poses, ligne vide
@@ -150,6 +149,9 @@ Pour une exécution simple sans ce contrôle supplémentaire :
 | Boucle solaire : centrage, corrections et sélection vide | `test_solar_eclipse_sequence.py` |
 | Qualité astrophotographique, chaînes et GraXpert | `test_restoration_quality.py`, `test_restoration_chains.py`, `test_restoration_summary.py`, `test_graxpert.py`, `test_restoration.py` |
 | Mosaïque : noms, entrées, préparation et script généré | `test_mosaic.py`, `test_mosaic_validation.py`, `test_integrated_script.py`, `test_simplified_mosaic.py` |
+| Structure d'entrée imposée : racine, panneaux, sessions, dossiers dark/flat | `test_acquisition_tree.py` |
+| SPEC-001 : compatibilité thermique des darks, métadonnées et répartition des lights | `test_dark_thermal.py` |
+| Exécution ordonnée de calculs indépendants (processus, threads, série) | `test_parallel_tasks.py` |
 | Configuration, lancement et journaux Siril | `test_siril_validation.py` |
 | Génération et navigation HTML, titres uniques et ancres du monofichier | `test_docs_html.py` |
 | Synthèse de non-régression | `test_regression_summary.py` |
@@ -530,7 +532,6 @@ dédoublonnage des chemins, la séparation des contrôles locaux et finaux, les
 valeurs absentes, zéro et False, la conservation des alertes non bloquantes,
 l'échappement HTML et la neutralisation des formules CSV, la précision numérique,
 les écritures concurrentes et le code de retour en cas d'export partiel.
-Les essais réels lisent des rapports existants et n'exécutent aucun moteur IA.
 
 `test_restoration_report_storage.py` vérifie le format synthétique v2, la
 conservation des mesures détaillées, l'absence de mutation du cache, les
@@ -579,8 +580,7 @@ contraste et du CNR, la protection contre une solution artificiellement noire,
 le budget de visibilité initiale des images linéaires et le repli en absence
 de segmentation fiable. Il contrôle aussi le maintien de la garde de nouvelle
 bosse sombre malgré un bonus de signal faible et la limitation des écarts de
-courbure aux pentes descendantes. Les essais réels sur grille et les recherches
-GHS complètes sont distingués dans les comptes rendus.
+courbure aux pentes descendantes.
 
 `test_aberration_stage.py` vérifie le déclenchement optique avant restauration,
 les gains appariés de rondeur/FWHM au centre et aux bords, le refus des

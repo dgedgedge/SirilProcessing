@@ -4,26 +4,28 @@
 
 Étape du processus : [02 — mosaïque](../../process/02_mosaic.md).
 
-`--mosaic` demande une mosaïque à la suite des traitements des sessions.
-Il faut au moins deux sessions fournies en paramètre et deux résultats de
-stacking disponibles pour lancer cette étape. Plusieurs sous-sessions d’une
-seule session ne constituent pas plusieurs entrées de mosaïque.
+`--mosaic` demande une mosaïque à la suite des stacks des panneaux. Le
+répertoire fourni contient alors au moins deux panneaux,
+`<objet>/<panneau>/<session>/light` (voir [la structure d’entrée](SESSIONS.md)),
+et deux résultats de stacking doivent être disponibles pour lancer cette étape.
+Plusieurs sessions d’un même panneau ne constituent pas plusieurs entrées de
+mosaïque : elles sont empilées ensemble.
 
 ```bash
-./bin/lightProcess.sh /chemin/champ_nord /chemin/champ_sud --mosaic --mosaic-name champ
+./bin/lightProcess.sh /chemin/champ --mosaic
 ```
 
 ## Entrées et nom
 
-Le script collecte **un résultat de stacking par session**, créé pendant
+Le script collecte **un résultat de stacking par panneau**, créé pendant
 l’exécution ou réutilisé depuis le cache. Aucune pose calibrée individuelle
-n’est ajoutée. Une session dont le stacking échoue ne contribue pas à la
+n’est ajoutée. Un panneau dont le stacking échoue ne contribue pas à la
 mosaïque ; les autres résultats restent utilisables s’ils sont au moins deux.
 Un échec de stacking ou de mosaïque est signalé par un code de retour non nul.
 
-`--mosaic-name` fixe le nom. Sinon, le script cherche un préfixe commun aux
-sessions ayant un résultat de stacking, puis un mot commun suffisamment long. Un nom automatique de moins
-de trois caractères n’est pas accepté.
+Le nom de la mosaïque est celui du répertoire fourni, ou la valeur de
+[`--output-name`](OPTIONS.md#nom-de-sortie), qui nomme aussi le répertoire
+principal des résultats.
 
 ## Recadrage automatique et conservation de la mosaïque complète
 
@@ -87,8 +89,7 @@ Si aucune zone valide n’existe, le traitement signale un échec et conserve le
 Pour désactiver le recadrage :
 
 ```bash
-./bin/lightProcess.sh /chemin/champ_nord /chemin/champ_sud \
-  --mosaic --mosaic-name champ --no-mosaic-crop
+./bin/lightProcess.sh /chemin/champ --mosaic --no-mosaic-crop
 ```
 
 Dans ce cas, l’API `Mosaic` retourne `image_uncropped.fits` ;
@@ -109,7 +110,7 @@ stack r_mosaic_ rej 3 3 -norm=addscale -output_norm -rgb_equal -maximize -overla
 ```
 
 Ce parcours est propre à la mosaïque. Les commandes et critères du
-[stack final de session](treatments/STACKING.md) sont documentés séparément.
+[stack final d’un panneau](treatments/STACKING.md) sont documentés séparément.
 Le mode simulation ne lance pas la création de mosaïque. L’exécution effective
 journalise les fichiers d’entrée, le résultat et les erreurs rencontrées.
 
@@ -134,8 +135,8 @@ Le rapport indique `gradient_enabled` et contient une liste `gradient_results`
 vide lorsque cette étape est désactivée. Aucun rapport de gradient n'est alors créé.
 
 Avec `lightProcess --mosaic`, le nom est résolu avant toute calibration.
-La racine de sortie est `<output>/<mosaic_name>/` : les panneaux sont sous
-`01_calibration/part_XX`, et les gradients, calculs d'assemblage et rapports
+La racine de sortie est `<output>/<nom>/` : les panneaux sont sous
+`01_calibration/<panneau>`, du nom de leur répertoire, et les gradients, calculs d'assemblage et rapports
 sont sous `02_mosaic`. La base `--output` est respectée en mosaïque aussi.
 Les temporaires de calibration restent sous la base `--work-dir` avec la même
 numérotation. Le relais `02_mosaic/image.fits` est matérialisé même lorsque
@@ -214,7 +215,7 @@ L’implémentation du projet utilise NumPy/SciPy et n’ajoute pas de dépendan
 
 Chaque panneau conserve son FITS `<index>_gradient_…_gradient_corrected.fits`,
 son rapport `<index>_gradient.json` et son aperçu `…_measurement_points.png` dans
-`<output>/<mosaic_name>/02_mosaic/`. L’aperçu du mode `background` distingue :
+`<output>/<nom>/02_mosaic/`. L’aperçu du mode `background` distingue :
 
 | Repère | Interprétation |
 |---|---|
@@ -234,7 +235,7 @@ Les symboles indiquent les **centres des mesures**, pas les dimensions des
 régions analysées. Le calcul du fond utilise une petite région autour du centre ;
 agrandir les repères ne change ni les échantillons ni la correction.
 
-Pour M31, les croix orange sont attendues sur la galaxie et ses extensions,
+Pour une grande galaxie, les croix orange sont attendues sur la galaxie et ses extensions,
 les cercles verts dans le fond environnant, et les points cyan dans les
 recouvrements. Des cercles verts sur une extension visible de la galaxie
 justifient de vérifier la sélection et, si nécessaire, de fournir un masque.
@@ -259,12 +260,10 @@ pas une mesure indépendante de préservation du flux de la galaxie.
 
 ```bash
 # Nouvelle correction du fond de chaque panneau, avec préparation des jonctions.
-./bin/lightProcess.sh /chemin/champ_nord /chemin/champ_sud \
-  --mosaic --mosaic-name champ --mosaic-gradient-mode background
+./bin/lightProcess.sh /chemin/champ --mosaic --mosaic-gradient-mode background
 
 # Ancien ajustement relatif, sans correction absolue du fond des panneaux.
-./bin/lightProcess.sh /chemin/champ_nord /chemin/champ_sud \
-  --mosaic --mosaic-name champ --mosaic-gradient-mode relative
+./bin/lightProcess.sh /chemin/champ --mosaic --mosaic-gradient-mode relative
 ```
 
 Le mode `relative` ne mesure que les différences de signal aux mêmes positions
@@ -280,30 +279,31 @@ nettoyage et transmis à l’assemblage via `output_image`. L’appel direct
 historique à `create_mosaic()` effectue l’assemblage puis le recadrage,
 sans correction préalable du gradient.
 
-Les paramètres parsés `mosaic_name`, `output_dir`, `work_dir`, `siril_path` et
-`siril_mode` sont consommés par la classe ; les paramètres du constructeur
+Les paramètres `mosaic_name`, `output_dir`, `work_dir`, `siril_path` et
+`siril_mode` reçus dans `args` sont consommés par la classe ; les paramètres du constructeur
 restent les valeurs de repli. Seuls les sous-dossiers temporaires `input` et
 `output` sont nettoyés après l’appel, même en cas d’échec Siril, sauf avec
 `keep_intermediate=True`. Le répertoire nommé de la mosaïque reste présent.
 
-Le script `lightProcess.py` calcule lui-même le nom automatique à partir des
-répertoires de session avec `calculate_common_basename`.
+`mosaic_name` n’est pas une option de ligne de commande : `lightProcess.py`
+le renseigne avec le nom de sortie (`--output-name`, ou le nom du répertoire
+fourni).
 
-`lightProcess.py` instancie `Mosaic()` et lui délègue la déclaration de
-`--mosaic-name` via `Config.register(Mosaic, parser)`. Cette unique classe
+`lightProcess.py` instancie `Mosaic()` et lui délègue la déclaration de ses
+options via `Config.register(Mosaic, parser)`. Cette unique classe
 expose par défaut les options communes ; les panneaux sont fournis par
 le pipeline. Après le
 stacking, il configure la mosaïque avec `set_from_args(args)`, puis appelle
 `post_process()` sans repasser les paramètres :
 le premier stack est `input_path`, les autres sont `args.mosaic_inputs`.
-Le nom calculé est transmis dans `args.mosaic_name`. Le rapport JSON est écrit
+Le nom de sortie est transmis dans `args.mosaic_name`. Le rapport JSON est écrit
 dans `<output>/<nom>/02_mosaic/mosaic.json`, à côté du relais linéaire.
 
 Pour un usage autonome ou dans une séquence de processeurs, l’option
 `--mosaic-inputs FITS [FITS ...]` remplace les panneaux du constructeur pour
 cet appel. Elle est exposée en appelant
 `Mosaic.add_arguments(parser, include_inputs=True)` ; l'appel sans cette option,
-utilisé par `lightProcess`, reçoit exclusivement les stacks de sessions.
+utilisé par `lightProcess`, reçoit exclusivement les stacks des panneaux.
 En Python, `input_files` au constructeur ou `mosaic_inputs` dans le Namespace
 permettent de fournir les panneaux sans cette option CLI.
 Les chemins sont dédupliqués et au moins deux images

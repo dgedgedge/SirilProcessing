@@ -38,6 +38,10 @@ SLOPE_SCALE_FLOOR = .2
 GROUP_POPULATION = 32
 MAX_GROUP_BINS = 4
 GRID_POINTS = 61
+# Fin de la fenêtre où la forme est mesurée et comparée. Le support et le
+# niveau à 0,8 restent mesurés jusqu'à 0,875 : les hautes lumières au-delà
+# de 0,8 sont gardées par la saturation et la couleur, pas par la forme.
+SHAPE_WINDOW_END = .8
 SLOPE_REGIONS = 6
 MIN_PIECE_POINTS = 5
 MAX_PIECES = 6
@@ -383,7 +387,10 @@ def piecewise_histogram_profile(
     x, y, populations = np.asarray(nodes).T
     from scipy.interpolate import make_smoothing_spline
     spline = make_smoothing_spline(x, y, w=populations/(populations+16), lam=smoothing)
-    grid = np.linspace(x[0], x[-1], GRID_POINTS)
+    shape_end = min(float(x[-1]), SHAPE_WINDOW_END)
+    if shape_end - x[0] < .1:
+        shape_end = float(x[-1])
+    grid = np.linspace(x[0], shape_end, GRID_POINTS)
     smooth = spline(grid)
     pieces = _pieces(grid, smooth, tolerance)
     drop = float(np.mean(smooth[:3])-np.mean(smooth[-3:]))
@@ -401,7 +408,8 @@ def piecewise_histogram_profile(
     covered = bool(x[0] <= .8 <= x[-1])
     shape = dict(x=grid.tolist(), log_density=smooth.tolist(), drop_dex=drop,
                  region_slopes=slopes.tolist(), slope_sequence=sequence,
-                 smoothing=smoothing, nodes=len(nodes), reference_fixed=True)
+                 smoothing=smoothing, nodes=len(nodes), reference_fixed=True,
+                 window_end=shape_end)
     measurable = bool(pieces and drop >= MIN_SHAPE_DROP_DEX)
     result.update(measurable=measurable, line_start=float(x[0]),
                   line_end=float(x[-1]), line_span=float(x[-1]-x[0]),

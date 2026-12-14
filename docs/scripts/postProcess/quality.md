@@ -438,19 +438,8 @@ trois calculs distincts ; la netteté était sous le seuil de 2 %. Le diagnostic
 diffus restait UNKNOWN sur cet essai. Cela valide l’intégration, pas les seuils
 sur l’ensemble des objets ni une calibration astrophysique générale du débruitage GraXpert natif.
 
-La segmentation version 3 a aussi été vérifiée sur les images après photométrie
-de M31 et M33 et les candidats de débruitage déjà enregistrés. Elle retient
-4 265 tuiles sur M31 (63,8 % de pixels de ciel) et 1 324 sur M33 (68,1 %),
-dans les quatre quadrants. Ces effectifs décrivent les tuiles disponibles ;
-les mesures qui suivent ont utilisé l'évaluation exhaustive, reproductible avec
-`--quality-max-noise-tiles 0`. Sur M31, les baisses de dispersion du pire canal
-sont d’environ 12,4 % pour Clarity, 21,1 % pour Siril et 41,9 % pour GraXpert.
-Sur M33, elles sont d’environ 10,2 %, 35,3 % et 44,0 %. Les contrôles locaux
-publiés précédemment deviennent admissibles avec ces mesures de bruit.
-Cette vérification remesure les candidats existants ; elle valide la correction
-de sélection du ciel, avec les cas synthétiques de protection du signal diffus.
-La comparaison complète des nouvelles associations reste à exécuter lors du
-prochain traitement des images réelles ; la préservation de tous les halos
+La sélection du ciel de la segmentation version 3 est couverte par les cas
+synthétiques de protection du signal diffus. La préservation de tous les halos
 faibles exige une calibration astrophysique plus large.
 
 Le contrôle diffus utilise une [sélection fixe par tailles et positions](diffuse-regions.md)

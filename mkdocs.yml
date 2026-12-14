@@ -38,7 +38,7 @@ nav:
           - Présentation: docs/scripts/lightProcess/README.md
           - Manuel d’utilisation: docs/scripts/lightProcess/GUIDE.md
           - Options: docs/scripts/lightProcess/OPTIONS.md
-          - Sessions et entrées: docs/scripts/lightProcess/SESSIONS.md
+          - Structure d’entrée: docs/scripts/lightProcess/SESSIONS.md
           - Traitements détaillés:
               - Parcours complet: docs/scripts/lightProcess/treatments/README.md
               - Calibration: docs/scripts/lightProcess/treatments/CALIBRATION.md
@@ -136,6 +136,9 @@ nav:
           - Compatibilité et mesures: docs/agents/COMPATIBILITY.md
       - Outils, données et licences: docs/THIRD_PARTY.md
       - Tests: tests/README.md
+  - 6. Spécifications:
+      - Sommaire des spécifications: docs/specifications/README.md
+      - SPEC-001 Compatibilité thermique des darks: docs/specifications/SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md
 theme:
   name: readthedocs
   locale: fr

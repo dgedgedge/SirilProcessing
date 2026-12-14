@@ -12,6 +12,18 @@
 - Visualiseurs KStars utilisables sans Siril ; dépendances dans
   `requirements-analyze.txt`.
 
+## Images de travail et notes des agents
+
+- Les acquisitions traitées par `tmp/test_all.sh` (sources sous
+  `../sirilHome_FichiersOri/`, résultats sous `/siril/sirilHome/`) servent à
+  l'analyse et à l'amélioration des traitements. Elles ne sont jamais citées
+  dans la documentation ou le code suivis par Git (ni nom de cible, ni chemin,
+  ni constat chiffré daté), ni lues par les tests suivis : ceux-ci utilisent des
+  données synthétiques ou les copies d'exemple de `imagesExample/`.
+- Notes, analyses, constats chiffrés et contrôles qui dépendent de ces images :
+  dans `/siril/sirilHome/notes_agents/`, exception à la règle des fichiers
+  temporaires dans `tmp/`. Son `README.md` en décrit le contenu ; le compléter.
+
 ## Contrainte du rendu de la couche étoiles
 
 - Dans la branche d'étirement de la couche étoiles (`StarStretchProcessor` /

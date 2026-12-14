@@ -103,7 +103,7 @@ Préciser les profils rend l’exécution reproductible d’une installation à 
 Ces options peuvent être mémorisées dans la configuration du projet avec `-S`.
 
 Pour une Ares-C Pro (Sony IMX533), sans filtre supplémentaire, sur une image
-RGB linéaire de M33 possédant déjà un WCS, les options vérifiées sont :
+RGB linéaire de galaxie possédant déjà un WCS, les options sont :
 
 ```text
 --photometry-osc-sensor "Sony IMX533"
@@ -111,11 +111,8 @@ RGB linéaire de M33 possédant déjà un WCS, les options vérifiées sont :
 --photometry-white-reference "Average Spiral Galaxy"
 ```
 
-Cette combinaison a été exécutée avec Siril 1.4.4 sur M33 : SPCC a utilisé
-Gaia DR3 `xp_sampled` et trouvé une solution avec 370 étoiles après une nouvelle
-résolution astrométrique Gaia et un retournement vertical. Ce contrôle
-valide cette configuration ; il ne garantit pas la qualité d’un autre champ
-ou d’une image déjà étirée. La saturation, un mauvais profil ou un nombre
+Ces profils ne garantissent pas la qualité de l'étalonnage d'un champ
+particulier ni d'une image déjà étirée. La saturation, un mauvais profil ou un nombre
 insuffisant d’étoiles exploitables peuvent dégrader ou empêcher l’étalonnage.
 
 ## Orientation et audit
@@ -123,7 +120,6 @@ insuffisant d’étoiles exploitables peuvent dégrader ou empêcher l’étalon
 Le post-traitement refait l’astrométrie et autorise Siril à retourner l’image
 à chaque exécution de l’étape, comme une nouvelle résolution dans l’interface. Le retournement
 est décidé par Siril selon la solution, et n’est pas appliqué systématiquement.
-Sur M33, ce comportement produit un retournement vertical.
 Avec `--photometry-noflip`, Siril ne retourne pas l’image lors de la résolution.
 Cette option conserve le sens des pixels ; elle n’effectue pas de rotation vers le nord. SPCC agit sur les couleurs.
 

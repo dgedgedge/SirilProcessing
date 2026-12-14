@@ -99,9 +99,9 @@ Pour une mosaïque :
 ```text
 Mosaïque : 3 panneaux
 Images empilées par panneau (retenues/total) :
-P1 · M_31-Part_1 : 8/10 | Température : -15 °C | Gain : 100 | Offset : 20
-P2 · M_31-Part_2 : 8/10 | Température : -10 °C | Gain : 200 | Offset : 30
-P3 · M_31-Part_3 : 5/10
+P1 · nord : 8/10 | Température : -15 °C | Gain : 100 | Offset : 20
+P2 · centre : 8/10 | Température : -10 °C | Gain : 200 | Offset : 30
+P3 · sud : 5/10
 ```
 
 `xx/yy` signifie **poses indépendantes effectivement retenues / poses
@@ -236,8 +236,7 @@ Il vérifie que les compteurs viennent du stack initial même lorsque le FITS
 rendu ne porte pas ces informations. `test_stacking_annotation.py` couvre les
 comptes indépendants des pondérations, l'ordre des panneaux, les rapports
 absents/incohérents/périmés et les listes répétées ou trop volumineuses.
-Les exemples 164/313 et 8/10, 8/10, 5/10 ont été vérifiés dans les rapports
-existants M33 et M31 ; aucun nom d'objet n'intervient dans le calcul.
+Aucun nom d'objet n'intervient dans le calcul.
 
 
 `tests/test_annotation_catalog.py` vérifie les identifiants de M31/M32/M110,

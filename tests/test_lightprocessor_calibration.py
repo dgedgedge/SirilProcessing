@@ -1,7 +1,6 @@
 from lib.siril_api import format_commands as _format_commands, SirilCommand as _SirilCommand
 import argparse
 from argparse import Namespace
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -22,14 +21,6 @@ from lib.lightprocessor import LightProcessor
 from lib.light_stacking import SessionStackingProcessor
 from lib.processor import processor
 
-_light_process_spec = importlib.util.spec_from_file_location(
-    "light_process_cli_tests",
-    Path(__file__).parents[1] / "bin" / "lightProcess.py",
-)
-assert _light_process_spec is not None and _light_process_spec.loader is not None
-_light_process_cli = importlib.util.module_from_spec(_light_process_spec)
-_light_process_spec.loader.exec_module(_light_process_cli)
-discover_session_roots = _light_process_cli.discover_session_roots
 
 
 def _write_fits_frame(path, image_type, exptime=180.0, temperature=-10.0, gain=125.0):
@@ -46,19 +37,20 @@ def _write_fits_frame(path, image_type, exptime=180.0, temperature=-10.0, gain=1
     fits.PrimaryHDU(data=data, header=header).writeto(path, overwrite=True)
 
 
-def test_discover_session_roots(tmp_path):
-    target_root = tmp_path / "target"
-    session_a = target_root / "session_a"
-    session_b = target_root / "session_b"
-    session_c = target_root / "ignore_me"
+def _qualify(path: Path, minimum: float | None = None, maximum: float | None = None,
+             count: int = 2) -> Path:
+    """Ajoute à un master les métadonnées thermiques de SPEC-001 (EXG-020).
 
-    (session_a / "light").mkdir(parents=True)
-    (session_b / "Light").mkdir(parents=True)
-    session_c.mkdir(parents=True)
-
-    discovered = discover_session_roots(target_root)
-
-    assert discovered == [session_a, session_b]
+    Sans bornes, les darks contributeurs sont tous à ``CCD-TEMP``.
+    """
+    with fits.open(path, mode="update") as hdus:
+        header = hdus[0].header
+        temperature = header["CCD-TEMP"]
+        header["TEMPSCHV"] = 1
+        header["TEMPMIN"] = temperature if minimum is None else minimum
+        header["TEMPMAX"] = temperature if maximum is None else maximum
+        header["NDARKS"] = count
+    return path
 
 
 def test_flat_calibration_uses_dark_only():
@@ -231,21 +223,6 @@ def test_master_flat_processor_rejects_empty_sequence(tmp_path):
     siril.run_commands.assert_not_called()
 
 
-def test_discover_session_roots_for_target_with_multiple_sessions(tmp_path):
-    target_root = tmp_path / "M_33"
-    session_01 = target_root / "session_01"
-    session_02 = target_root / "session_02"
-    notes_dir = target_root / "notes"
-
-    (session_01 / "light").mkdir(parents=True)
-    (session_02 / "Light").mkdir(parents=True)
-    notes_dir.mkdir()
-
-    discovered = discover_session_roots(target_root)
-
-    assert discovered == [session_01, session_02]
-
-
 def test_generate_siril_script_rebuilds_calibrated_sequence(tmp_path):
     calibration = SequenceCalibrationProcessor(
         Mock(),
@@ -343,7 +320,7 @@ def test_light_process_wrapper_runs_dry_run_pipeline(
     disable_flats: bool,
 ) -> None:
     """Le lanceur simule la calibration avec ou sans les flats présents."""
-    session_dir = tmp_path / "M_33" / "20260913_e180"
+    session_dir = tmp_path / "M33" / "20260101_e180"
     light_dir = session_dir / "light"
     light_dir.mkdir(parents=True)
     _write_fits_frame(light_dir / "light_001.fit", "Light")
@@ -354,6 +331,7 @@ def test_light_process_wrapper_runs_dry_run_pipeline(
     dark_lib = tmp_path / "dark_lib"
     dark_lib.mkdir()
     _write_fits_frame(dark_lib / "master_dark.fit", "dark")
+    _qualify(dark_lib / "master_dark.fit")
 
     command = [
         str(light_process_sh),
@@ -391,7 +369,7 @@ def test_light_process_wrapper_runs_dry_run_pipeline(
         assert 'Création du master flat' not in output
     assert not list((tmp_path / 'out').rglob('calibration_settings.json'))
 
-    session_log = tmp_path / "work" / "20260913_e180" / "01_calibration" / "01_session" / "20260913_e180" / "20260913_e180_lightProcess.log"
+    session_log = tmp_path / "work" / "20260101_e180" / "01_calibration" / "01_session" / "20260101_e180" / "20260101_e180_lightProcess.log"
     assert session_log.exists()
     assert "Début du traitement de la sous-session" in session_log.read_text(encoding="utf-8")
 
@@ -938,9 +916,23 @@ def test_direct_stack_sequence_preserves_sources(
     assert {source: source.read_bytes() for source in sources} == before
 
 
+def _session_master(treatment: LightProcessor, dark: Path) -> Path:
+    """Copie de master attendue pour un dark seul dans son groupe."""
+    from lib.fits_info import FitsInfo
+
+    key = FitsInfo(str(dark)).group_key(treatment.calibration_processor.temp_precision)
+    return treatment.session_master_dark_dir / f"{key}.fit"
+
+
 @pytest.mark.parametrize("directory_name", ["dark", "Dark"])
-def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) -> None:
-    """Le fichier local compatible suffit sans bibliothèque et reste intact."""
+def test_single_local_dark_without_library(
+    tmp_path: Path, directory_name: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un dark seul dans son groupe devient master de session ; la source reste intacte.
+
+    La copie reçoit les métadonnées thermiques de son unique contributeur.
+    """
+    caplog.set_level("INFO")
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -960,7 +952,15 @@ def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) 
         tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
         calibration_processor=calibration,
     )
-    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == dark
+    expected = _session_master(treatment, dark)
+    assert treatment.build_session_master_darks() == [expected]
+    log = tmp_path / "work" / "dark_process" / "master_dark.log"
+    assert "Pose dark unique retenue comme master" in log.read_text(encoding="utf-8")
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == expected
+    with fits.open(expected) as copied, fits.open(dark) as source:
+        assert np.array_equal(copied[0].data, source[0].data)
+        header = copied[0].header
+    assert (header["TEMPMIN"], header["TEMPMAX"], header["NDARKS"]) == (-10.0, -10.0, 1)
     assert dark.read_bytes() == original
 
 
@@ -973,7 +973,11 @@ def test_single_local_dark_without_library(tmp_path: Path, directory_name: str) 
 def test_local_dark_selection_and_library_fallback(
     tmp_path: Path, local_case: str,
 ) -> None:
-    """Le candidat local est prioritaire seulement s'il est unique et compatible."""
+    """Le master de session est prioritaire seulement s'il est compatible.
+
+    Les fichiers non FITS ou d'un autre type sont ignorés à la compilation ;
+    un master incompatible laisse la place à la bibliothèque.
+    """
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -1017,6 +1021,7 @@ def test_local_dark_selection_and_library_fallback(
     library.mkdir()
     master = library / "master.fit"
     _write_fits_frame(master, "Dark")
+    _qualify(master)
     calibration = SequenceCalibrationProcessor(
         Mock(), tmp_path / "work", dark_library_path=str(library),
         args=Namespace(no_dark=local_case == "disabled", temperature_precision=0.5),
@@ -1025,8 +1030,10 @@ def test_local_dark_selection_and_library_fallback(
         tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
         calibration_processor=calibration,
     )
+    treatment.build_session_master_darks()
     expected = (
-        dark if local_case in ("matching", "gain_lower", "gain_higher")
+        _session_master(treatment, dark)
+        if local_case in ("matching", "gain_lower", "gain_higher", "multiple")
         else master
     )
     if local_case == "disabled":
@@ -1046,6 +1053,7 @@ def test_missing_dark_warning_reports_offset(tmp_path: Path, caplog) -> None:
     library = tmp_path / "library"
     library.mkdir()
     _write_fits_frame(library / "master.fit", "Dark")
+    _qualify(library / "master.fit")
     with fits.open(library / "master.fit", mode="update") as hdus:
         hdus[0].header["OFFSET"] = 35
     calibration = SequenceCalibrationProcessor(
@@ -1072,7 +1080,7 @@ def _legacy_calibrated_dir(root: Path, offsets: list[object]) -> tuple[Path, Pat
         hdul[0].header["OFFSET"] = 35
     current_key = FitsInfo(str(reference)).group_key()
     reference.unlink()
-    legacy = root / f"20260913_e180_{legacy_key}_calibrated"
+    legacy = root / f"20260101_e180_{legacy_key}_calibrated"
     legacy.mkdir()
     for index, offset in enumerate(offsets, 1):
         path = legacy / f"pp_light_{legacy_key}_{index:05d}.fit"
@@ -1080,7 +1088,7 @@ def _legacy_calibrated_dir(root: Path, offsets: list[object]) -> tuple[Path, Pat
         if offset is not None:
             with fits.open(path, mode="update") as hdul:
                 hdul[0].header["OFFSET"] = offset
-    return legacy, root / f"20260913_e180_{current_key}_calibrated"
+    return legacy, root / f"20260101_e180_{current_key}_calibrated"
 
 
 def test_legacy_calibrated_dir_takes_the_offset_key(tmp_path: Path) -> None:
@@ -1117,7 +1125,7 @@ def test_legacy_calibrated_dir_is_set_aside_without_deletion(tmp_path: Path, cas
 def test_calibrated_dir_without_offset_keeps_its_name(tmp_path: Path) -> None:
     """Sans OFFSET dans les poses, la clé actuelle est déjà celle du dossier."""
     legacy, _ = _legacy_calibrated_dir(tmp_path / "out", [None])
-    empty = tmp_path / "out" / "20260913_e180_X_T-10.0_E180_G125_B1x1_calibrated"
+    empty = tmp_path / "out" / "20260101_e180_X_T-10.0_E180_G125_B1x1_calibrated"
     empty.mkdir()
 
     assert SequenceCalibrationProcessor.normalize_calibrated_dir_names(tmp_path / "out") == []
@@ -1131,13 +1139,14 @@ def test_light_process_plans_legacy_calibrated_dir_rename(
     light_process_env: dict[str, str],
 ) -> None:
     """Le traitement d'une session renomme l'ancien dossier avant la calibration."""
-    session_dir = tmp_path / "M_33" / "20260913_e180"
+    session_dir = tmp_path / "M33" / "20260101_e180"
     (session_dir / "light").mkdir(parents=True)
     _write_fits_frame(session_dir / "light" / "light_001.fit", "Light")
     dark_lib = tmp_path / "dark_lib"
     dark_lib.mkdir()
     _write_fits_frame(dark_lib / "master_dark.fit", "dark")
-    output = tmp_path / "out" / "20260913_e180" / "01_calibration" / "01_session" / "20260913_e180"
+    _qualify(dark_lib / "master_dark.fit")
+    output = tmp_path / "out" / "20260101_e180" / "01_calibration" / "01_session" / "20260101_e180"
     legacy, expected = _legacy_calibrated_dir(output, [35])
 
     result = subprocess.run(
@@ -1159,8 +1168,8 @@ def test_renamed_calibrated_dir_is_reusable(tmp_path: Path, with_sequence: bool)
     """Poses et séquence prennent le préfixe de la nouvelle clé : la réutilisation les trouve."""
     from lib.siril import SirilSequence
     legacy, expected = _legacy_calibrated_dir(tmp_path / "out", [35, 35])
-    legacy_key = legacy.name.removeprefix("20260913_e180_").removesuffix("_calibrated")
-    current_key = expected.name.removeprefix("20260913_e180_").removesuffix("_calibrated")
+    legacy_key = legacy.name.removeprefix("20260101_e180_").removesuffix("_calibrated")
+    current_key = expected.name.removeprefix("20260101_e180_").removesuffix("_calibrated")
     if with_sequence:
         sequence = SequenceCalibrationProcessor.save_calibrated_sequence(f"light_{legacy_key}", legacy)
         stored = SirilSequence.read(sequence)
@@ -1188,10 +1197,10 @@ def test_light_process_refuses_invalid_rejection_before_purging_target(
     light_process_env: dict[str, str],
 ) -> None:
     """Seuils percentile refusés par Siril : arrêt au lancement, cible non purgée."""
-    session_dir = tmp_path / "M_33" / "20260913_e180"
+    session_dir = tmp_path / "M33" / "20260101_e180"
     (session_dir / "light").mkdir(parents=True)
     _write_fits_frame(session_dir / "light" / "light_001.fit", "Light")
-    marker = tmp_path / "out" / "20260913_e180" / "garder.txt"
+    marker = tmp_path / "out" / "20260101_e180" / "garder.txt"
     marker.parent.mkdir(parents=True)
     marker.write_text("travail précédent")
 
@@ -1208,26 +1217,36 @@ def test_light_process_refuses_invalid_rejection_before_purging_target(
     assert marker.read_text() == "travail précédent"
 
 
-def _master_at(directory: Path, name: str, temperature: float) -> Path:
-    """Master dark d'offset 0 à la température donnée."""
+def _master_at(directory: Path, name: str, temperature: float | tuple[float, float],
+               qualified: bool = True) -> Path:
+    """Master dark d'offset 0 ; une paire donne les extrêmes de ses darks.
+
+    La température nominale (``CCD-TEMP``) est alors le milieu des extrêmes.
+    """
+    low, high = temperature if isinstance(temperature, tuple) else (temperature, temperature)
     path = directory / name
-    _write_fits_frame(path, "Dark", temperature=temperature)
+    _write_fits_frame(path, "Dark", temperature=round((low + high) / 2, 1))
     with fits.open(path, mode="update") as hdus:
         hdus[0].header["OFFSET"] = 0
-    return path
+    return _qualify(path, low, high) if qualified else path
 
 
 @pytest.mark.parametrize(("light_temp", "masters", "expected"), [
     (-9.6, {"a_m10.fit": -10.0}, "a_m10.fit"),
     (-9.6, {"a_m10.fit": -10.0, "b_m9.fit": -9.0}, "a_m10.fit"),
     (-9.6, {"a_m10.fit": -10.0, "z_m95.fit": -9.5}, "z_m95.fit"),
-    (-9.6, {"a_m9.fit": -9.0}, None),
     (-9.6, {"b_m10.fit": -10.0, "a_m92.fit": -9.2}, "a_m92.fit"),
+    # Tolérance de 1,0 °C, borne incluse, comparée en décimal exact.
+    (-9.6, {"a_m86.fit": -8.6}, "a_m86.fit"),
+    (-9.6, {"a_m85.fit": -8.5}, None),
+    # Nominal à 0,4 °C, mais un dark contributeur à 1,1 °C : refusé (EXG-001).
+    (-9.6, {"a_large.fit": (-10.7, -9.9)}, None),
+    (-9.6, {"a_large.fit": (-10.7, -9.9), "b_serre.fit": (-10.5, -10.3)}, "b_serre.fit"),
 ])
-def test_nearest_master_within_temperature_precision(
-    tmp_path: Path, light_temp: float, masters: dict[str, float], expected: str | None,
+def test_master_compatible_with_every_contributing_dark(
+    tmp_path: Path, light_temp: float, masters: dict[str, object], expected: str | None,
 ) -> None:
-    """Master le plus proche à la précision près, même de l'autre côté d'une limite d'arrondi."""
+    """Chaque dark contributeur est à 1 °C au plus du light ; le plus proche l'emporte."""
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -1252,31 +1271,171 @@ def test_nearest_master_within_temperature_precision(
     assert found == (library / expected if expected else None)
 
 
-def test_light_group_looks_up_dark_at_median_temperature(tmp_path: Path, monkeypatch) -> None:
-    """La recherche du dark utilise la température médiane du groupe, pas celle de la première pose."""
+def test_master_without_thermal_metadata_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un master sans bornes thermiques n'est jamais qualifié, même à la bonne température."""
+    from lib.fits_info import FitsInfo
+
+    caplog.set_level("INFO")
+    (tmp_path / "light").mkdir()
+    light = tmp_path / "light" / "light.fit"
+    _write_fits_frame(light, "Light", temperature=-10.0)
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    library = tmp_path / "library"
+    library.mkdir()
+    _master_at(library, "ancien.fit", -10.0, qualified=False)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False))
+    treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+                               calibration_processor=calibration)
+
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) is None
+    assert "ancien.fit" in caplog.text and "métadonnées thermiques absentes" in caplog.text
+
+
+@pytest.mark.parametrize(("flat_temps", "found"), [
+    ((-9.0, -11.0), True),
+    ((-8.9, -10.0), False),
+])
+def test_flat_dark_covers_every_flat(
+    tmp_path: Path, flat_temps: tuple[float, ...], found: bool,
+) -> None:
+    """Le dark des flats doit convenir à tous les flats ; il n'y a pas de scission."""
+    from lib.fits_info import FitsInfo
+
+    (tmp_path / "light").mkdir()
+    reference = tmp_path / "flat.fit"
+    _write_fits_frame(reference, "Flat", temperature=flat_temps[0])
+    level = tmp_path / "masters"
+    level.mkdir()
+    master = _master_at(level, "flat_dark.fit", -10.0)
+    with fits.open(reference, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path="", args=Namespace(no_dark=False))
+    treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
+                               calibration_processor=calibration, dark_levels=[level])
+
+    result = treatment.find_matching_master_dark(
+        FitsInfo(str(reference)), levels=[level], temperatures=flat_temps)
+    assert result == (master if found else None)
+
+
+def _calibration_run(tmp_path: Path, light_temps: tuple[float, ...],
+                     masters: dict[str, tuple[float, float]]) -> tuple[LightProcessor, list, list]:
+    """Traitement à 1 °C dont la calibration Siril est simulée.
+
+    Returns
+    -------
+    tuple
+        Traitement, ``FitsInfo`` des lights et appels de calibration
+        ``(clé, master, températures)``.
+    """
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
     infos = []
-    for index, temperature in enumerate((-9.6, -10.0, -10.1)):
+    for index, temperature in enumerate(light_temps):
         path = tmp_path / "light" / f"light_{index}.fit"
         _write_fits_frame(path, "Light", temperature=temperature)
+        with fits.open(path, mode="update") as hdus:
+            hdus[0].header["OFFSET"] = 0
         infos.append(FitsInfo(str(path)))
+    library = tmp_path / "library"
+    library.mkdir()
+    for name, extremes in masters.items():
+        _master_at(library, name, extremes)
     calibration = SequenceCalibrationProcessor(
-        Mock(), tmp_path / "work", args=Namespace(no_dark=False, temperature_precision=0.5))
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, use_flat=False, temperature_precision=1.0))
+    calls = []
+
+    def calibrate(light, output_dir, args):
+        """Enregistre la calibration demandée et simule ses sorties."""
+        temperatures = [FitsInfo(str(path)).temperature() for path in args.light_files]
+        calls.append((args.group_key, Path(args.master_dark_path).name, temperatures))
+        return {"outputs": [str(output_dir / f"pp_{args.sequence_name}_00001.fit")]}
+
+    calibration.post_process = calibrate
     treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
                                calibration_processor=calibration)
-    seen = []
-    monkeypatch.setattr(treatment, "find_matching_master_dark",
-                        lambda info: seen.append(info.temperature()) or None)
+    treatment._init_session_stats()
+    return treatment, infos, calls
 
-    assert treatment.process_light_group("groupe", infos, {}) is False
-    assert seen == [-10.0]
-    assert infos[0].temperature() == -9.6
+
+@pytest.mark.parametrize(("masters", "calls", "rejected", "success"), [
+    # Un master couvre tout le groupe : il est préféré à la scission.
+    ({"a.fit": (-11.4, -11.4), "b.fit": (-8.6, -8.6), "c.fit": (-10.0, -10.0)},
+     [("G", "c.fit", [-10.4, -9.6])], 0, True),
+    # Aucun master commun : un sous-groupe par master, extrêmes revérifiés.
+    ({"a.fit": (-11.4, -11.4), "b.fit": (-8.6, -8.6)},
+     [("G_D1", "a.fit", [-10.4]), ("G_D2", "b.fit", [-9.6])], 0, True),
+    # Le light sans master reste non calibré et compté.
+    ({"a.fit": (-11.4, -11.4)}, [("G_D1", "a.fit", [-10.4])], 1, True),
+    ({}, [], 2, False),
+])
+def test_light_group_is_split_between_compatible_masters(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, masters: dict, calls: list,
+    rejected: int, success: bool,
+) -> None:
+    """EXG-032 : groupe entier, sinon scission par master ; jamais de master incompatible."""
+    caplog.set_level("INFO")
+    treatment, infos, seen = _calibration_run(tmp_path, (-10.4, -9.6), masters)
+
+    assert treatment.process_light_group("G", infos, {}) is success
+    assert seen == calls
+    assert treatment.session_stats["rejected_no_matching_dark"] == rejected
+    assert treatment.session_stats["kept_for_stacking"] == 2 - rejected
+    for key, master, _ in calls:
+        assert f"master={tmp_path / 'library' / master}" in caplog.text
+        assert (tmp_path / "out" / f"{tmp_path.name}_{key}_calibrated") in \
+            treatment.planned_calibrated_dirs
+    if calls:
+        assert "tolérance=1.0 °C décision=acceptée" in caplog.text
+    if rejected and calls:
+        assert "Light sans master dark compatible" in caplog.text
+    elif rejected:
+        assert "Aucun master dark correspondant" in caplog.text
+
+
+def test_light_with_unreadable_temperature_is_not_calibrated(tmp_path: Path) -> None:
+    """Une température de light invalide interdit toute calibration automatique du groupe."""
+    treatment, infos, seen = _calibration_run(tmp_path, (-10.0, -10.0),
+                                              {"a.fit": (-10.0, -10.0)})
+    infos[1].temperature_value = float("nan")
+
+    assert treatment.process_light_group("G", infos, {}) is False
+    assert seen == []
+    assert treatment.session_stats["rejected_no_matching_dark"] == 2
+
+
+def test_unplanned_calibrated_dirs_are_set_aside(tmp_path: Path) -> None:
+    """Les dossiers calibrés hors du plan courant sortent de la collecte, sans suppression."""
+    treatment, infos, _ = _calibration_run(tmp_path, (-10.0,), {"a.fit": (-10.0, -10.0)})
+    out = tmp_path / "out"
+    stale = out / f"{tmp_path.name}_ancienne_clé_calibrated"
+    stale.mkdir(parents=True)
+    (stale / "pp_light_00001.fit").write_text("pose")
+    (out / f"{stale.name}.obsolete").mkdir()
+
+    assert treatment.process_light_group("G", infos, {}) is True
+    current = out / f"{tmp_path.name}_G_calibrated"
+    current.mkdir()
+    assert treatment.set_aside_unplanned_calibrated_dirs(dry_run=True) == [
+        (stale, out / f"{stale.name}.obsolete-2")]
+    assert stale.is_dir()
+    treatment.set_aside_unplanned_calibrated_dirs()
+
+    assert not stale.exists() and current.is_dir()
+    assert (out / f"{stale.name}.obsolete-2" / "pp_light_00001.fit").read_text() == "pose"
+    assert sorted(path.name for path in out.glob("*_calibrated")) == [current.name]
 
 
 def test_compatible_local_dark_wins_over_closer_library_master(tmp_path: Path) -> None:
-    """Le dark local compatible reste prioritaire, même plus éloigné en température."""
+    """Le master de session compatible reste prioritaire, même plus éloigné en température."""
     from lib.fits_info import FitsInfo
 
     (tmp_path / "light").mkdir()
@@ -1296,4 +1455,165 @@ def test_compatible_local_dark_wins_over_closer_library_master(tmp_path: Path) -
     treatment = LightProcessor(tmp_path, tmp_path / "out", tmp_path / "work", siril=Mock(),
                                calibration_processor=calibration)
 
-    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == local
+    treatment.build_session_master_darks()
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == _session_master(
+        treatment, local)
+
+
+@pytest.mark.parametrize(("available", "expected"), [
+    ({"session": -10.0, "panel": -9.6, "root": -9.6}, "session"),
+    ({"panel": -10.0, "root": -9.6}, "panel"),
+    ({"panel_exposure": -9.6, "root": -10.0}, "root"),
+    ({"panel": -11.0, "root": -12.0}, "library"),
+    ({}, "library"),
+])
+def test_dark_levels_are_searched_from_session_to_library(
+    tmp_path: Path, available: dict[str, float], expected: str,
+) -> None:
+    """Le premier niveau doté d'un master compatible l'emporte, même moins proche en température."""
+    from lib.config import Config
+    from lib.fits_info import FitsInfo
+
+    Config(tmp_path / "config.json")
+    session = tmp_path / "M31/north/n1"
+    (session / "light").mkdir(parents=True)
+    light = session / "light" / "light.fit"
+    _write_fits_frame(light, "Light", temperature=-9.6)
+    with fits.open(light, mode="update") as hdus:
+        hdus[0].header["OFFSET"] = 0
+    levels = {name: tmp_path / "out" / name for name in ("panel", "root")}
+    paths = {}
+    for name, temperature in available.items():
+        if name == "session":
+            (session / "dark").mkdir()
+            paths[name] = _master_at(session / "dark", "raw.fit", temperature)
+            continue
+        level = name.removesuffix("_exposure")
+        levels[level].mkdir(parents=True, exist_ok=True)
+        paths[level] = _master_at(levels[level], f"{name}.fit", temperature)
+        if name.endswith("_exposure"):
+            with fits.open(paths[level], mode="update") as hdus:
+                hdus[0].header["EXPTIME"] = 60.0
+    library = tmp_path / "library"
+    library.mkdir()
+    paths["library"] = _master_at(library, "library.fit", -9.6)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(library),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    treatment = LightProcessor(
+        session, tmp_path / "out/session", tmp_path / "work/session", siril=Mock(),
+        calibration_processor=calibration, dark_levels=[levels["panel"], levels["root"]],
+    )
+    treatment.build_session_master_darks()
+    if expected == "session":
+        paths["session"] = _session_master(treatment, paths["session"])
+    assert treatment.find_matching_master_dark(FitsInfo(str(light))) == paths[expected]
+
+
+def test_upper_dark_levels_replace_missing_library(tmp_path: Path) -> None:
+    """Sans bibliothèque, un niveau supérieur suffit à valider la session."""
+    session = tmp_path / "s1"
+    (session / "light").mkdir(parents=True)
+    level = tmp_path / "out/master_dark"
+    level.mkdir(parents=True)
+    calibration = SequenceCalibrationProcessor(
+        Mock(), tmp_path / "work", dark_library_path=str(tmp_path / "missing"),
+        args=Namespace(no_dark=False, temperature_precision=0.5),
+    )
+    LightProcessor(session, tmp_path / "out/s1", tmp_path / "work/s1", siril=Mock(),
+                   calibration_processor=calibration, dark_levels=[level])
+    with pytest.raises(ValueError, match="librairie de darks"):
+        LightProcessor(session, tmp_path / "out/s1", tmp_path / "work/s1", siril=Mock(),
+                       calibration_processor=calibration)
+
+
+def test_calibration_sources_detect_a_flat_replaced_in_place(tmp_path):
+    """Un flat remplacé sous le même nom change l'empreinte et impose la recalibration."""
+    flat = tmp_path / "flat_001.fits"
+    flat.write_bytes(b"a" * 16)
+    first = SequenceCalibrationProcessor.calibration_sources(None, [flat], None)
+    calibrated = tmp_path / "group_calibrated"
+    calibrated.mkdir()
+    (calibrated / "calibration_settings.json").write_text(
+        __import__("json").dumps({"sources": first}), encoding="utf-8")
+    assert SequenceCalibrationProcessor.sources_match(calibrated, first)
+    flat.write_bytes(b"b" * 32)
+    second = SequenceCalibrationProcessor.calibration_sources(None, [flat], None)
+    assert second["flat_files"][0]["path"] == str(flat.resolve())
+    assert second != first
+    assert not SequenceCalibrationProcessor.sources_match(calibrated, second)
+
+
+class _CountingFlatProcessor:
+    """Remplace MasterFlatProcessor : compte les constructions du master."""
+
+    calls = 0
+    fail = False
+    work_dir = None
+
+    def post_process(self, input_path, output_base, args):
+        if _CountingFlatProcessor.fail:
+            raise RuntimeError("Siril a échoué")
+        _CountingFlatProcessor.calls += 1
+        output = Path(f"{output_base}.fits")
+        output.write_bytes(b"m" * _CountingFlatProcessor.calls)
+        return {"output_image": str(output)}
+
+
+def test_level_master_flat_reuse_rebuild_force_and_failure(tmp_path, monkeypatch):
+    """Réutilisé à empreinte égale ; reconstruit si un flat change, une fois par traitement avec --force."""
+    monkeypatch.setattr(_CountingFlatProcessor, "calls", 0)
+    monkeypatch.setattr(_CountingFlatProcessor, "fail", False)
+    processor = SequenceCalibrationProcessor(Mock(), tmp_path / "work")
+    processor.master_flat_processor = _CountingFlatProcessor()
+    flat = tmp_path / "flat" / "flat_001.fits"
+    flat.parent.mkdir()
+    flat.write_bytes(b"a" * 16)
+    base = tmp_path / "master_flat" / "master_flat_G"
+    work = tmp_path / "flat_process"
+    work.mkdir()
+
+    def build(**options):
+        return processor.level_master_flat([flat], None, "flat_G", base, work, "G", **options)
+
+    master = build()
+    assert _CountingFlatProcessor.calls == 1 and master.is_file()
+    assert build() == master and _CountingFlatProcessor.calls == 1
+    flat.write_bytes(b"b" * 32)
+    build()
+    assert _CountingFlatProcessor.calls == 2
+    rebuilt: set[str] = set()
+    build(force=True, rebuilt=rebuilt)
+    build(force=True, rebuilt=rebuilt)
+    assert _CountingFlatProcessor.calls == 3
+    build(force=True, rebuilt=set())  # traitement suivant : nouvelle reconstruction
+    assert _CountingFlatProcessor.calls == 4
+    flat.write_bytes(b"c" * 64)
+    _CountingFlatProcessor.fail = True
+    with pytest.raises(RuntimeError):
+        build()
+    assert not Path(f"{base}.json").exists()
+
+
+def test_stack_is_rebuilt_after_a_calibrated_dir_is_set_aside(tmp_path):
+    """Un dossier écarté après le stack impose sa reconstruction (poses retirées)."""
+    import os
+    import time
+
+    stack = tmp_path / "stack_combined.fits"
+    stack.write_bytes(b"s")
+    kept = tmp_path / "A_calibrated"
+    kept.mkdir()
+    old = time.time() - 1000
+    os.utime(kept, (old, old))
+    set_aside = tmp_path / "B_calibrated"
+    set_aside.mkdir()
+    future = time.time() + 1000
+    os.utime(stack, (future, future))
+    set_aside = set_aside.rename(tmp_path / "B_calibrated.obsolete")
+    assert not LightProcessor._should_rebuild_stack(stack, [kept], [set_aside])
+    past = time.time() - 100
+    os.utime(stack, (past, past))
+    assert LightProcessor._should_rebuild_stack(stack, [kept], [set_aside])
+    assert not LightProcessor._should_rebuild_stack(stack, [kept])

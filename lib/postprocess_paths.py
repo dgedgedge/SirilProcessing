@@ -40,7 +40,7 @@ def reset_work_dir(
 def reset_autoghs_work_dir(report_path: Path | str, input_path: Path | str) -> Path:
     """Prépare les branches indépendantes directement dans le parent du rapport.
 
-    Nettoie uniquement les dossiers 01_separation à 05_diagnostics et
+    Nettoie uniquement les dossiers 00_normalisation à 05_diagnostics et
     l'ancienne enveloppe <rapport>_work. Les rapports, exports conservés et
     fichiers voisins restent intacts. Une entrée située dans l'un des dossiers
     à nettoyer est refusée avec ValueError avant toute suppression. Les liens
@@ -50,7 +50,7 @@ def reset_autoghs_work_dir(report_path: Path | str, input_path: Path | str) -> P
     report, source = Path(report_path).resolve(), Path(input_path).resolve()
     work = report.parent
     products = [work / name for name in (
-        "01_separation", "02_stars", "03_ghs", "03_ghs_stars",
+        "00_normalisation", "01_separation", "02_stars", "03_ghs", "03_ghs_stars",
         "03_ghs_starless", "03_star_field", "04_recomposition",
         "05_diagnostics", f"{report.stem}_work",
     )]

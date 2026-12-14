@@ -41,21 +41,19 @@ from lib.siril_api import SirilCommand, command
 # Fractions de chaque dimension : du tiers central au champ entier.
 ADAPTIVE_CROP_FRACTIONS = (1 / 3, 1 / 2, 2 / 3, 1.0)
 # Les pas sont normalisés : pas Siril (-gdstep) × maximum de l'image traitée.
-# L'effet de rl ne dépend que de ce produit (M51 : un seul pixel porté au
-# maximum de l'image entière multiplie l'effet d'un pas fixe par 12), d'où un
-# pas transposable de la zone à l'image entière et d'une cible à l'autre.
+# L'effet de rl ne dépend que de ce produit (un seul pixel porté au maximum de
+# l'image entière peut multiplier l'effet d'un pas fixe), d'où un pas
+# transposable de la zone à l'image entière et d'une cible à l'autre.
 # Recherche adaptative en deux temps, depuis ADAPTIVE_MIN_STEP :
-# 1. montée par sauts calculés : le gain FWHM croît à peu près comme le pas
-#    (M82, lot du 06/12/2026 : 0,6 % à 8e-4, 2,6 % à 32e-4, 5,2 % à 64e-4) ;
+# 1. montée par sauts calculés : le gain FWHM croît à peu près comme le pas ;
 #    le pas suivant vise ADAPTIVE_TARGET_GAIN × gain minimal, facteur borné par
 #    ADAPTIVE_JUMP_RANGE. ×2 garantit la progression de l'ancienne grille ;
-#    ×16 borne l'extrapolation d'un gain de l'ordre du bruit de mesure (M82 :
-#    0,1 % à 1e-4 comme à 2e-4). Ancienne grille ×2 : 34 essais Siril sur M82.
+#    ×16 borne l'extrapolation d'un gain de l'ordre du bruit de mesure.
 # 2. dichotomie géométrique entre le dernier pas sans artefact (accepté ou
 #    trop faible) et le premier refusé pour artefacts, jusqu'à un rapport
 #    ADAPTIVE_BRACKET_RATIO (précision de l'ancien affinage), au plus
-#    ADAPTIVE_MAX_BISECTIONS coupes. M101 (lot du 05/12/2026) : 1e-4 gain
-#    1,7 % < 2 %, 2e-4 rebonds 0,87 σ ; sans affinage, aucun pas n'était retenu.
+#    ADAPTIVE_MAX_BISECTIONS coupes. Sans affinage, aucun pas n'est retenu
+#    quand le premier pas est trop faible et le suivant déjà refusé.
 ADAPTIVE_MIN_STEP = 0.0001
 ADAPTIVE_TARGET_GAIN = 2.
 ADAPTIVE_JUMP_RANGE = (2., 16.)
@@ -64,8 +62,8 @@ ADAPTIVE_MAX_BISECTIONS = 3
 # Zone de contrôle des étoiles brillantes : même taille que la zone centrale,
 # placée sur le plus grand nombre des BRIGHT_CROP_STARS étoiles non saturées
 # les plus brillantes du champ. La zone centrale d'une galaxie peut n'en
-# contenir aucune (M101 : RL accepté sur la zone, rebonds de 12,7 σ sur
-# l'image entière). Ignorée sous BRIGHT_CROP_MIN_STARS étoiles cataloguées.
+# contenir aucune : un pas accepté sur la zone peut alors être refusé sur
+# l'image entière. Ignorée sous BRIGHT_CROP_MIN_STARS étoiles cataloguées.
 BRIGHT_CROP_STARS = 20
 BRIGHT_CROP_MIN_STARS = 5
 # Références de qualité gardées : zone centrale, zone brillante, image entière.
@@ -79,10 +77,10 @@ PSF_MAX_AMPLITUDE = 0.7
 MIN_EMPIRICAL_PSF_STARS = 3
 # Taille automatique de la PSF : demi-côté en FWHM des étoiles mesurées, donc
 # adapté à l'échantillonnage (focale, ouverture, pixel) de chaque instrument.
-# 2 FWHM (15 px pour les étoiles de 3,7 px du panel) : le rl de Siril dépend
+# 2 FWHM : le rl de Siril dépend
 # de la taille du fichier PSF à contenu égal (gaussienne de 3,2 px au pas
 # 0,0016 : +9,5 % en 15 px, +45,6 % calculée sur 35 px, NaN complétée de
-# zéros) ; une PSF à ailes de 35 px élargissait les étoiles de M33. Les ailes
+# zéros) ; une PSF à ailes trop larges élargit les étoiles. Les ailes
 # au-delà restent hors PSF : la recherche du pas est bornée par les contrôles
 # de halo et d'anneau (StellarHaloProcessor). Bornes en pixels.
 PSF_HALF_WIDTH_FWHM = 2.0
@@ -99,8 +97,7 @@ PSF_MOFFAT_BETA = (1.01, 20.0)
 # Erreur relative attribuée à chaque pixel de la pile pour l'ajustement des ailes.
 PSF_FIT_RELATIVE_ERROR = 0.05
 # Apodisation cosinus finale, de PSF_EDGE_TAPER × demi-côté jusqu'au bord :
-# sans elle, le flux coupé au bord creuse un halo sombre à ce rayon (M33 :
-# creux divisé par 2 environ, gain égal ou meilleur).
+# sans elle, le flux coupé au bord creuse un halo sombre à ce rayon.
 PSF_EDGE_TAPER = 0.6
 # Correction du halo sombre (dering_dark_halos), en FWHM de chaque étoile :
 # disque corrigé, puis anneau du fond de ciel local avant déconvolution.
@@ -118,12 +115,12 @@ DERING_TEXTURE_CLIP_SIGMA = 3.0
 DERING_TEXTURE_BIN_PX = 0.5
 # Étoiles saturées : original rétabli dans DERING_RADIUS_FWHM, raccord cosinus
 # depuis SATURATED_BLEND_START_FWHM. Leur sommet plat n'est pas une PSF : la
-# déconvolution y creuse un croissant sombre (M33, étoile à 0,600), invisible
+# déconvolution y creuse un croissant sombre, invisible
 # aux contrôles qui excluent les étoiles saturées.
 SATURATED_BLEND_START_FWHM = 3.0
 # Saturation reconnue aussi sur l'image : pic (dans 1 FWHM) d'au moins cette
 # fraction du maximum du canal. findstar ne marque pas un plateau sous la
-# pleine échelle (M33 : étoile plafonnée à 0,600, maximum de l'image empilée).
+# pleine échelle (étoile plafonnée au maximum de l'image empilée).
 SATURATION_PEAK_FRACTION = 0.95
 
 
@@ -160,8 +157,7 @@ def dering_dark_halos(
     sa médiane locale (DERING_TEXTURE_FILTER_FWHM FWHM), bornée sans palier
     à DERING_TEXTURE_CLIP_SIGMA fois son bruit dans l'anneau de ciel, puis de
     médiane nulle par anneau : le bruit d'origine, sans la pente du cœur. Relever à une constante laissait un anneau
-    plat, sans bruit, très visible (M45, 06/12/2026 : 66 % des pixels entre
-    1,3 et 3 FWHM à une seule valeur). Un pixel modifié reste au plus égal à
+    plat, sans bruit, très visible. Un pixel modifié reste au plus égal à
     l'original : le resserrement des ailes au-dessus du fond et le gain du
     cœur sont conservés.
 
@@ -243,7 +239,7 @@ def dering_dark_halos(
             # une FWHM), qui suit la pente lisse et monotone du cœur sans la
             # prendre pour du bruit. Celle de la sortie porte le grain de rl,
             # et un profil radial laissait des croissants noirs au bord des
-            # cœurs dissymétriques (M45, 06/12/2026).
+            # cœurs dissymétriques.
             texture = b - median_filter(b, size=max(3, size), mode="nearest")
             # Bornée sans palier (tangente hyperbolique) au bruit du ciel
             # local : un écart plus fort est une structure, pas du bruit.
@@ -355,7 +351,7 @@ def empirical_psf(
       moments du cœur), ajustée pixel par pixel en erreur relative sur la pile
       jusqu'à PSF_WING_FIT_FWHM. Une PSF coupée avant la fin des
       ailes ramène dans le cœur le flux des ailes intérieures seulement : les
-      ailes extérieures restent et forment un anneau (M33, lot du 05/12/2026).
+      ailes extérieures restent et forment un anneau.
       Une vignette empirique aussi grande capterait le fond et les voisines.
     - Raccord cosinus entre les deux, puis apodisation des PSF_EDGE_TAPER
       derniers du demi-côté ; bornée à 0, somme 1.
@@ -427,7 +423,7 @@ def empirical_psf(
     # de sa valeur, combinée au bruit de la pile (MAD de son anneau de fond).
     # En erreur absolue seule, le cœur impose sa forme et les ailes sont mal
     # estimées ; en erreur relative seule, les pixels de ciel proches de zéro
-    # dominent et rabattent les ailes (M33 : β à la borne, PSF 2 fois trop large).
+    # dominent et rabattent les ailes (β à la borne, PSF trop large).
     radius = elliptical_radius(stack_x, stack_y)
     fit = radius < PSF_WING_FIT_FWHM * fwhm
     values = stack[fit]
@@ -478,7 +474,7 @@ def psf_amplitude_window(
     du canal ``layer`` qui ne dépassent pas PSF_MAX_AMPLITUDE ; le maximum vaut
     PSF_MAX_AMPLITUDE. Les amplitudes sont en fraction de la pleine échelle de
     l'image linéaire : une fenêtre fixe exclurait toutes les étoiles d'un champ
-    peu lumineux (M51 : amplitude médiane 0,0004). Lève InsufficientPSFStars
+    peu lumineux. Lève InsufficientPSFStars
     sans étoile exploitable.
     """
     amplitudes = np.array([
@@ -1374,9 +1370,8 @@ class _DeconvolutionExecution:
             ]
             # Meilleur score de sélection d'abord (FWHM et bruit, comme le
             # classement final des chaînes) ; chaque candidat est revérifié sur
-            # l'image entière. M82 (06/12/2026) : classé par la seule FWHM,
-            # alpha 1000 (+0,2 point de FWHM, bruit ×1,09) battait alpha 300
-            # et la chaîne perdait 0,034 point de score.
+            # l'image entière. Classé par la seule FWHM, un alpha au faible gain
+            # de FWHM mais au bruit accru pouvait l'emporter.
             candidates = sorted(
                 (search for search in searches if search["best"] is not None),
                 key=lambda search: -search["selected_score"],

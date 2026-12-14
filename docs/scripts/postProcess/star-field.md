@@ -197,6 +197,7 @@ Le statut d’AutoGHS devient alors `TARGETS_NOT_REACHED`, avec
 06_autoghs/
   autoghs.json
   render.fits, render.jpg     # copie du rendu, rafraîchie à chaque export
+  00_normalisation/           # copie normalisée [0,1] et input_preparation.json
   01_separation/              # separation.json et separation_work/
   03_star_field/
     <image>_render_star_field.fits
@@ -242,14 +243,10 @@ précédent en couches.
 
 ## 8. Validité et limites
 
-- Les seuils par défaut proviennent des mesures d’un **seul lot de neuf
-  cibles**. Seul M30, un amas globulaire, y a été retenu, avec une queue de
-  2,55 et une concentration de 3,8 ; les autres cibles avaient une queue d’au
-  moins 23 ou étaient refusées par le catalogue. Le critère des amas ouverts n’a
-  pas été éprouvé sur des données réelles.
-- Le rendu n’a été vérifié que sur M30, par une relance `--autoghs-only` :
-  force retenue 707, ciel 0,066, force limitée par la garde de contraste du
-  cœur. Aucune autre cible ne confirme les gardes.
+- Les seuils par défaut ont été réglés empiriquement sur un petit nombre
+  d’images, dont un seul amas globulaire. Le critère des amas ouverts n’a pas
+  été éprouvé sur des données réelles, et les gardes du rendu ne sont pas
+  confirmées au-delà.
 - La détection dépend d’un WCS valide et du catalogue OpenNGC livré. Une
   nébulosité ou une galaxie absente du catalogue n’est repérée que par la queue
   du fond.

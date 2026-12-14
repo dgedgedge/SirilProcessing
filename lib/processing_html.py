@@ -37,6 +37,29 @@ class ProcessingHtmlReport:
         '01_calibration': ('Calibration des acquisitions',
             'Préparation et calibration des poses avec les darks et flats disponibles. '
             'Les sous-sessions sont réunies par champ ou panneau avant sélection et empilement.'),
+        'master_dark': ('Master darks du niveau',
+            'Masters compilés depuis le dossier dark/ des données d’entrée à ce niveau '
+            '(objet, panneau ou session) ; un dark unique dans son groupe est repris tel quel. '
+            'Une session utilise le master compatible du niveau le plus proche, '
+            'puis la bibliothèque de darks.'),
+        'master_flat': ('Master flats du niveau',
+            'Master flats construits depuis le dossier flat/ des données d’entrée à ce niveau '
+            '(objet, panneau ou session), au premier groupe de lights qui en a besoin, puis '
+            'réutilisés ; le fichier .json associé conserve leurs flats et leur dark ou bias. Une '
+            'session sans flat compatible utilise ceux du premier niveau supérieur qui en a.'),
+        'master_bias': ('Master bias du niveau',
+            'Masters compilés depuis le dossier bias/ des données d’entrée à ce niveau ; ils '
+            'calibrent les flats qui n’ont pas de darkflat compatible, en partant du niveau '
+            'des flats.'),
+        'dark_process': ('Journaux des master darks',
+            'Journal cumulé master_dark.log de la compilation des darks bruts du niveau, '
+            'et pour chaque groupe empilé le journal et le plan d’appels Siril.'),
+        'bias_process': ('Journaux des master bias',
+            'Journal cumulé master_bias.log de la compilation des bias bruts du niveau, '
+            'et pour chaque groupe empilé le journal et le plan d’appels Siril.'),
+        'flat_process': ('Journaux des master flats',
+            'Journal cumulé master_flat.log de la création des master flats du niveau, '
+            'et pour chacun le journal et le plan d’appels Siril.'),
         '01_session': ('Sous-sessions',
             'Calibration séparée de chaque acquisition. Les rapports indiquent les sources, '
             'les poses conservées et les éventuels échecs ; les fichiers calibrés restent accessibles.'),
@@ -92,6 +115,9 @@ class ProcessingHtmlReport:
         '06_autoghs': ('Rendu GHS',
             'Séparation des étoiles et du fond, étirement GHS du fond, rendu conservateur '
             'des étoiles puis recomposition et diagnostics. Les couches restent disponibles pour la reprise couleur.'),
+        '00_normalisation': ('Normalisation de l’entrée',
+            'Décalage et gain communs aux trois canaux : le minimum RGB passe à 0 et le maximum '
+            'RGB à 1, sans écrêtage. Le rapport donne les extrêmes, leur canal et leur pixel.'),
         '01_separation': ('Séparation des étoiles',
             'Extraction du fond sans étoiles et de la couche stellaire. Les FITS intermédiaires, '
             'scripts et journaux documentent la décomposition de l’image linéaire.'),
@@ -197,11 +223,12 @@ class ProcessingHtmlReport:
         """Décrit le rôle d’une étape, sans présumer de son exécution effective."""
         if directory.name in cls.DESCRIPTIONS:
             return cls.DESCRIPTIONS[directory.name]
-        if directory.name.startswith('part_'):
+        if directory.parent.name == '01_calibration' and (directory / 'source.json').is_file():
             return ('Panneau ' + directory.name,
                     'Traitement indépendant d’un panneau de mosaïque : calibration de ses '
-                    'acquisitions, alignement, sélection et empilement. source.json associe '
-                    'ce numéro à son répertoire d’entrée ; les résultats alimentent la mosaïque.')
+                    'acquisitions, alignement, sélection et empilement. Le dossier porte le nom '
+                    'du panneau d’entrée, que source.json désigne ; les résultats alimentent '
+                    'la mosaïque.')
         if directory.name.endswith('_calibrated'):
             return ('Poses calibrées',
                     'Séquence des poses après correction instrumentale selon les options '

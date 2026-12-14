@@ -45,3 +45,6 @@ out/
 
 # Ancien emplacement des poids Cosmic Clarity ; tmp/ est aussi ignoré
 /models/cosmicclarity/
+
+# Réglages Claude Code personnels
+.claude/settings.local.json

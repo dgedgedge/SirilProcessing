@@ -67,6 +67,8 @@ def test_reference_orchestrator_has_distinct_timings_and_reuses_arrays(
     context: QualityContext, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Chaque feuille est appelée une fois avec les mêmes données, sans relire les plans."""
+    # Horloge simulée partagée : les durées exactes supposent l'exécution en série.
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'serial')
     ticks = count()
     monkeypatch.setattr('lib.logging_utils.perf_counter', lambda: float(next(ticks)))
     loader = Mock(side_effect=AssertionError('Les plans partagés ne doivent pas être relus'))
@@ -103,7 +105,8 @@ def test_unknown_noise_does_not_skip_other_independent_diagnostics(
 def test_recursive_failure_keeps_child_time_and_original_exception(
     context: QualityContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """L'échec est audité à chaque niveau sans exécuter d'autres étapes après l'erreur."""
+    """En série, l'échec est audité à chaque niveau sans exécuter d'étape après l'erreur."""
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'serial')
     error = RuntimeError('noise failed')
     monkeypatch.setattr(SkyNoiseProcessor, '_process', Mock(side_effect=error))
     diffuse = Mock(side_effect=AssertionError('Une erreur fatale doit interrompre la séquence'))
@@ -120,6 +123,43 @@ def test_recursive_failure_keeps_child_time_and_original_exception(
     assert failed['stage'] == 'noise' and failed['execution_status'] == 'failed'
     assert failed['duration_seconds'] >= 0
     diffuse.assert_not_called()
+
+
+def test_concurrent_failure_keeps_serial_audit_and_original_exception(
+    context: QualityContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Contrôles simultanés : audit arrêté au premier échec dans l'ordre série."""
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'thread')
+    error = RuntimeError('noise failed')
+    monkeypatch.setattr(SkyNoiseProcessor, '_process', Mock(side_effect=error))
+    monkeypatch.setattr(DiffuseSignalProcessor, '_process',
+                        Mock(side_effect=ValueError('échec ultérieur')))
+    report = tmp_path / 'failed.json'
+    with pytest.raises(RuntimeError, match='noise failed') as raised:
+        ReferenceEvaluationProcessor(context).post_process(context.candidate_path, report)
+    assert raised.value is error
+    audit = json.loads(report.read_text())
+    assert [child['stage'] for child in audit['processing']['children']] == ['geometry', 'noise']
+    assert audit['processing']['children'][-1]['execution_status'] == 'failed'
+
+
+def test_concurrent_diagnostics_match_serial_results(
+    context: QualityContext, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Les diagnostics simultanés rendent les mêmes mesures, dans le même ordre d'audit."""
+    def measures(mode: str) -> tuple[dict, list[str]]:
+        monkeypatch.setenv('SIRIL_PARALLEL_MODE', mode)
+        result = ReferenceEvaluationProcessor(context).post_process(context.candidate_path, None)
+        stages = [child['stage'] for child in result.pop('processing')['children']]
+        for report in result.values():
+            if isinstance(report, dict):
+                report.pop('processing', None)
+        return result, stages
+
+    serial, serial_stages = measures('serial')
+    concurrent, stages = measures('thread')
+    assert stages == serial_stages == ['geometry', 'noise', 'diffuse', 'stellar_flux', 'clipping']
+    assert json.dumps(concurrent, sort_keys=True) == json.dumps(serial, sort_keys=True)
 
 
 @pytest.mark.parametrize('star_status', ['validated', 'insufficient_matches'])
@@ -164,6 +204,81 @@ def test_complete_orchestrator_recurses_and_caches_reference_catalog(
     assert len(second['processing']['children']) == 2
     assert len(scripts) == 2
     assert sum('reference.tsv' in script for script in scripts) == 1
+
+
+def test_pair_free_checks_overlap_stellar_assessment_without_rerun(
+    context: QualityContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Les contrôles sans paires tournent pendant l'étape stellaire, une seule fois.
+
+    Rapports et arbre d'audit sont ceux de l'exécution en série ; seul le
+    flux stellaire et les contrôles d'étoiles attendent les paires.
+    """
+    import os
+    import threading
+
+    from lib.quality_processors import (
+        DiffuseSignalProcessor, LegacyNoiseProcessor, SaturationQualityProcessor,
+        StellarFluxProcessor,
+    )
+
+    def detect(script: str, directory: str, name: str) -> bool:
+        """Simule seulement les catalogues Siril."""
+        for line in _format_commands(script).splitlines():
+            if line.startswith('findstar '):
+                (Path(directory) / line.split('-out=')[1]).write_text('catalog')
+        return True
+
+    monkeypatch.setattr('lib.siril.Siril', lambda **kwargs: Mock(run_commands=detect))
+    noise_started, overlap = threading.Event(), []
+    calls: dict[str, int] = {}
+
+    def comparison(self, args):
+        """En threads, attend que le bruit historique ait démarré pendant l'étape stellaire."""
+        if os.environ['SIRIL_PARALLEL_MODE'] == 'thread':
+            overlap.append(noise_started.wait(timeout=30))
+        return {'status': 'validated', 'pairs': []}
+
+    monkeypatch.setattr(StarComparisonProcessor, '_process', comparison)
+    for cls in (LegacyNoiseProcessor, SkyNoiseProcessor, DiffuseSignalProcessor,
+                SaturationQualityProcessor, StellarFluxProcessor):
+        original = cls._process
+
+        def counted(self, args, original=original, name=cls.__name__):
+            calls[name] = calls.get(name, 0) + 1
+            if name == 'LegacyNoiseProcessor':
+                noise_started.set()
+            return original(self, args)
+
+        monkeypatch.setattr(cls, '_process', counted)
+
+    def evaluate(mode: str) -> tuple[str, list]:
+        monkeypatch.setenv('SIRIL_PARALLEL_MODE', mode)
+        calls.clear()
+        result = RestorationEvaluationProcessor(context, tmp_path / mode).post_process(
+            context.candidate_path, None)
+        assert all(count == 1 for count in calls.values()) and len(calls) == 5
+
+        def stages(node):
+            return [(child['stage'], stages(child)) for child in node['children']]
+
+        tree = stages(result['processing'])
+
+        def strip(value):
+            if isinstance(value, dict):
+                return {key: strip(item) for key, item in value.items()
+                        if key not in ('processing', 'duration_seconds')}
+            if isinstance(value, list):
+                return [strip(item) for item in value]
+            return value
+
+        return json.dumps(strip(result), sort_keys=True, default=str), tree
+
+    serial, serial_tree = evaluate('serial')
+    concurrent, tree = evaluate('thread')
+    assert overlap == [True]
+    assert concurrent == serial
+    assert tree == serial_tree
 
 
 def test_processor_tree_declares_and_binds_common_options(tmp_path: Path) -> None:
@@ -405,7 +520,7 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
         StellarHaloProcessor: dict(channels=halos),
         ChromaticFringeProcessor: dict(chromatic_fringe_added=.04),
     }
-    fake = SimpleNamespace(child=lambda cls, args, *rest: children[cls])
+    fake = SimpleNamespace(children=lambda args, calls: [children[cls] for cls, _ in calls])
     result = ArtifactQualityProcessor._process(fake, argparse.Namespace(quality_mode='legacy'))
     assert all(result[f'max_{key}'] == .5 for key in keys)
     assert result['max_ring_fraction'] == 0.

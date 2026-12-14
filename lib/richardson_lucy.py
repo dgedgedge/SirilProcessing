@@ -18,12 +18,12 @@ reproduit déjà les données à moins de T σ (fond, nébulosité), la correcti
 s'éteint. σ est la MAD normalisée du plan déconvolué de la zone de recherche,
 T vaut --deconvolution-rl-damping ; le seuil absolu T·σ trouvé sur la zone
 est repris tel quel sur l'image entière. Un σ recalculé sur l'image entière
-dépendrait du cadrage : M33, 5,6e-4 sur la zone centrale (galaxie), 4e-5 sur
-le champ (surtout du ciel), soit un amortissement 13 fois plus faible et des
-anneaux dès 10 itérations. Ce σ mesure la dispersion du canal, pas le bruit
-des pixels : sur M33 débruité par GraXpert, il vaut 28 fois le bruit des
-pixels (différences de voisins), et T = 1 laisse les étoiles seules
-corrigées. Sur une image non débruitée, σ redevient proche du bruit : T = 1
+dépendrait du cadrage : bien plus faible sur un champ surtout fait de ciel
+que sur une zone centrale occupée par une galaxie, il affaiblirait
+l'amortissement et laisserait des anneaux. Ce σ mesure la dispersion du
+canal, pas le bruit des pixels : sur une image débruitée, il dépasse
+largement le bruit des pixels (différences de voisins), et T = 1 laisse les
+étoiles seules corrigées. Sur une image non débruitée, σ redevient proche du bruit : T = 1
 amortit peu (bruit pur, 20 itérations : ×1,42 contre ×1,46 sans
 amortissement ; T = 3 : ×1,03), et c'est le contrôle du bruit qui arrête la
 recherche des itérations.
@@ -32,9 +32,7 @@ Une image RGB est déconvoluée sur sa luminance L (moyenne des trois canaux),
 puis chaque canal est multiplié par L'/L : la teinte de chaque pixel est
 conservée. Déconvoluer chaque canal séparément raidit les bords R, G, B
 indépendamment et rend visible leur léger décalage d'origine (≈ 0,6 px) :
-liseré bleu d'un côté, orangé de l'autre (M51, M82, M30, M101 ; écart de
-teinte ajouté 0,047–0,071 dès 2 itérations, contre ≤ 0,006 pour Siril sur
-la zone centrale, 08/12/2026 ; voir ChromaticFringeProcessor).
+liseré bleu d'un côté, orangé de l'autre (voir ChromaticFringeProcessor).
 
 Le calcul suit --compute-backend (ou --deconvolution-rl-backend) :
 TorchComputeBackend choisit CUDA, MPS ou CPU avant tout calcul, mémoire
@@ -68,19 +66,16 @@ from lib.torch_backend import TorchComputeBackend
 from lib.type_defs import JSONReport
 
 # Demi-côté de la PSF en FWHM des étoiles choisies : couvre les ailes de
-# Moffat (M33 : 35 px pour des étoiles de 3,2 px, profil conforme à 5 % près
-# jusqu'à 7 px). Sans la dépendance à la taille du fichier du rl de Siril.
+# Moffat. Sans la dépendance à la taille du fichier du rl de Siril.
 RL_PSF_HALF_WIDTH_FWHM = 5.0
 # Itérations évaluées, dans l'ordre, sur la zone puis sur l'image entière.
-# 2 et 3 servent de repli : M51 et M82 (lot du 05/12/2026) refusés dès
-# 5 itérations (bruit ×1,22), M101 accepté à 5 sur la zone et refusé sur
-# l'image entière (rebonds 12,7 σ).
+# 2 et 3 servent de repli quand 5 itérations sont refusées (bruit), ou
+# acceptées sur la zone puis refusées sur l'image entière (rebonds).
 RL_CHECKPOINTS = (2, 3, 5, 10, 15, 20, 30, 40)
 RL_MAX_ITERATIONS = 1000
 # Seuil d'amortissement T en σ du plan déconvolué (luminance en RGB, voir le
-# docstring du module). M33 débruité (05/12/2026), 10 itérations :
-# 2 σ gain 5,4 %, 1 σ gain 9,3 % sans artefact visible, bruit ×0,97 ; sans
-# amortissement, 5 itérations : bruit ×1,28 et anneau sur les plus brillantes.
+# docstring du module). Sans amortissement, le bruit augmente et un anneau
+# apparaît sur les étoiles les plus brillantes en quelques itérations.
 RL_DAMPING_SIGMA = 1.0
 RL_DAMPING_ORDER = 10
 # Essais sur l'image entière : nombres d'itérations acceptés sur la zone, du
@@ -91,7 +86,7 @@ RL_MAX_FULL_TRIALS = 3
 RL_FLOOR = 1e-12
 # Luminance sous laquelle L'/L n'est pas reporté sur les canaux (fond nul ou
 # négatif après extraction du gradient) : l'écart L' − L y est ajouté. Bien
-# sous le fond de ciel d'une image étalonnée (≈ 1e-3 sur M51 en [0, 1]).
+# sous le fond de ciel d'une image étalonnée (de l'ordre de 1e-3 en [0, 1]).
 RL_LUMINANCE_FLOOR = 1e-6
 
 

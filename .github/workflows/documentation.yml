@@ -55,6 +55,13 @@ jobs:
           cache-dependency-path: requirements-docs.txt
       - name: Installer les dépendances documentaires
         run: python3 -m pip install -r requirements-docs.txt
+      # Le dépôt APT Microsoft préinstallé sur le runner peut refuser l'accès
+      # (403, signature retirée) et faire échouer apt-get update : il ne sert
+      # pas à Chromium, on le retire avant l'installation des dépendances.
+      - name: Retirer le dépôt APT Microsoft du runner
+        run: |
+          sudo grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d/ \
+            | sudo xargs -0 -r rm -f
       - name: Installer Chromium et ses bibliothèques système
         run: python3 -m playwright install --with-deps chromium
       - name: Générer MkDocs, HTML autonome et PDF

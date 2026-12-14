@@ -3,30 +3,33 @@
 Script pour traiter automatiquement les images light avec option de mosaïque.
 
 Ce script :
-1. Analyse un répertoire (plusieurs uniquement avec --mosaic) contenant des sous-répertoires 'light' et éventuellement 'flat'
+1. Valide un répertoire d'objet unique : <objet>/<session>/light, ou avec
+   --mosaic <objet>/<panneau>/<session>/light ; flat/ par session, dark/
+   admis à chaque niveau (darks bruts compilés en master darks)
 2. Détecte automatiquement les caractéristiques des images light
-3. Trouve le master dark correspondant dans la librairie
-4. Effectue le prétraitement (soustraction du dark) et le stacking
-5. Optionnellement, assemble les sessions en mosaïque
+3. Trouve le master dark du niveau le plus proche (session, panneau, objet),
+   sinon dans la librairie
+4. Calibre chaque session, puis empile toutes les sessions d'un panneau
+5. Optionnellement, assemble les panneaux en mosaïque
 6. Avec --postprocess, traite les stacks finaux ou la mosaïque avec la même
    classe, les mêmes paramètres et les mêmes exports que postProcess.py.
 
 Usage:
-    python lightProcessor.py <répertoire_session> [options]
-    python lightProcessor.py <répertoire1> <répertoire2> [répertoire3...] --mosaic [options]
+    python lightProcess.py <répertoire_objet> [options]
+    python lightProcess.py <répertoire_objet> --mosaic [options]
 
 Exemples:
-    # Traitement d'une seule session
-    python lightProcessor.py /path/to/session_M31 --dark-lib /path/to/dark_library
+    # Champ simple : M31/<session>/light
+    python lightProcess.py /path/to/M31 --dark-lib /path/to/dark_library
 
     # Traitement sans utiliser de master dark
-    python lightProcessor.py /path/to/session_M31 --no-dark
+    python lightProcess.py /path/to/M31 --no-dark
 
-    # Traitement avec création de mosaïque automatique
-    python lightProcessor.py /path/to/session_M31_nord /path/to/session_M31_sud --mosaic
+    # Mosaïque : M31/<panneau>/<session>/light
+    python lightProcess.py /path/to/M31 --mosaic
 
-    # Mosaïque avec nom personnalisé
-    python lightProcessor.py session1 session2 session3 --mosaic --mosaic-name "M31_complete"
+    # Nom de sortie distinct du répertoire d'entrée
+    python lightProcess.py /path/to/M31 --mosaic --output-name "M31_complete"
 """
 
 from __future__ import annotations
@@ -43,6 +46,14 @@ from typing import TYPE_CHECKING
 # Add the parent directory to the path to import the lib module
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from lib.acquisition_tree import (
+    BIAS_PROCESS_DIR_NAME,
+    DARK_PROCESS_DIR_NAME,
+    FLAT_PROCESS_DIR_NAME,
+    MASTER_BIAS_DIR_NAME,
+    MASTER_DARK_DIR_NAME,
+    MASTER_FLAT_DIR_NAME,
+)
 from lib.output_layout import OutputLayout
 from lib.config import Config
 from lib.completion_sound import CompletionSound
@@ -64,95 +75,6 @@ class HelpFormatter(
     argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter
 ):
     """Formatter d'aide qui conserve les sauts de ligne et affiche les valeurs par défaut."""
-
-
-def calculate_common_basename(session_dirs: list[Path]) -> str:
-    """
-    Calcule le nom de base commun à partir d'une liste de répertoires de session.
-
-    Args:
-        session_dirs: Liste des répertoires de session
-
-    Returns:
-        Préfixe commun nettoyé ou mot commun d’au moins trois caractères.
-        Une liste vide retourne une chaîne vide ; une session conserve son nom.
-
-    Examples:
-        >>> calculate_common_basename([Path("session_M31_nord"), Path("session_M31_sud")])
-        'session_M31'
-        >>> calculate_common_basename([Path("NGC7000_panel1"), Path("NGC7000_panel2")])
-        'NGC7000_panel'
-    """
-    if not session_dirs:
-        return ""
-
-    # Extraire les noms de base (basename) de chaque répertoire
-    basenames = [session_dir.name for session_dir in session_dirs]
-
-    if len(basenames) == 1:
-        return basenames[0]
-
-    # Trouver le préfixe commun
-    common_prefix = ""
-    min_length = min(len(name) for name in basenames)
-
-    for i in range(min_length):
-        char = basenames[0][i]
-        if all(name[i] == char for name in basenames):
-            common_prefix += char
-        else:
-            break
-
-    # Nettoyer le préfixe commun (enlever les caractères de fin non alphanumériques)
-    common_prefix = common_prefix.rstrip("_-. ")
-
-    # Retenir directement un préfixe suffisamment long
-    if len(common_prefix) >= 3:
-        return common_prefix
-
-    # Si le préfixe est trop court, essayer une approche par mots
-    words_sets = [
-        set(name.replace("_", " ").replace("-", " ").split()) for name in basenames
-    ]
-    common_words = set.intersection(*words_sets) if words_sets else set()
-
-    if common_words:
-        # Prendre le mot le plus long
-        longest_word = max(common_words, key=len)
-        if len(longest_word) >= 3:
-            return longest_word
-
-    return common_prefix
-
-
-def discover_session_roots(root_dir: Path) -> list[Path]:
-    """Délègue à LightProcessor la découverte des sous-sessions d'une session.
-
-    Ce point d'entrée est conservé pour les appelants historiques ; les règles
-    de découverte appartiennent à la classe qui orchestre la session.
-    """
-    from lib.lightprocessor import LightProcessor
-
-    return LightProcessor.discover_subsessions(root_dir)
-
-
-def build_session_target_map(
-    input_roots: list[Path],
-) -> tuple[list[Path], dict[Path, Path]]:
-    """Associe chaque sous-session à la session fournie en paramètre."""
-    session_dirs: list[Path] = []
-    session_to_target: dict[Path, Path] = {}
-
-    for session_path in input_roots:
-        discovered = discover_session_roots(session_path)
-        if not discovered:
-            continue
-
-        for child in discovered:
-            session_dirs.append(child)
-            session_to_target[child] = session_path
-
-    return session_dirs, session_to_target
 
 
 def normalize_work_base(work_dir: Path) -> Path:
@@ -193,6 +115,64 @@ def should_rebuild_stack(combined_output: Path, calibrated_dirs: list[Path]) -> 
     return latest_input > combined_mtime
 
 
+def _build_level_masters(
+    raw_dir: Path | None, master_dir: Path, work_dir: Path, args: argparse.Namespace,
+    bias: bool = False, bias_levels: list[Path] | None = None,
+) -> Path | None:
+    """Compile les darks (ou bias) bruts d'un niveau (objet ou panneau) en masters.
+
+    Parameters
+    ----------
+    raw_dir : Path or None
+        Dossier de darks (ou de bias) du niveau ; None si le niveau n'en a pas.
+    master_dir : Path
+        Dossier ``master_dark`` (ou ``master_bias``) du niveau dans
+        l'arborescence de sortie.
+    work_dir : Path
+        Dossier ``dark_process`` (ou ``bias_process``) du niveau dans
+        l'arborescence de travail : journal ``master_dark.log`` (ou
+        ``master_bias.log``) et journaux Siril de chaque empilement.
+    args : argparse.Namespace
+        Options résolues : ``no_dark``, ``dry_run``, ``force_reprocess``,
+        ``temperature_precision``.
+    bias : bool, optional
+        Compiler des bias, utilisés pour calibrer les flats sans darkflat.
+    bias_levels : list of Path, optional
+        Master bias du niveau vers la racine, déjà construits : leur médiane
+        est retirée du contrôle de médiane des darks.
+
+    Returns
+    -------
+    Path or None
+        ``master_dir`` à consulter pour les sessions de ce niveau, ou None
+        sans darks bruts ou avec --no-dark. En simulation, il est retourné
+        sans être construit.
+
+    Raises
+    ------
+    RuntimeError
+        Si un empilement Siril échoue.
+    """
+    if raw_dir is None or args.no_dark:
+        return None
+    from lib.darkprocess import BiasLib, DarkLib
+
+    label = "bias" if bias else "darks"
+    if args.dry_run:
+        logging.info("[DRY-RUN] Master %s prévus depuis %s vers %s", label, raw_dir, master_dir)
+        return master_dir
+    if bias:
+        library = BiasLib(force_recalc=args.force_reprocess, library_path=master_dir,
+                          work_dir=work_dir, temperature_precision=args.temperature_precision)
+    else:
+        library = DarkLib(force_recalc=args.force_reprocess, library_path=master_dir,
+                          work_dir=work_dir, temperature_precision=args.temperature_precision,
+                          bias_levels=bias_levels or ())
+    masters = library.build_level_masters(raw_dir)
+    logging.info("Master %s de niveau %s : %d", label, master_dir, len(masters))
+    return master_dir
+
+
 def _resume_mode(args: argparse.Namespace) -> bool:
     """Vrai pour une reprise du post-traitement sans calibration ni empilement."""
     return any(getattr(args, name, False)
@@ -212,14 +192,17 @@ def main() -> int:
 
     siril_pipeline_epilog = """
 Flux de traitement attendu:
-    1) Pour chaque sous-session, on trouve les lights et les flats disponibles.
+    0) On valide toute l'arborescence d'entree avant calcul, puis on compile les
+       darks bruts de l'objet et de chaque panneau en master darks.
+    1) Pour chaque sous-session, on trouve les lights et les flats disponibles,
+       et on compile ses darks bruts eventuels en master darks.
     2) Si des flats existent et sont actifs (sans --no-flat), on les calibre avec un master dark pour creer
        un master flat de cette sous-session.
     3) On calibre ensuite les lights de cette sous-session avec le master dark et le master flat.
     4) On exporte la sequence calibree sous forme de FITS, sans stack intermediaire.
     5) Une fois toutes les sous-sessions traitees, on reconstruit la sequence finale sur l'ensemble
-       des FITS calibres et on effectue un stack par session fournie, meme avec une seule sous-session.
-    6) Avec --mosaic, on assemble uniquement ces stacks de sessions.
+       des FITS calibres et on effectue un stack par panneau, meme avec une seule sous-session.
+    6) Avec --mosaic, on assemble uniquement ces stacks de panneaux.
     7) Avec --postprocess, on traite chaque stack final, ou uniquement la mosaique
        si elle est demandee, avec les memes options que postProcess.py.
 
@@ -232,7 +215,7 @@ Exemple de pipeline Siril par sous-session:
     3) calibrate <sequence_name> -dark=<master_dark> -flat=<master_flat> -cc=dark -cfa -equalize_cfa
        Ajouter -debayer en mode drizzle=off ; conserver le CFA en auto/force.
     4) copie Python de process/pp_<sequence_name>_*.fit(s) vers
-       <output_dir>/<objet>/01_calibration/[part_XX/]01_session/<sous-session>/..._calibrated
+       <output_dir>/<objet>/01_calibration/[<panneau>/]01_session/<sous-session>/..._calibrated
 
 Stack final sur l'ensemble des sorties calibrees d'une session:
     1) 02_registration : sequence stack_ par liens vers les FITS calibres, sans convert
@@ -246,24 +229,25 @@ Stack final sur l'ensemble des sorties calibrees d'une session:
        seqapplyreg <sequence> -filter-included -framing=min (-drizzle si pertinent)
        stack <alignee> <method/rejection> ... -output_norm -out=<sortie>
        Recadrage a la zone couverte, puis resolution astrometrique du stack.
-       Ces etapes sont sous 01_calibration/[part_XX/], a cote de 01_session.
+       Ces etapes sont sous 01_calibration/[<panneau>/], a cote de 01_session.
        Toutes les methodes utilisent seqapplyreg -filter-included -framing=min
        pour recadrer les poses selectionnees sur leur champ commun avant le stack.
 
 Sorties:
     - Des FITS calibres par sous-session
-    - 01_calibration : sous-sessions et stacks ; part_XX par panneau en mosaique
+    - 01_calibration : sous-sessions et stacks ; un dossier par panneau en mosaique ;
+      master_dark/ a chaque niveau dote de darks bruts
     - 02_mosaic/image.fits : assemblage ou copie du stack si champ simple
     - 03_photometrie, 04_aberration_remover, 05_restoration, 06_autoghs, 07_color :
       traitements et rapports
     - Syntheses JSON/TXT dans leurs etapes ; resultat final <objet>.fits a la racine
-    - Hors --mosaic : exactement un repertoire d'entree
+    - Toujours un seul repertoire d'entree, celui de l'objet
 
 Traitement Siril de mosaique (si --mosaic):
     1) convert mosaic_ -out=<mosaic_output_dir>
     2) seqplatesolve mosaic_ -force -nocache -disto=ps_distortion
     3) seqapplyreg mosaic_ -framing=max
-    4) stack r_mosaic_ rej 3 3 -norm=addscale -output_norm -rgb_equal -maximize -overlap_norm -feather=5 -out=<mosaic_name>_mosaic
+    4) stack r_mosaic_ rej 3 3 -norm=addscale -output_norm -rgb_equal -maximize -overlap_norm -feather=5 -out=<objet>_mosaic
 """
 
     parser = argparse.ArgumentParser(
@@ -314,12 +298,6 @@ Traitement Siril de mosaique (si --mosaic):
     )
 
     args = config.parse_args(parser)
-    if not args.create_mosaic and len(args.session_dirs) != 1:
-        logging.error('Hors mosaïque, fournir exactement un répertoire de données d’entrée')
-        return 1
-    if args.create_mosaic and len(args.session_dirs) < 2:
-        logging.error('Une mosaïque nécessite au moins deux répertoires de données d’entrée')
-        return 1
 
     from lib.drizzle import validate_settings
 
@@ -387,7 +365,7 @@ def _process_sessions(
     Retourne 0 si toutes les opérations requises réussissent, 1 sinon.
     Les exceptions non traitées remontent vers main et libèrent son contexte.
     """
-    from lib.lightprocessor import LightProcessor
+    from lib.lightprocessor import FlatLevel, LightProcessor
     from lib.light_stacking import SessionStackingProcessor
     from lib.postprocess import PostProcessingProcessor
     from lib.siril import Siril
@@ -406,49 +384,22 @@ def _process_sessions(
             f"Répertoire de travail normalisé: {args.work_dir} -> {work_base_dir}"
         )
 
-    # Validation des répertoires de session
-    input_roots: list[Path] = []
-    for session_path in args.session_dirs:
-        session_dir = Path(session_path).expanduser().absolute()
-        if not session_dir.exists():
-            logging.error(f"Le répertoire de session n'existe pas: {session_dir}")
-            return 1
+    # Validation de toute l'arborescence d'entrée avant tout calcul.
+    from lib.acquisition_tree import AcquisitionTree
 
-        if not session_dir.is_dir():
-            logging.error(f"Le chemin spécifié n'est pas un répertoire: {session_dir}")
-            return 1
-
-        discovered = [] if _resume_mode(args) else discover_session_roots(session_dir)
-        if not discovered and not _resume_mode(args):
-            logging.error(
-                f"Aucun répertoire 'light' ou 'Light' trouvé dans: {session_dir}"
-            )
-            logging.info(
-                "Structure attendue: session_dir/light/ ou session_dir/Light/ (et optionnellement session_dir/flat/)"
-            )
-            return 1
-
-        input_roots.append(session_dir)
-
-    if not args.create_mosaic and len(input_roots) != 1:
-        logging.error('Hors mosaïque, fournir exactement un répertoire de données d’entrée')
+    try:
+        tree = AcquisitionTree.discover(args.input_dir, args.create_mosaic)
+    except ValueError as error:
+        logging.error("%s", error)
         return 1
-    if args.create_mosaic and len(input_roots) < 2:
-        logging.error('Une mosaïque nécessite au moins deux répertoires de données d’entrée')
+    input_roots = [panel.path for panel in tree.panels]
+    # Le répertoire d'entrée nomme la sortie, sauf nom court explicite.
+    object_name = (tree.root.name if args.output_name is None
+                   else args.output_name)
+    if object_name in ("", ".", "..") or any(c in object_name for c in '/\\\n\r\x00"'):
+        logging.error("Nom de sortie incompatible avec un nom de répertoire : %r", object_name)
         return 1
-    if len({root.resolve() for root in input_roots}) != len(input_roots):
-        logging.error('Chaque répertoire de données d’entrée doit être distinct')
-        return 1
-    object_name = input_roots[0].name
-    if args.create_mosaic:
-        object_name = args.mosaic_name or calculate_common_basename(input_roots)
-        if not object_name or (not args.mosaic_name and len(object_name) < 3):
-            logging.error("Nom automatique trop court ; fournir --mosaic-name")
-            return 1
-        if object_name in (".", "..") or any(c in object_name for c in '/\\\n\r\x00"'):
-            logging.error("Nom de mosaïque incompatible avec un nom de répertoire")
-            return 1
-        args.mosaic_name = object_name
+    args.mosaic_name = object_name if args.create_mosaic else None
     layout = OutputLayout((output_base_dir if output_base_dir.name == object_name else output_base_dir / object_name).resolve())
     work_layout = OutputLayout((work_base_dir if work_base_dir.name == object_name else work_base_dir / object_name).resolve())
     args.mosaic_directory = layout.mosaic
@@ -483,35 +434,29 @@ def _process_sessions(
             logging.error("Reprise du rendu impossible : %s", error)
             return 1
 
-    session_dirs, session_to_target = build_session_target_map(input_roots)
-    if not session_dirs:
-        logging.error("Aucune sous-session valide à traiter")
-        return 1
-
-    for root_dir in input_roots:
-        discovered = discover_session_roots(root_dir)
-        logging.info("Session %s : %d sous-session(s)", root_dir, len(discovered))
-
+    session_dirs = list(tree.sessions)
+    for panel in tree.panels:
+        logging.info("Panneau %s : %d session(s)", panel.path, len(panel.sessions))
     logging.info(
         f"Validation réussie pour {len(session_dirs)} répertoires de sous-session"
     )
 
     if args.purge_target:
-        source_roots = [root.resolve() for root in input_roots]
-        for tree in dict.fromkeys((layout.root, work_layout.root)):
-            if any(root == tree or root.is_relative_to(tree) or tree.is_relative_to(root)
+        source_roots = [root.resolve() for root in (tree.root, *input_roots)]
+        for target in dict.fromkeys((layout.root, work_layout.root)):
+            if any(root == target or root.is_relative_to(target) or target.is_relative_to(root)
                    for root in source_roots):
-                logging.error('Refus de purger un répertoire contenant les données d’entrée : %s', tree)
+                logging.error('Refus de purger un répertoire contenant les données d’entrée : %s', target)
                 return 1
-            if tree.exists() and not args.dry_run:
-                shutil.rmtree(tree)
-                logging.info('Arborescence cible purgée : %s', tree)
+            if target.exists() and not args.dry_run:
+                shutil.rmtree(target)
+                logging.info('Arborescence cible purgée : %s', target)
     if not args.dry_run:
         layout.create()
 
     if args.create_mosaic:
         logging.info(
-            "Mosaïque demandée à partir des stacks des %d sessions", len(input_roots)
+            "Mosaïque demandée à partir des stacks des %d panneaux", len(input_roots)
         )
 
     # Configuration globale de Siril
@@ -546,8 +491,59 @@ def _process_sessions(
         logging.error('Plan des calibrations invalide : %s', error)
         return 1
     calibration_results = []
-    for root_dir, calibration_dir in zip(input_roots, calibration_dirs):
+    rebuilt_master_flats: set[str] = set()
+    try:
+        # Bias d'abord : le contrôle des darks retire leur médiane.
+        root_bias = _build_level_masters(
+            tree.bias_dir, layout.calibration / MASTER_BIAS_DIR_NAME,
+            work_layout.calibration / BIAS_PROCESS_DIR_NAME, args, bias=True)
+        root_masters = _build_level_masters(
+            tree.dark_dir, layout.master_darks,
+            work_layout.calibration / DARK_PROCESS_DIR_NAME, args,
+            bias_levels=[root_bias] if root_bias else [])
+    except (OSError, RuntimeError, ValueError) as error:
+        logging.error("Master darks ou bias de %s impossibles : %s", tree.root, error)
+        return 1
+    for panel, calibration_dir in zip(tree.panels, calibration_dirs):
+        root_dir = panel.path
+        dark_levels = [root_masters] if root_masters else []
+        bias_levels = [root_bias] if root_bias else []
+        if args.create_mosaic:
+            panel_level_work = work_layout.root / calibration_dir.relative_to(layout.root)
+            try:
+                panel_bias = _build_level_masters(
+                    panel.bias_dir, calibration_dir / MASTER_BIAS_DIR_NAME,
+                    panel_level_work / BIAS_PROCESS_DIR_NAME, args, bias=True)
+                if panel_bias:
+                    bias_levels.insert(0, panel_bias)
+                panel_masters = _build_level_masters(
+                    panel.dark_dir, calibration_dir / MASTER_DARK_DIR_NAME,
+                    panel_level_work / DARK_PROCESS_DIR_NAME, args,
+                    bias_levels=bias_levels)
+            except (OSError, RuntimeError, ValueError) as error:
+                logging.error("Master darks ou bias du panneau %s impossibles : %s",
+                              root_dir, error)
+                return 1
+            if panel_masters:
+                dark_levels.insert(0, panel_masters)
+        # Flats des niveaux supérieurs, du plus proche au plus lointain ; leurs
+        # master flats sont rangés au niveau, créés au premier besoin.
+        panel_work = work_layout.root / calibration_dir.relative_to(layout.root)
+        # Les darks et bias de ces flats se cherchent depuis leur niveau vers la racine.
+        flat_levels = [
+            FlatLevel(raw, output / MASTER_FLAT_DIR_NAME, work / FLAT_PROCESS_DIR_NAME,
+                      tuple(darks), tuple(biases))
+            for raw, output, work, darks, biases in (
+                (panel.flat_dir, calibration_dir, panel_work, dark_levels, bias_levels),
+                (tree.flat_dir, layout.calibration, work_layout.calibration,
+                 [root_masters] if root_masters else [], [root_bias] if root_bias else []),
+            )
+            if raw is not None
+        ]
         panel_args = argparse.Namespace(**vars(args))
+        # Un seul ensemble par traitement : --force reconstruit chaque master
+        # flat une fois, même partagé par plusieurs panneaux ou sessions.
+        panel_args.rebuilt_master_flats = rebuilt_master_flats
         panel_args.calibration_output_dir = calibration_dir
         panel_args.calibration_work_dir = work_layout.root / calibration_dir.relative_to(layout.root)
         if not args.dry_run:
@@ -558,6 +554,9 @@ def _process_sessions(
             work_base_dir=work_base_dir,
             args=panel_args,
             stack_params=stack_params,
+            dark_levels=dark_levels,
+            flat_levels=flat_levels,
+            bias_levels=bias_levels,
         )
         calibration_results.append(dict(
             source=str(root_dir.resolve()), directory=str(panel_args.calibration_output_dir),
@@ -656,7 +655,6 @@ def _process_sessions(
                 logging.info(f"  - {file}")
 
             mosaic_name = args.mosaic_name
-
             # Same processor contract as the other treatments: parsed options,
             # current image, complementary panels, and a separate JSON report.
             mosaic_args = argparse.Namespace(**vars(args))

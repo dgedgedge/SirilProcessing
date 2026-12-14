@@ -150,7 +150,8 @@ def test_single_range_contract_and_published_artifacts(
     assert all(Path(path).is_file() for path in result["histogram_paths"].values())
     work = tmp_path
     assert sorted(path.name for path in work.iterdir() if path.is_dir()) == [
-        "01_separation", "03_ghs_starless", "03_ghs_stars", "04_recomposition"
+        "00_normalisation", "01_separation", "03_ghs_starless", "03_ghs_stars",
+        "04_recomposition",
     ]
     assert not any(path.name.startswith(".") for path in work.rglob("*"))
     assert all(Path(path).parent == work / "04_recomposition"
@@ -265,7 +266,7 @@ def test_residual_compensation_is_explicit_and_conservative() -> None:
 def test_large_residual_is_compensated_and_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Un dépassement local de type M31 n’interrompt pas une séparation corrigible."""
+    """Un dépassement local n’interrompt pas une séparation corrigible."""
     original = np.full((3, 8, 8), 0.01, dtype=np.float32)
     background = original.copy()
     original[0, 3, 4] = 0.604377627
@@ -308,7 +309,8 @@ def test_range_rendering_survives_local_starnet_overshoot(
         """Ajoute à la séparation synthétique un dépassement positif du fond."""
         result = separate(self, source, report, args)
         background = fits.getdata(result["starless_linear"])
-        background[0, 24, 24] = 0.9
+        # Pixel de ciel : l'entrée normalisée porte le centre de l'étoile à 1.
+        background[0, 5, 5] = 0.9
         residual = fits.getdata(source) - background
         fits.writeto(result["starless_linear"], background, overwrite=True)
         fits.writeto(result["stars_linear"], residual, overwrite=True)
@@ -681,8 +683,8 @@ def test_ordered_autoghs_directory_is_reset_on_rerun(
     assert not list(work.rglob("001"))
     assert len(fake_separation) == 2
     assert sorted(path.name for path in tmp_path.iterdir()) == [
-        "01_separation", "03_ghs_starless", "03_ghs_stars", "04_recomposition",
-        "06_autoghs.json", "linear.fits"
+        "00_normalisation", "01_separation", "03_ghs_starless", "03_ghs_stars",
+        "04_recomposition", "06_autoghs.json", "linear.fits"
     ]
     source = tmp_path / "03_ghs_stars/linear_input.fits"
     source.write_bytes(linear_rgb.read_bytes())
@@ -791,7 +793,7 @@ def test_annotation_distinguishes_estimated_and_unavailable_peak_shifts(shift: f
 
 
 def test_decline_retention_rejection_does_not_claim_the_curve_is_horizontal() -> None:
-    """Le rejet de M33 031 explique le ratio global, sans confondre droite et plateau."""
+    """Le rejet explique le ratio global, sans confondre droite et plateau."""
     from lib.final_render import ghs_annotation
 
     trial = dict(stage='Essai', status='rejected', estimated=True,
@@ -1049,13 +1051,17 @@ def test_branch_diagnostics_are_published_before_recomposition(
         assert Path(report['histogram_gallery']).is_file()
 
 
-@pytest.mark.parametrize('limits', [(-.001046, 1.0), (.1, 1.4), (-3., -2.), (0., 1.)])
+@pytest.mark.parametrize('limits', [(-.001046, 1.0), (.1, 1.4), (-3., -2.), (0., 1.),
+                                    (.0038, .896)])
 def test_render_input_affine_preserves_differences(limits: tuple[float, float]) -> None:
-    """La préparation est globale et réversible aux arrondis float32 près."""
+    """La normalisation est globale, exacte aux bornes et réversible aux arrondis float32 près."""
     data = np.linspace(*limits, 3 * 16 * 16, dtype=np.float32).reshape(3, 16, 16)
     original = data.copy()
     prepared, audit = AutoGHSFinalRenderer.prepare_render_input(data)
-    assert prepared.min() >= 0 and prepared.max() <= 1
+    assert prepared.min() == 0 and prepared.max() == 1
+    assert audit['output_minimum'] == 0 and audit['output_maximum'] == 1
+    assert audit['offset'] == data.min()
+    assert audit['scale'] == float(data.max()) - float(data.min())
     np.testing.assert_allclose(
         prepared.astype(np.float64) * audit['scale'] + audit['offset'],
         original, atol=2e-7,
@@ -1064,6 +1070,28 @@ def test_render_input_affine_preserves_differences(limits: tuple[float, float]) 
     assert audit['applied'] == (limits != (0., 1.))
     if not audit['applied']:
         assert prepared is data
+
+
+def test_render_input_normalisation_locates_its_extremes() -> None:
+    """Le canal et le pixel du point noir et du point haut sont consignés."""
+    data = np.full((3, 4, 5), .5, dtype=np.float32)
+    data[2, 1, 3] = .01
+    data[0, 2, 4] = .9
+    prepared, audit = AutoGHSFinalRenderer.prepare_render_input(data)
+    assert audit['black_point'] == dict(channel='B', row=1, column=3)
+    assert audit['white_point'] == dict(channel='R', row=2, column=4)
+    assert prepared[2, 1, 3] == 0 and prepared[0, 2, 4] == 1
+    assert audit['gain'] == pytest.approx(1 / (.9 - .01))
+    # Un décalage commun garde les autres canaux du point noir au-dessus de 0.
+    assert prepared[0, 1, 3] > 0 and prepared[1, 1, 3] > 0
+
+
+def test_constant_render_input_is_left_unchanged() -> None:
+    """Une image constante n'a pas d'étendue à normaliser."""
+    data = np.full((3, 4, 4), .2, dtype=np.float32)
+    prepared, audit = AutoGHSFinalRenderer.prepare_render_input(data)
+    assert prepared is data
+    assert audit['constant'] and not audit['applied']
 
 
 @pytest.mark.parametrize('data', [
@@ -1096,7 +1124,8 @@ def test_signed_restoration_is_staged_before_starnet(
         assert data.min() == 0 and data.max() == 1
         assert fits.getheader(source)['OBJECT'] == 'Synthetic'
         assert len(fits.getdata(source, extname='AUX')) == 6
-        audit = json.loads((report_path.parent / 'input_preparation.json').read_text())
+        assert source.parent.name == '00_normalisation'
+        audit = json.loads((source.parent / 'input_preparation.json').read_text())
         assert audit['below_zero_count'] == 1
         assert audit['above_one_count'] == 1
         assert audit['image_path'] == str(source)

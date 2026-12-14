@@ -246,10 +246,6 @@ installation réseau complète sur une machine vierge ou sur Mac n'est pas
 certifiée par cet essai. Les téléchargements existants Cosmic/GraXpert conservent
 leurs tests d'acquisition spécifiques.
 
-Le plate solving Siril 1.4.4 a aussi été exécuté avec ce catalogue local et des
-préférences isolées sur un extrait de test de M31 : résolution réussie avec
-217 étoiles appariées. SPCC n'était pas inclus dans cet essai.
-
 ## 5. Cache commun et nettoyage
 
 `lib.resource_cache.ResourceCache` résout `tmp/cache/models/` pour les modèles et

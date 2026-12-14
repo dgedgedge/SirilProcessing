@@ -17,7 +17,7 @@ from lib.auto_ghs import ComputeBackend, GHSOptimizer, HistogramAnalyzer
 from lib.config import Config
 from lib.type_defs import JSONReport
 from lib.ghs_log_histogram import HISTOGRAM_BINS
-from lib.ghs_quartiles import QuartileGHSProcessor, isolated_blackpoint, quartile_profile
+from lib.ghs_quartiles import HP_GRID, QuartileGHSProcessor, isolated_blackpoint, quartile_profile
 
 
 def test_population_sample_preserves_rare_tail_and_weighted_transforms() -> None:
@@ -204,6 +204,8 @@ def test_search_is_deterministic_bounded_and_preserves_source(
     assert report['blackpoint_loss'] <= args.ghs_blackpoint_loss
     assert report['thresholds']['bright'] == .75
     assert report['thresholds']['core'] == .95
+    assert report['protected_hp'] == [report['thresholds'][key]
+                                      for key in ('q90', 'diffuse_high', 'q98', 'q99')]
     assert report['tail_height_target'] == .25 and report['tail_height_channel'] == 'red'
     assert report['after']['tail']['population_scale'] == 1
     assert set(report['tail_channels_after']) == {'red', 'green', 'blue'}
@@ -395,6 +397,20 @@ def test_candidate_grid_has_gentle_and_early_tangent_curves() -> None:
     assert len({tuple(item.values()) for item in records}) == len(records)
     weak = list(QuartileGHSProcessor.candidate_parameters(counts, .03, (.1,)))
     assert all(0 <= item['D'] <= .03 for item in weak)
+
+
+def test_candidate_grid_explores_hp_every_eighth_and_measured_points() -> None:
+    """HP parcourt 0,125 à 1 au pas de 0,125, plus les seuils protégés, avec SP <= HP."""
+    counts = np.full(128, 100.)
+    counts[4] = 100000
+    protected = (.07, .1, .13, .17)
+    records = list(QuartileGHSProcessor.candidate_parameters(counts, 10, protected))
+    grid = {step / 8 for step in range(1, 9)}
+    assert set(HP_GRID) == grid
+    assert {item['HP'] for item in records} == grid | set(protected)
+    for hp in (.125, .375, .625, .875):
+        assert any(item['HP'] == hp and item['D'] > 0 for item in records)
+    assert all(item['SP'] <= item['HP'] for item in records)
 
 
 def test_finalist_order_spreads_families_before_near_duplicates() -> None:
@@ -805,3 +821,29 @@ def test_repeated_probe_neighbors_do_not_create_a_measurable_bright_region(
     assert 'highlight probe: color_drift' not in reasons
     assert 'highlight probe: highlight_contrast loss' not in reasons
     assert report['iterations'][0]['validations']
+
+
+@pytest.mark.parametrize('mode', ['thread', 'fork'])
+@pytest.mark.parametrize('engine_name', ['quartile', 'shape'])
+def test_parallel_sample_scoring_matches_serial_search(
+    monkeypatch: pytest.MonkeyPatch, mode: str, engine_name: str,
+) -> None:
+    """Les essais répartis sur plusieurs CPU donnent le rapport et l'image de la série."""
+    import multiprocessing
+    from lib.ghs_log_render import ShapeGHSProcessor
+
+    if mode not in multiprocessing.get_all_start_methods() + ['thread']:
+        pytest.skip('fork indisponible')
+    engine = QuartileGHSProcessor if engine_name == 'quartile' else ShapeGHSProcessor
+    args = GHSOptimizer.options(argparse.Namespace(ghs_quartile_iterations=2))
+    backend, analyzer = ComputeBackend('cpu'), HistogramAnalyzer(256)
+    results = {}
+    for current in ('serial', mode):
+        monkeypatch.setenv('SIRIL_PARALLEL_MODE', current)
+        results[current] = engine().search(field(), analyzer, backend, args)
+    expected, report = results['serial']
+    output, parallel = results[mode]
+    np.testing.assert_array_equal(output, expected)
+    assert json.dumps(parallel, sort_keys=True, default=str) == json.dumps(
+        report, sort_keys=True, default=str)
+    assert report['iterations'][0]['candidate_count'] > 0

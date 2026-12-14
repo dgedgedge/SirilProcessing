@@ -251,8 +251,11 @@ branches et affine les grands écarts de position du pic ; voir
 Chaque passage explore douze forces jusqu'à D maximal, complétées par les
 forces faibles D=0,0625, 0,125, 0,25, 0,5, 0,75 et 1 lorsqu'elles restent sous
 la limite. D=0 permet un point noir seul ; son identité n'est évaluée qu'une
-fois par point noir. B vaut 15 ou 5. HP explore 0,25, 0,5, 0,75 et 1, ainsi
-que Q90, Q95 et Q98 de luminosité estimés au début de la phase et figés.
+fois par point noir. B vaut 15 ou 5. HP explore 0,125 à 1 au pas de 0,125,
+ainsi que Q90, Q95, Q98 et Q99 de luminosité estimés au début de la phase et
+figés (`protected_hp` dans le rapport). Ce pas fin et Q99 donnent des
+raccords proches des hautes lumières de l'objet ; le classement échantillonné
+évalue en contrepartie davantage de candidats.
 Seules les combinaisons SP <= HP sont essayées. SP explore zéro, le pic et
 jusqu'à deux changements de pente. Ceux-ci sont estimés par deux droites
 locales sur huit classes de chaque côté, uniquement lorsque ces classes sont
@@ -269,6 +272,22 @@ pour les autres forces, puis courbes larges. Le groupe contenant le meilleur
 gain commence. Dans chaque groupe, le meilleur candidat de chaque famille
 (B, HP, octile de SP) précède ses variantes de force et de point noir.
 Cette diversification ne modifie pas le score qui choisit le résultat final.
+
+<a id="essais-en-parallele"></a>
+
+**Essais en parallèle.** Les essais d'une passe sur l'échantillon, puis ceux de
+chaque tour d'affinage du pic, sont indépendants : ils sont répartis entre
+processus enfants créés par `fork` (`lib.parallel_tasks.ordered_map`), au plus
+`N − 1` pour `N` processeurs logiques, sans dépasser les processeurs
+utilisables ni le nombre d'essais. Les enfants ne calculent qu'avec NumPy, sans
+appel CUDA, et ne modifient pas l'état du processus principal. Leurs résultats
+sont fusionnés dans l'ordre des essais, comme en série : départages, refus de
+forme retenus, finalistes et rapports sont inchangés. Sans `fork`, ou avec
+`SIRIL_PARALLEL_MODE=thread`, les essais utilisent des threads ;
+`SIRIL_PARALLEL_MODE=serial` les exécute un par un (voir
+[l'exécution simultanée](quality-processors.md#execution-simultanee)). Les
+validations sur tous les pixels, sur le backend NumPy ou CuPy (GPU), restent
+exécutées une à une, dans l'ordre des candidats.
 
 Les candidats doivent passer les gardes sur l'échantillon avant validation
 sur tous les pixels du backend NumPy/CuPy déjà choisi. Le budget est de
@@ -314,7 +333,7 @@ Le point noir est calculé dans le type source, puis le GHS en float64 avant
 retour au type source, dans le même ordre numérique que le calcul plein champ.
 Aucun halo, lissage ou changement d'histogramme n'est introduit par les blocs.
 
-Sur M31 (2950 × 7828), un tableau RGB float64 plein champ représente environ
+Sur un champ de 2950 × 7828 pixels, un tableau RGB float64 plein champ représente environ
 529 Mio ; avec le budget par défaut, chaque tableau temporaire de bloc est
 limité à **6 Mio**. Plusieurs temporaires coexistent dans le noyau, mais leur
 taille est bornée par le bloc. La sortie d'un candidat reste une image complète
@@ -334,15 +353,6 @@ supplémentaire n'ajoute pas de collection d'images candidates sur CUDA ; les
 validations complètes et leurs blocs gardent le même budget. La reprise
 conditionnelle augmente aussi le temps de recherche lorsque les objectifs
 des deux premiers moteurs restent incomplets.
-
-Sur un essai CUDA réel de M31 (2950 × 7828), le GHS complet, depuis RANGE,
-a terminé cinq passes de rectitude et 60 validations complètes, avec quatre
-passes appliquées. Le maximum de mémoire CuPy active mesuré par hook est
-3,69 Go pour le GHS complet, dont 2,24 Go pendant la rectitude ; le pool a
-réservé jusqu'à 3,98 Go sur un GPU de 8 Go. Ces valeurs dépendent de cette
-entrée, du pilote et du budget par défaut ; elles ne constituent pas une
-borne universelle. Ce contrôle de mémoire est distinct de la validation des critères de qualité
-et ne prouve pas à lui seul leur atteinte.
 
 Les références nécessaires aux protections cumulatives restent disponibles :
 entrée de phase, résultat courant, et recomposition de référence si des étoiles
@@ -480,32 +490,16 @@ La formule de hauteur est vérifiée avec un pic de 10 000 pixels et une queue
 de 10 pixels (hauteur 0,25), les maxima indépendants des canaux, le changement
 de population, les niveaux inconnus, la désactivation et le plafonnement du
 bonus. Un essai échantillonné est confronté au recomptage du champ complet et
-la hauteur de la recomposition est vérifiée avec des étoiles fixes.
+la hauteur de la recomposition est vérifiée avec des étoiles fixes. Pour les
+deux moteurs (droite et forme), la recherche avec essais en processus `fork`
+ou en threads donne la même image et le même rapport qu'en série.
 Ces cas synthétiques vérifient le critère et ne remplacent pas une validation
-sur des images réelles.
-
-Les essais réels réutilisent les couches StarNet et les entrées de phase de
-NGC7331, M33 et M31, sur des copies externes au dépôt. Ils vérifient le départ
-imposé à la sortie du pic, la régression soutenue à 0,8, la hauteur rouge à
-0,875 et les mesures diffuses avant/après. Ils ne réexécutent ni StarNet ni
-la couleur finale. La sortie du pic est auditée au même titre que les
+sur des images réelles. La sortie du pic est auditée au même titre que les
 bornes de la droite : les anciens segments de queue situés plus loin ne
 suffisent pas à satisfaire ce contrôle. Un résultat incomplet reste indiqué
-comme tel, même si son rendu visuel progresse.
-
-| Champ | Recherche retenue | Segment depuis la sortie du pic | Niveau à 0,8 (pixels/classe) | Objectifs |
-| --- | --- | --- | --- | --- |
-| M33 | niveau | 0,1172 → 0,8594 | 420,0 | atteints |
-| M31 | population | 0,2813 → 0,8047 | 10,5 | atteints |
-| NGC7331 | population | 0,1641 → 0,4375 | non validé : hors du segment | incomplets |
-
-Sur NGC7331, la reprise pondérée applique six passes puis s'arrête à la
-septième : ses deux derniers candidats améliorant le score estimé sont
-rejetés par les protections de contraste brillant et de chroma, avant le
-recomptage complet. Il ne s'agit pas d'un épuisement du budget de validations.
-Le seuil à 0,8 et la hauteur rouge à 0,875 restent non atteints. La recherche
-ne prouve pas qu'aucune autre courbe serait possible ; elle n'en trouve pas
-dans la grille explorée sous ces protections.
+comme tel, même si son rendu visuel progresse. La recherche ne prouve pas
+qu'aucune autre courbe serait possible ; elle n'en trouve pas dans la grille
+explorée sous ses protections.
 
 Le niveau d’histogramme est un proxy de présentation, pas une garantie de
 luminosité perçue ni une mesure photométrique.

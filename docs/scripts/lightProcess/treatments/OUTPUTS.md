@@ -10,7 +10,7 @@ Place dans le traitement : [processus en sept étapes](../../../process/README.m
 Les nouvelles exécutions suivent [l'arborescence numérotée](../output-layout.md) :
 `01_calibration`, `02_mosaic`, `03_photometrie`, `04_aberration_remover`,
 `05_restoration`, `06_autoghs`,
-`07_color`. Les panneaux sont sous `01_calibration/part_XX`, les sous-sessions
+`07_color`. Les panneaux sont sous `01_calibration/<panneau>`, les sessions
 sous leur dossier `01_session/`. Le stack est `stack_combined.fits` avec son
 rapport `stack_combined.drizzle.json`.
 
@@ -31,11 +31,11 @@ Voir [le pipeline commun et ses erreurs](../../postProcess/pipeline.md).
 | Option ou condition | Comportement |
 |---|---|
 | Calibrations existantes, sans `--force` | Réutilisation du groupe exporté, sauf reconstruction nécessaire pour retrouver le CFA natif |
-| `--force` | Retraitement des groupes de calibration |
+| `--force` | Retraitement des groupes de calibration ; chaque master flat est reconstruit une fois par exécution |
 | `--force-stacking` | Récupération sur disque des `pp_*.fit(s)` dans les dossiers calibrés des sous-sessions et reconstruction du stack combiné |
 | Stack existant compatible | Réutilisation si le rapport est terminé, les paramètres correspondent et les entrées ne sont pas plus récentes |
 | `--keep-intermediate` | Conservation des répertoires temporaires de séquences de calibration |
-| `--purge-target` | Suppression préalable des arborescences de sortie et de travail de la session |
+| `--purge-target` | Suppression préalable des arborescences de sortie et de travail de l’objet (masters de niveau et anciens dossiers `part_XX` compris) |
 
 La présence de calibrations suffit à permettre leur réutilisation : le cache
 de groupe n’est pas une vérification complète de tous les paramètres de

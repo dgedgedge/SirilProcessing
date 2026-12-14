@@ -114,4 +114,3 @@ L’inspection des candidats demeure nécessaire.
 Les tests synthétiques vérifient une étoile absente du catalogue candidat,
 un léger déplacement et une réduction connue de largeur, un signal candidat
 perdu, les références faibles ou proches du bord et les dimensions incompatibles.
-Les essais sur M33 lisent des images existantes et ne remplacent pas les sorties.

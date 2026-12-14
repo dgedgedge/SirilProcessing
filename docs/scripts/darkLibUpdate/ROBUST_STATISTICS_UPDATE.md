@@ -25,9 +25,26 @@ ADU) et IQR. S'y ajoutent :
 
 | Test | Rejet si | Option | Défaut | Détecte |
 |---|---|---|---|---|
-| 1. Médiane | médiane > seuil (ADU) | `--max-median-adu` | 200 | lumière résiduelle |
+| 1. Médiane | médiane > seuil (ADU) ; médiane − médiane du master bias > seuil si un master bias compatible est connu | `--max-median-adu` | 200 | lumière résiduelle |
 | 2. Pixels chauds | `hot_pixels_percent_std` > seuil (%) | `--max-hot-pixels-percent` | 1,0 | étoiles, lumière |
 | 3. Fond non uniforme | `background_variation` > seuil + `background_sampling` | `--max-background-variation` | 0,5 | fuite de lumière, gradient |
+
+<a id="mediane-au-dessus-du-bias"></a>
+
+**Médiane au-dessus du bias.** Le test 1 est absolu dans la bibliothèque de
+`darkLibUpdate`, qui ne gère pas de bias. Pour les master darks compilés par
+`lightProcess` depuis les dossiers `dark/` d'une session, d'un panneau ou de
+l'objet ([calibration par niveau](../lightProcess/SESSIONS.md#calibration-par-niveau)),
+les master bias sont construits d'abord. Si un master bias compatible existe au
+niveau des darks ou au-dessus (même caméra et binning, gain arrondi à une unité
+près, même offset s'il est présent des deux côtés), le seuil porte sur
+`médiane(dark) − médiane(master bias)`, c'est-à-dire sur le seul courant
+d'obscurité. Le piédestal d'offset dépasse à lui seul 200 ADU sur certaines
+caméras. Le master bias retenu est le premier compatible, du niveau des darks
+vers l'objet ; sa médiane est ramenée à l'échelle 0–65535 s'il est enregistré
+en flottants normalisés, et le journal l'indique :
+`Médiane des darks contrôlée au-dessus du master bias <chemin> (<médiane> ADU)`.
+Sans master bias compatible, le test reste absolu.
 
 Ces trois options n'ont pas d'équivalent court ; elles sont sauvegardées avec
 `-S` comme les autres réglages ([configuration persistante](VALIDATION_CONFIG_GUIDE.md)).
@@ -36,6 +53,7 @@ Messages de rejet :
 
 ```text
 Median too high: <médiane> > <seuil> ADU (probable light leak)
+Median too high above bias: <médiane> - <médiane bias> = <écart> > <seuil> ADU (probable light leak)
 Too many hot pixels: <pourcentage>% > <seuil>% (probable stars/light)
 Non-uniform background: block median spread <écart> ADU = <variation> × pixel noise (<bruit> ADU) > <limite> (light leak or gradient)
 ```
@@ -75,8 +93,6 @@ ignorées sans erreur.
 
 ## 4. Valeurs observées
 
-- Darks réels de la bibliothèque (09/12/2026, avant le retrait d'un pas, qui ne
-  peut que réduire la variation) : `background_variation` ≤ 0,056.
 - Essai synthétique, 2 000 × 3 000 pixels, bruit gaussien d'écart-type 71 ADU
   autour de 184 ADU : variation ≈ 0 (≤ 0,014 selon le tirage ; accepté, limite 0,527) ; même image avec
   une rampe horizontale de 150 ADU : variation 1,63 (rejeté).
@@ -86,8 +102,7 @@ ignorées sans erreur.
 ## 5. Limites
 
 - Un dark écrêté à zéro (offset trop bas : médiane 0, MAD 0) n'est détecté ni
-  par le test 1 ni par le test 3 ; sa variation vaut 0. Des darks de gain 1,
-  pose 120 s, offset 0 (09/12/2026) ont une médiane nulle. Ce défaut est à
+  par le test 1 ni par le test 3 ; sa variation vaut 0. Ce défaut est à
   repérer à l'acquisition.
 - Le test 2 suppose une distribution proche de la normale ; un capteur très
   riche en pixels chauds peut demander un seuil plus haut.

@@ -3,9 +3,9 @@
 [Documentation](../../README.md)
 
 
-`lightProcess.py` et son wrapper `lightProcess.sh` traitent une session (plusieurs uniquement avec `--mosaic`), chacune
-composée d’une ou plusieurs sous-sessions. Cet ensemble décrit leur utilisation
-et le détail des traitements effectués.
+`lightProcess.py` et son wrapper `lightProcess.sh` traitent un objet : un
+répertoire composé d’une ou plusieurs sessions, ou de panneaux avec `--mosaic`.
+Cet ensemble décrit leur utilisation et le détail des traitements effectués.
 
 Le [processus de traitement](../../process/README.md) présente l’ensemble du
 parcours. lightProcess exécute les étapes
@@ -24,7 +24,7 @@ parcours. lightProcess exécute les étapes
 - [Arborescence numérotée des sorties](output-layout.md).
 - [Index HTML des résultats et régénération](html-reports.md).
 - [Critères et audit de la registration Sirilpy](filter/stacking/IMAGE_SELECTION.md#audit-de-la-registration-avec-sirilpy).
-- [Sessions et sous-sessions](SESSIONS.md) : organisation des données d’entrée.
+- [Structure d’entrée](SESSIONS.md) : objet, panneaux, sessions et calibration par niveau.
 
 <a id="options-et-configuration"></a>
 
@@ -61,7 +61,7 @@ Les classes des traitements sont enregistrées avant le parsing. Les valeurs
 résolues sont ensuite liées aux classes avant la création des instances, y
 compris les enfants. Voir la [liaison des paramètres](treatments/postprocess/SEQUENCE_PROCESSOR.md#résolution-et-liaison-hiérarchique-des-paramètres).
 
-Le résultat empilé est écrit sous `01_calibration/[part_XX/]stack_combined.fits`,
+Le résultat empilé est écrit sous `01_calibration/[<panneau>/]stack_combined.fits`,
 puis transmis par `02_mosaic/image.fits`. Voir
 [l’arborescence et les reprises](output-layout.md). Les anciens résultats
 `.fit` restent utilisables en reprise ; `--force-stacking` demande de reconstruire
@@ -76,7 +76,7 @@ Le [processus](../../process/README.md#etapes) décrit les étapes à haut nivea
 Le [parcours de traitement](treatments/README.md) détaille leur exécution,
 dans cet ordre :
 
-1. [Découverte, regroupement et calibration](treatments/CALIBRATION.md), avec sélection du dark local unique (`dark/` ou `Dark/`) avant la bibliothèque.
+1. [Découverte, regroupement et calibration](treatments/CALIBRATION.md), avec les master darks compilés à chaque niveau (session, panneau, objet) avant la bibliothèque.
 2. [Filtrage et stacking](filter/stacking/README.md), dont la
    [sélection des images](filter/stacking/IMAGE_SELECTION.md), les
    [profils stellaires](filter/stacking/STELLAR_PROFILE_FILTER.md) et le

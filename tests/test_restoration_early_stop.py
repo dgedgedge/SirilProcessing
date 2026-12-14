@@ -22,14 +22,14 @@ def accepted(score: float) -> JSONReport:
 
 
 @pytest.mark.parametrize(('variant', 'eligible'), [
-    (accepted(.35), True), (accepted(.4), True), (accepted(.3499), False),
+    (accepted(.32), True), (accepted(.4), True), (accepted(.3199), False),
     (dict(status='excluded'), False), (dict(status='rejected', selection_score=.9), False),
     (accepted(float('nan')), False), (accepted(True), False), (dict(status='accepted'), False),
 ])
 def test_graxpert_score_must_reach_threshold(variant: JSONReport, eligible: bool) -> None:
     """Le seuil est inclusif ; un rejet, une erreur ou un score non fini poursuivent."""
     verdict = Policy.assess(variant, 'denoise:graxpert', argparse.Namespace())
-    assert verdict['eligible'] is eligible and verdict['minimum_score'] == .35
+    assert verdict['eligible'] is eligible and verdict['minimum_score'] == .32
     assert verdict['preferred'] == 'denoise:graxpert'
 
 
@@ -136,7 +136,7 @@ def test_search_stops_after_preferred_denoiser_then_sharpeners(
     # GraXpert → Richardson-Lucy (27) meilleur que GraXpert → Siril (25).
     scores = {2: .4, 3: .1, 4: .15, 25: .45, 26: .3, 27: .5}
     if mode in ('below_threshold', 'cosmic_second'):
-        scores.update({2: .34, 25: .3, 27: .3, 4: .5})
+        scores.update({2: .31, 25: .3, 27: .3, 4: .5})
     if mode == 'cosmic_second':
         scores.update({3: .36, 35: .45, 37: .42})
 

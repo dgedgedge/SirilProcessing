@@ -12,6 +12,7 @@ from __future__ import annotations
 
 
 import argparse
+from copy import copy
 import json
 import logging
 import os
@@ -21,7 +22,9 @@ from pathlib import Path
 
 from astropy.io import fits
 
+from lib import dark_thermal
 from lib.fits_info import FitsInfo
+from lib.logging_utils import add_session_file_logging, remove_session_file_logging
 from lib.processor import processor
 from lib.siril import SirilSequence
 from lib.siril import Siril
@@ -51,12 +54,14 @@ class CalibrationProfile:
         sequence_name: str,
         dark_path: str | None = None,
         flat_path: str | None = None,
+        bias_path: str | None = None,
     ) -> str:
         """Construit la commande ``calibrate`` correspondante.
 
-        ``target`` doit valoir ``flat`` ou ``light``. La commande flat ne
-        soustrait qu'un dark ; les commandes light appliquent les masters
-        disponibles puis choisissent le dématriçage selon le profil.
+        ``target`` doit valoir ``flat`` ou ``light``. La commande flat
+        soustrait un darkflat (``dark_path``, avec correction cosmétique) ou, à
+        défaut, un master bias (``bias_path``) ; les commandes light appliquent
+        les masters disponibles puis choisissent le dématriçage selon le profil.
         """
         target_name = target.lower()
         if target_name not in {"flat", "light"}:
@@ -65,9 +70,12 @@ class CalibrationProfile:
         if target_name == 'flat':
             if not self.use_dark:
                 return ''
-            if dark_path is None:
-                raise ValueError('dark_path est requis pour la calibration des flats')
-            arguments += [f'-dark={dark_path}', '-cc=dark', '-cfa']
+            if dark_path is not None:
+                arguments += [f'-dark={dark_path}', '-cc=dark', '-cfa']
+            elif bias_path is not None:
+                arguments.append(f'-bias={bias_path}')
+            else:
+                raise ValueError('dark_path ou bias_path est requis pour la calibration des flats')
         else:
             has_dark = self.use_dark and dark_path is not None
             has_flat = self.use_flat and bool(flat_path)
@@ -85,14 +93,16 @@ class CalibrationProfile:
 
 
     def build_flat_calibration(
-        self, sequence_name: str, dark_path: str | None = None
+        self, sequence_name: str, dark_path: str | None = None,
+        bias_path: str | None = None,
     ) -> tuple[str, str]:
         """Retourne le titre de journal et la commande de calibration des flats."""
         if not self.use_dark:
             return "Mode sans dark: flats non calibrés par dark", ""
-        if dark_path is None:
-            raise ValueError("dark_path est requis quand use_dark est activé")
-        command = self.build_command("flat", sequence_name, dark_path=dark_path)
+        if dark_path is None and bias_path is None:
+            raise ValueError("dark_path ou bias_path est requis quand use_dark est activé")
+        command = self.build_command("flat", sequence_name, dark_path=dark_path,
+                                     bias_path=bias_path)
         return f"cmd:========> {command}", command
 
     def build_light_preprocess(
@@ -158,11 +168,13 @@ class MasterFlatProcessor(processor):
         sequence_name: str,
         output_base: Path,
         dark_path: str | None,
+        bias_path: str | None = None,
     ) -> list[SirilCommand]:
         """Construit les appels API qui calibrent les flats puis les empilent."""
         flat_process_dir = self.work_dir / "flat_process"
         sequence_dir = self.work_dir / sequence_name
-        calibration_message, calibration_command = self.calibration.build_flat_calibration(sequence_name, dark_path)
+        calibration_message, calibration_command = self.calibration.build_flat_calibration(
+            sequence_name, dark_path, bias_path)
         logging.info('%s', calibration_message)
         stack_input = f'pp_{sequence_name}' if self.calibration.use_dark else sequence_name
         operations = [command('cd', sequence_dir),
@@ -191,7 +203,8 @@ class MasterFlatProcessor(processor):
             Chemin de base du master flat, sans extension.
         args : argparse.Namespace | None
             Doit contenir ``sequence_name``, ``flat_files``, ``flat_dark_path``,
-            ``group_key`` et ``dry_run``.
+            ``group_key`` et ``dry_run`` ; ``flat_bias_path`` (optionnel) sert
+            à défaut de ``flat_dark_path``.
 
         Returns
         -------
@@ -217,6 +230,7 @@ class MasterFlatProcessor(processor):
         sequence_name = options.sequence_name
         flat_files = [Path(path) for path in options.flat_files]
         dark_path = options.flat_dark_path
+        bias_path = getattr(options, "flat_bias_path", None)
         group_key = options.group_key
         dry_run = options.dry_run
         if not flat_files:
@@ -228,8 +242,9 @@ class MasterFlatProcessor(processor):
                 "input_image": str(input_path),
                 "output_image": str(expected),
             }
-        if self.calibration.use_dark and not dark_path:
-            raise ValueError("flat_dark_path est requis quand use_dark est activé")
+        if self.calibration.use_dark and not dark_path and not bias_path:
+            raise ValueError(
+                "flat_dark_path ou flat_bias_path est requis quand use_dark est activé")
 
         try:
             SequenceCalibrationProcessor._prepare_sequence(
@@ -244,11 +259,13 @@ class MasterFlatProcessor(processor):
                         "Impossible de nettoyer %s: %s", flat_process_dir, error
                     )
             flat_process_dir.mkdir(parents=True, exist_ok=True)
-            operations = self._generate_commands(sequence_name, output_path, dark_path)
+            operations = self._generate_commands(
+                sequence_name, output_path, dark_path, None if dark_path else bias_path)
             if not self.siril.run_commands(
                 operations,
                 str(self.work_dir),
-                name=f"master_flat_{group_key}",
+                # Sans point : Siril prendrait la suite pour une extension.
+                name=f"master_flat_{group_key}".replace(".", "_"),
             ):
                 raise RuntimeError("Échec de la création du master flat")
             candidates = [expected, Path(f"{output_path}.fit")]
@@ -281,7 +298,8 @@ class SequenceCalibrationProcessor(processor):
     config_path_parameters = {"dark_library_path"}
     CONFIG_DEFAULTS = {
         "dark_library_path": os.path.abspath(os.path.expanduser("~/darkLib")),
-        "temperature_precision": 0.5,
+        "temperature_precision": dark_thermal.DEFAULT_GROUP_WIDTH_C,
+        "temperature_tolerance": dark_thermal.DEFAULT_TOLERANCE_C,
     }
 
     def __init__(
@@ -300,20 +318,34 @@ class SequenceCalibrationProcessor(processor):
         masters darks pour les lights et les flats. ``--no-flat`` ignore les
         flats et leur master ; ``--flat`` les réactive (défaut).
         ``dark_library_path`` permet de surcharger directement le chemin résolu.
-        ``--temperature-precision`` détermine le pas d'arrondi utilisé pour
-        grouper les images, et l'écart maximal entre leur température et la
-        température nominale d'un master dark compatible.
+        ``--temperature-precision`` fixe la largeur des groupes de température
+        des lights et des masters de niveau (1 °C par défaut) ;
+        ``--temperature-tolerance`` l'écart maximal entre un light et chacun
+        des darks d'un master (1 °C par défaut, borne incluse, SPEC-001).
+
+        Raises
+        ------
+        ValueError
+            Largeur non strictement positive, ou tolérance négative ou non finie.
         """
         if args is not None:
             self.set_from_args(args)
         options = self._get_args()
         self.use_dark = not getattr(options, "no_dark", False)
         self.use_flat = getattr(options, "use_flat", True)
-        self.temp_precision = getattr(
+        self.temp_precision = float(dark_thermal.validate_group_width(getattr(
             options,
             "temperature_precision",
             self.CONFIG_DEFAULTS["temperature_precision"],
-        )
+        )))
+        self.temp_tolerance = float(dark_thermal.validate_tolerance(getattr(
+            options,
+            "temperature_tolerance",
+            self.CONFIG_DEFAULTS["temperature_tolerance"],
+        )))
+        if self.temp_tolerance != dark_thermal.DEFAULT_TOLERANCE_C:
+            logging.warning("Tolérance thermique dark/light : %s °C au lieu de %s °C",
+                            self.temp_tolerance, dark_thermal.DEFAULT_TOLERANCE_C)
         configured_dark_library = getattr(
             options, "dark_library_path", self.CONFIG_DEFAULTS["dark_library_path"]
         )
@@ -651,9 +683,20 @@ class SequenceCalibrationProcessor(processor):
             type=float,
             default=cls.CONFIG_DEFAULTS["temperature_precision"],
             help=(
-                "Pas d'arrondi pour le regroupement des températures et la "
-                "recherche des master darks, en °C. "
+                "Largeur des groupes de température des lights et des masters "
+                "de niveau, en °C ; ne décide pas de la compatibilité des darks. "
                 f"(Défaut : {cls.CONFIG_DEFAULTS['temperature_precision']} °C)"
+            ),
+        )
+        parser.add_argument(
+            "--temperature-tolerance",
+            dest="temperature_tolerance",
+            type=float,
+            default=cls.CONFIG_DEFAULTS["temperature_tolerance"],
+            help=(
+                "Écart maximal entre un light et chacun des darks d'un master, "
+                "en °C, borne incluse. "
+                f"(Défaut : {cls.CONFIG_DEFAULTS['temperature_tolerance']} °C)"
             ),
         )
 
@@ -678,6 +721,178 @@ class SequenceCalibrationProcessor(processor):
             logging.warning("Réglages de calibration illisibles : %s", marker)
             return False
         return isinstance(settings, dict) and settings.get("use_flat") is self.use_flat
+
+    @staticmethod
+    def calibration_sources(
+        dark_path: str | Path | None,
+        flat_files: list[Path] | list[str],
+        flat_dark_path: str | Path | None,
+        flat_bias_path: str | Path | None = None,
+    ) -> dict[str, object]:
+        """Empreinte des darks, bias et flats d'une calibration, comparable en JSON.
+
+        Les masters et chaque flat sont identifiés par chemin résolu, taille
+        et date de modification (ns) : un fichier remplacé ou reconstruit au
+        même chemin change d'empreinte. Les flats sont triés par chemin.
+
+        Parameters
+        ----------
+        dark_path : str, Path or None
+            Master dark des lights.
+        flat_files : list
+            Flats bruts retenus pour le master flat ; vide sans flat.
+        flat_dark_path : str, Path or None
+            Master dark des flats.
+        flat_bias_path : str, Path or None
+            Master bias des flats, utilisé sans master dark des flats.
+        """
+        def master(path: str | Path | None) -> dict[str, object] | None:
+            """Identité d'un master, ou None s'il n'est pas utilisé."""
+            if not path:
+                return None
+            resolved = Path(path).resolve()
+            try:
+                stat = resolved.stat()
+            except OSError:
+                return {"path": str(resolved)}
+            return {"path": str(resolved), "size": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns}
+
+        return {
+            "master_dark": master(dark_path),
+            "flat_dark": master(flat_dark_path),
+            "flat_bias": master(flat_bias_path),
+            "flat_files": [master(path) for path in
+                           sorted(flat_files, key=lambda path: str(Path(path).resolve()))],
+        }
+
+    @staticmethod
+    def sources_match(calibrated_dir: Path, sources: dict[str, object]) -> bool:
+        """Vérifie que les sorties ont été calibrées avec les mêmes darks et flats.
+
+        Un marqueur absent, illisible ou antérieur à l'enregistrement des
+        sources ne permet pas de le vérifier : la recalibration est requise.
+        """
+        marker = calibrated_dir / "calibration_settings.json"
+        try:
+            settings = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(settings, dict) and settings.get("sources") == sources
+
+    def level_master_flat(
+        self,
+        flat_files: list[Path],
+        flat_dark_path: str | Path | None,
+        sequence_name: str,
+        output_base: Path,
+        work_dir: Path,
+        group_key: str,
+        flat_bias_path: str | Path | None = None,
+        force: bool = False,
+        rebuilt: set[str] | None = None,
+    ) -> Path:
+        """Réutilise ou construit le master flat rangé au niveau de ses flats.
+
+        Le master ``<output_base>.fits`` est accompagné de ``<output_base>.json``,
+        empreinte de ses flats et de leur master dark
+        (``calibration_sources``). Il est réutilisé tel quel si l'empreinte est
+        identique, par exemple par une autre session qui partage les flats du
+        panneau ou de la racine ; sinon il est reconstruit. Avec ``force``
+        (``--force``), il est reconstruit une seule fois par exécution, puis
+        réutilisé par les autres groupes. L'empreinte est retirée avant toute
+        reconstruction : un échec ne laisse pas un master partiel réutilisable.
+        La création est
+        journalisée à la suite de ``<work_dir>/master_flat.log`` ; le journal
+        et le plan d'appels Siril restent dans ``work_dir``.
+
+        Parameters
+        ----------
+        flat_files : list[Path]
+            Flats bruts compatibles, de même temps de pose.
+        flat_dark_path : str, Path or None
+            Master dark des flats ; requis si les darks sont actifs.
+        sequence_name : str
+            Nom de la séquence Siril des flats.
+        output_base : Path
+            Chemin du master sans extension, dans le dossier ``master_flat``.
+        work_dir : Path
+            Dossier ``flat_process`` du niveau.
+        group_key : str
+            Groupe de lights demandeur, pour les messages.
+        flat_bias_path : str, Path or None, optional
+            Master bias des flats, utilisé sans ``flat_dark_path``.
+        force : bool, optional
+            Reconstruire le master une fois dans l'exécution courante.
+        rebuilt : set of str, optional
+            Masters déjà reconstruits par ``force`` dans ce traitement, créé
+            par son orchestrateur et partagé par ses sessions ; complété ici.
+
+        Returns
+        -------
+        Path
+            Master flat utilisable.
+
+        Raises
+        ------
+        RuntimeError
+            Si Siril échoue ou ne produit pas le master flat.
+        """
+        if flat_dark_path:
+            flat_bias_path = None
+        sources = self.calibration_sources(None, flat_files, flat_dark_path, flat_bias_path)
+        fingerprint = Path(f"{output_base}.json")
+        existing = next((path for path in (Path(f"{output_base}.fits"),
+                                           Path(f"{output_base}.fit")) if path.is_file()), None)
+        try:
+            stored = json.loads(fingerprint.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stored = None
+        rebuilt = set() if rebuilt is None else rebuilt
+        if existing is not None and stored == sources and (
+                not force or str(output_base) in rebuilt):
+            logging.info("Réutilisation du master flat %s pour le groupe %s",
+                         existing, group_key)
+            return existing
+        fingerprint.unlink(missing_ok=True)
+
+        level = logging.getLevelName(logging.getLogger().getEffectiveLevel())
+        handler = add_session_file_logging(
+            work_dir / "master_flat.log", str(level), mode="a")
+        try:
+            logging.info(
+                "=== Création du master flat : %d flats — groupe %s ===",
+                len(flat_files), group_key,
+            )
+            logging.info("Master flat de niveau : %s", output_base)
+            for flat_file in flat_files:
+                logging.info("  Flat : %s", flat_file)
+            if flat_dark_path:
+                logging.info("Master dark des flats : %s", flat_dark_path)
+            elif flat_bias_path:
+                logging.info("Master bias des flats : %s", flat_bias_path)
+            output_base.parent.mkdir(parents=True, exist_ok=True)
+            flat_processor = copy(self.master_flat_processor)
+            flat_processor.work_dir = work_dir
+            flat_report = flat_processor.post_process(
+                flat_files[0],
+                output_base,
+                args=argparse.Namespace(
+                    sequence_name=sequence_name,
+                    flat_files=flat_files,
+                    flat_dark_path=str(flat_dark_path) if flat_dark_path else None,
+                    flat_bias_path=str(flat_bias_path) if flat_bias_path else None,
+                    group_key=output_base.name,
+                    dry_run=False,
+                ),
+            )
+            master = Path(str(flat_report["output_image"]))
+            fingerprint.write_text(json.dumps(sources, indent=2), encoding="utf-8")
+            if force:
+                rebuilt.add(str(output_base))
+            return master
+        finally:
+            remove_session_file_logging(handler)
 
     def _generate_commands(
         self,
@@ -769,8 +984,11 @@ class SequenceCalibrationProcessor(processor):
             [Path(path) for path in options.flat_files] if self.use_flat else []
         )
         flat_dark_path = options.flat_dark_path
+        flat_bias_path = None if flat_dark_path else getattr(options, "flat_bias_path", None)
         flat_sequence_name = options.flat_sequence_name
         master_flat_base = Path(options.master_flat_output_base)
+        master_flat_work_dir = Path(
+            getattr(options, "master_flat_work_dir", None) or self.work_dir)
         dry_run = options.dry_run
         calibration_stage = options.calibration_stage
         stack_params = options.stack_params
@@ -785,7 +1003,10 @@ class SequenceCalibrationProcessor(processor):
                     len(flat_files), group_key,
                 )
                 if self.calibration.use_dark:
-                    logging.info("[DRY-RUN] Dark pour calibrer les flats: %s", flat_dark_path)
+                    if flat_bias_path:
+                        logging.info("[DRY-RUN] Bias pour calibrer les flats: %s", flat_bias_path)
+                    else:
+                        logging.info("[DRY-RUN] Dark pour calibrer les flats: %s", flat_dark_path)
                 logging.info(
                     "[DRY-RUN] Master flat attendu: %s.fits (ou .fit)",
                     master_flat_base,
@@ -822,24 +1043,13 @@ class SequenceCalibrationProcessor(processor):
         try:
             self._prepare_sequence(self.work_dir, sequence_name, light_files)
             if flat_files:
-                logging.info(
-                    "=== Création du master flat : %d flats — groupe %s ===",
-                    len(flat_files), group_key,
+                flat_path = self.level_master_flat(
+                    flat_files, flat_dark_path, flat_sequence_name,
+                    master_flat_base, master_flat_work_dir, group_key,
+                    flat_bias_path=flat_bias_path,
+                    force=bool(getattr(args, "force_master_flat", False)),
+                    rebuilt=getattr(args, "rebuilt_master_flats", None),
                 )
-                if flat_dark_path:
-                    logging.info("Master dark des flats : %s", flat_dark_path)
-                flat_report = self.master_flat_processor.post_process(
-                    flat_files[0],
-                    master_flat_base,
-                    args=argparse.Namespace(
-                        sequence_name=flat_sequence_name,
-                        flat_files=flat_files,
-                        flat_dark_path=str(flat_dark_path) if flat_dark_path else None,
-                        group_key=group_key,
-                        dry_run=False,
-                    ),
-                )
-                flat_path = Path(str(flat_report["output_image"]))
             else:
                 logging.info("Master flat non utilisé : aucun flat compatible")
 
@@ -880,7 +1090,13 @@ class SequenceCalibrationProcessor(processor):
                     f"Aucune sortie calibrée trouvée dans le dossier: {output_path}"
                 )
             (output_path / "calibration_settings.json").write_text(
-                json.dumps({"use_flat": self.use_flat}), encoding="utf-8"
+                json.dumps({
+                    "use_flat": self.use_flat,
+                    "sources": self.calibration_sources(
+                        dark_path, flat_files, flat_dark_path if flat_files else None,
+                        flat_bias_path if flat_files else None),
+                }),
+                encoding="utf-8",
             )
             logging.info(
                 "Calibration terminée : %d FITS calibrés dans %s",

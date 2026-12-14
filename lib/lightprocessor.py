@@ -3,23 +3,67 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import glob
 import logging
+import math
 import os
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from astropy.io import fits
-import numpy as np
 
+from lib.acquisition_tree import (
+    BIAS_PROCESS_DIR_NAME,
+    DARK_PROCESS_DIR_NAME,
+    FLAT_PROCESS_DIR_NAME,
+    LIGHT_DIR_NAMES,
+    MASTER_BIAS_DIR_NAME,
+    MASTER_DARK_DIR_NAME,
+    MASTER_FLAT_DIR_NAME,
+    AcquisitionTree,
+)
+from lib import dark_thermal
+from lib.darkprocess import BiasLib, DarkLib, find_master_bias
 from lib.fits_info import FitsInfo
 from lib.light_calibration import SequenceCalibrationProcessor
 from lib.logging_utils import add_session_file_logging, log_section, remove_session_file_logging
 from lib.parameterized_component import ParameterizedComponent
 from lib.siril import Siril
 from lib.type_defs import ConfigValue
+
+
+@dataclass(frozen=True)
+class FlatLevel:
+    """Flats bruts d'un niveau et emplacements de leurs master flats.
+
+    Attributes
+    ----------
+    raw_dir : Path or None
+        Dossier flat/ du niveau, lu sans modification ; None désigne le
+        dossier flat ou Flat de la session.
+    master_dir : Path
+        Dossier ``master_flat`` du niveau dans l'arborescence de sortie.
+    work_dir : Path
+        Dossier ``flat_process`` du niveau dans l'arborescence de travail :
+        séquences Siril, journaux et plans d'appels de création.
+    dark_levels : tuple[Path, ...] or None
+        Dossiers de master darks consultés pour ces flats, du niveau des flats
+        vers la racine, avant la bibliothèque. None pour les flats de la
+        session, qui suivent la recherche de la session : un master flat
+        partagé par plusieurs sessions ne dépend ainsi d'aucune d'elles.
+    bias_levels : tuple[Path, ...] or None
+        Dossiers de master bias consultés pour ces flats sans darkflat
+        compatible, du niveau des flats vers la racine ; None pour les flats
+        de la session, comme ``dark_levels``.
+    """
+
+    raw_dir: Path | None
+    master_dir: Path
+    work_dir: Path
+    dark_levels: tuple[Path, ...] | None = None
+    bias_levels: tuple[Path, ...] | None = None
 
 
 @dataclass
@@ -46,7 +90,8 @@ class LightProcessor(ParameterizedComponent):
 
     parameter_persistence = dict.fromkeys(
         (
-            "session_dirs",
+            "input_dir",
+            "output_name",
             "force_reprocess",
             "purge_target",
         ),
@@ -63,23 +108,19 @@ class LightProcessor(ParameterizedComponent):
 
     @staticmethod
     def discover_subsessions(session_dir: Path | str) -> list[Path]:
-        """Retourne la session directe ou ses sous-répertoires d’acquisition.
+        """Retourne les sessions d’un panneau, ou de la racine hors mosaïque.
 
-        Une session contenant directement ``light`` ou ``Light`` est traitée
-        comme une seule sous-session. Sinon, seuls les enfants immédiats qui
-        contiennent l’un de ces répertoires sont retournés, triés par nom.
+        Délègue à ``AcquisitionTree.sessions_of`` : chaque sous-dossier non
+        caché, hors dossiers de calibration, doit contenir light/ (ou Light/,
+        lights/, Lights/) ; un light/ placé directement dans ``session_dir``
+        en fait une session unique.
+
+        Raises
+        ------
+        lib.acquisition_tree.AcquisitionTreeError
+            Si la structure n’est pas conforme.
         """
-        root = Path(session_dir)
-        if not root.is_dir():
-            return []
-        if any((root / name).exists() for name in ("light", "Light")):
-            return [root]
-        return [
-            child
-            for child in sorted(root.iterdir(), key=lambda path: path.name.lower())
-            if child.is_dir()
-            and any((child / name).exists() for name in ("light", "Light"))
-        ]
+        return AcquisitionTree.sessions_of(Path(session_dir))
 
     @staticmethod
     def _directory_last_modified(path: Path) -> float:
@@ -103,16 +144,26 @@ class LightProcessor(ParameterizedComponent):
 
     @classmethod
     def _should_rebuild_stack(
-        cls, combined_output: Path, calibrated_dirs: list[Path]
+        cls, combined_output: Path, calibrated_dirs: list[Path],
+        set_aside_dirs: Sequence[Path] = (),
     ) -> bool:
-        """Indique si une calibration est plus récente que le stack existant."""
+        """Indique si les poses ont changé depuis le stack existant.
+
+        Une calibration plus récente, ou un dossier ``*_calibrated`` écarté
+        (``.obsolete``) depuis le stack, impose sa reconstruction : le stack
+        contiendrait sinon des poses retirées du plan. Le renommage met à jour
+        la date de changement (ctime) du dossier écarté.
+        """
         if not combined_output.exists():
             return True
+        stack_time = combined_output.stat().st_mtime
         latest_input = max(
             (cls._directory_last_modified(directory) for directory in calibrated_dirs),
             default=0.0,
         )
-        return latest_input > combined_output.stat().st_mtime
+        set_aside = max((directory.stat().st_ctime for directory in set_aside_dirs),
+                        default=0.0)
+        return latest_input > stack_time or set_aside > stack_time
 
     @classmethod
     def process_target(
@@ -122,8 +173,21 @@ class LightProcessor(ParameterizedComponent):
         work_base_dir: Path,
         args: argparse.Namespace,
         stack_params: dict[str, ConfigValue],
+        dark_levels: Sequence[Path] = (),
+        flat_levels: Sequence[FlatLevel] = (),
+        bias_levels: Sequence[Path] = (),
     ) -> SessionProcessingResult:
         """Calibre toutes les sous-sessions d’une session et empile leurs FITS.
+
+        ``dark_levels`` liste les dossiers de masters des niveaux supérieurs
+        (panneau puis racine), du plus proche au plus lointain ; chaque
+        sous-session les consulte après ses propres masters et avant la
+        bibliothèque. ``flat_levels`` liste de même les flats des niveaux
+        supérieurs et leurs dossiers de master flats, consultés quand une
+        sous-session n'a pas de flat compatible. ``bias_levels`` liste les
+        dossiers de master bias des niveaux supérieurs, consultés pour les
+        flats de la session sans darkflat compatible. Une structure non
+        conforme est journalisée et donne un résultat sans sous-session.
 
         Les sorties de calibration sont conservées sous
         ``<sortie>/<session>/sessions/<sous-session>``. Les FITS de toutes les
@@ -138,7 +202,11 @@ class LightProcessor(ParameterizedComponent):
         from lib.light_stacking import SessionStackingProcessor
 
         root = Path(session_dir)
-        subsessions = cls.discover_subsessions(root)
+        try:
+            subsessions = cls.discover_subsessions(root)
+        except ValueError as error:
+            logging.error("%s", error)
+            subsessions = []
         result = SessionProcessingResult(
             session_dir=root,
             output_image=None,
@@ -194,6 +262,10 @@ class LightProcessor(ParameterizedComponent):
                     force_reprocess=args.force_reprocess,
                     dry_run=args.dry_run,
                     keep_intermediate=args.keep_intermediate,
+                    dark_levels=dark_levels,
+                    flat_levels=flat_levels,
+                    bias_levels=bias_levels,
+                    rebuilt_master_flats=getattr(args, "rebuilt_master_flats", None),
                 )
                 succeeded = child.process_session(stack_params)
                 stats = child.get_session_stats()
@@ -297,11 +369,19 @@ class LightProcessor(ParameterizedComponent):
                 ).rglob("*_calibrated")
                 if directory.is_dir()
             ]
+            set_aside_dirs = [
+                directory
+                for subsession in subsessions
+                for directory in (
+                    target_output / sessions_name / subsession.name
+                ).rglob(f"*_calibrated{SequenceCalibrationProcessor.OBSOLETE_SUFFIX}*")
+                if directory.is_dir()
+            ]
             if (
                 not args.force_stacking
                 and existing
                 and cache_matches(existing, stack_params)
-                and not cls._should_rebuild_stack(existing, calibrated_dirs)
+                and not cls._should_rebuild_stack(existing, calibrated_dirs, set_aside_dirs)
             ):
                 log_section(f"Réutilisation du stack existant : {root.name}")
                 logging.info("Stack final déjà à jour pour %s : %s", root.name, existing)
@@ -391,6 +471,15 @@ class LightProcessor(ParameterizedComponent):
                     ],
                 ),
             )
+            temperature_tolerance = options.pop(
+                "temperature_tolerance",
+                config.get(
+                    "temperature_tolerance",
+                    SequenceCalibrationProcessor.CONFIG_DEFAULTS[
+                        "temperature_tolerance"
+                    ],
+                ),
+            )
             siril = options.get("siril") or Siril.create_with_defaults()
             options["siril"] = siril
             calibration_processor = SequenceCalibrationProcessor(
@@ -401,6 +490,7 @@ class LightProcessor(ParameterizedComponent):
                     no_dark=no_dark,
                     use_flat=use_flat,
                     temperature_precision=temperature_precision,
+                    temperature_tolerance=temperature_tolerance,
                     dark_library_path=dark_library_path,
                 ),
             )
@@ -411,7 +501,11 @@ class LightProcessor(ParameterizedComponent):
                 )
             if "temperature_precision" in explicit_overrides:
                 calibration_processor.temp_precision = float(
-                    options.pop("temperature_precision")
+                    dark_thermal.validate_group_width(options.pop("temperature_precision"))
+                )
+            if "temperature_tolerance" in explicit_overrides:
+                calibration_processor.temp_tolerance = float(
+                    dark_thermal.validate_tolerance(options.pop("temperature_tolerance"))
                 )
             if "no_dark" in explicit_overrides:
                 calibration_processor.use_dark = not bool(options.pop("no_dark"))
@@ -447,9 +541,14 @@ class LightProcessor(ParameterizedComponent):
         )
         # Arguments positionnels
         parser.add_argument(
-            "session_dirs",
-            nargs="+",
-            help="Un répertoire de données ; plusieurs uniquement avec --mosaic (light/ et éventuellement flat/)",
+            "input_dir",
+            metavar="répertoire",
+            help=(
+                "Répertoire de l'objet : <répertoire>/light (session unique), "
+                "<répertoire>/<session>/light, ou avec --mosaic "
+                "<répertoire>/<panneau>/<session>/light ; dark/, flat/ et bias/ "
+                "admis à chaque niveau"
+            ),
         )
 
         SequenceCalibrationProcessor.add_arguments(parser)
@@ -459,6 +558,15 @@ class LightProcessor(ParameterizedComponent):
             dest="output_dir",
             default=config["output_dir"],
             help=f"Répertoire de sortie pour les résultats. (défaut: '{config['output_dir']}')",
+        )
+        parser.add_argument(
+            "--output-name",
+            dest="output_name",
+            metavar="NOM",
+            help=(
+                "Nom du répertoire principal de sortie et de la mosaïque "
+                "(défaut : nom du répertoire d'entrée)"
+            ),
         )
 
         parser.add_argument(
@@ -508,6 +616,10 @@ class LightProcessor(ParameterizedComponent):
         keep_intermediate: bool = False,
         siril: Siril | None = None,
         calibration_processor: SequenceCalibrationProcessor | None = None,
+        dark_levels: Sequence[Path] = (),
+        flat_levels: Sequence[FlatLevel] = (),
+        bias_levels: Sequence[Path] = (),
+        rebuilt_master_flats: set[str] | None = None,
     ) -> None:
         """
         Initialise le processeur de light.
@@ -521,8 +633,25 @@ class LightProcessor(ParameterizedComponent):
             keep_intermediate: Conserve les répertoires/fichiers temporaires de prétraitement
             siril: Service Siril partagé avec les traitements de calibration.
             calibration_processor: Traitement de calibration déjà configuré.
+            dark_levels: Dossiers de masters des niveaux supérieurs (panneau,
+                racine), du plus proche au plus lointain, consultés après les
+                masters de la session et avant la bibliothèque.
+            flat_levels: Flats des niveaux supérieurs (panneau, racine), du
+                plus proche au plus lointain, consultés si la session n'a aucun
+                flat compatible ; leurs master flats sont rangés au niveau.
+            bias_levels: Dossiers de master bias des niveaux supérieurs,
+                consultés après ceux de la session pour calibrer les flats de
+                la session qui n'ont pas de darkflat compatible.
+            rebuilt_master_flats: Master flats déjà reconstruits par --force
+                dans le traitement courant, partagés par ses sessions ; un
+                ensemble propre à cette session à défaut.
         """
         self.session_dir = Path(session_dir)
+        self.rebuilt_master_flats = (set() if rebuilt_master_flats is None
+                                     else rebuilt_master_flats)
+        self.dark_levels = tuple(Path(level) for level in dark_levels)
+        self.bias_levels = tuple(Path(level) for level in bias_levels)
+        self.flat_levels = tuple(flat_levels)
         self.output_dir = Path(output_dir)
         self.work_dir = Path(work_dir)
         self.force_reprocess = force_reprocess
@@ -539,9 +668,16 @@ class LightProcessor(ParameterizedComponent):
 
         # Liste des fichiers de sortie créés durant le traitement
         self.output_files = []
+        # Dossiers calibrés du plan courant ; les autres sont écartés en fin de session.
+        self.planned_calibrated_dirs: set[Path] = set()
+        self._reported_unqualified_darks: set[str] = set()
 
         # Cache des flats de session (évite de rescanner le disque pour chaque groupe)
-        self._session_flats_cache: list[FitsInfo] | None = None
+        self._flats_cache: dict[Path | None, list[FitsInfo]] = {}
+        # Les flats propres à la session ont leurs masters dans ses dossiers.
+        self.session_flat_level = FlatLevel(
+            None, self.output_dir / MASTER_FLAT_DIR_NAME,
+            self.work_dir / FLAT_PROCESS_DIR_NAME)
 
         # Statistiques de session (lights)
         self._init_session_stats()
@@ -620,22 +756,24 @@ class LightProcessor(ParameterizedComponent):
 
         # Vérifier l'existence du répertoire light (insensible à la casse)
         light_found = False
-        for light_name in ["light", "Light"]:
+        for light_name in LIGHT_DIR_NAMES:
             light_dir = self.session_dir / light_name
-            if light_dir.exists():
+            if light_dir.is_dir():
                 light_found = True
                 break
 
         if not light_found:
             raise ValueError(
-                f"Aucun répertoire 'light' ou 'Light' trouvé dans: {self.session_dir}"
+                f"Aucun répertoire de lights ({', '.join(LIGHT_DIR_NAMES)}) trouvé dans: "
+                f"{self.session_dir}"
             )
 
         if (
             self.calibration_processor.use_dark
             and self.calibration_processor.dark_library_path
             and not Path(self.calibration_processor.dark_library_path).exists()
-            and self._find_local_dark() is None
+            and AcquisitionTree.session_dark_dir(self.session_dir) is None
+            and not any(level.is_dir() for level in self.dark_levels)
         ):
             raise ValueError(
                 "La librairie de darks n'existe pas: "
@@ -644,22 +782,23 @@ class LightProcessor(ParameterizedComponent):
 
     def find_light_files(self) -> list[Path]:
         """
-        Trouve tous les fichiers FITS dans le répertoire light ou Light.
+        Trouve tous les fichiers FITS du répertoire de lights (light, Light, lights ou Lights).
 
         Returns:
             Liste des chemins vers les fichiers light trouvés
         """
         # Chercher le répertoire light (insensible à la casse)
         light_dir = None
-        for light_name in ["light", "Light"]:
+        for light_name in LIGHT_DIR_NAMES:
             potential_light_dir = self.session_dir / light_name
-            if potential_light_dir.exists():
+            if potential_light_dir.is_dir():
                 light_dir = potential_light_dir
                 break
 
         if light_dir is None:
             logging.error(
-                f"Aucun répertoire 'light' ou 'Light' trouvé dans {self.session_dir}"
+                f"Aucun répertoire de lights ({', '.join(LIGHT_DIR_NAMES)}) trouvé dans "
+                f"{self.session_dir}"
             )
             return []
 
@@ -679,19 +818,19 @@ class LightProcessor(ParameterizedComponent):
         logging.debug(f"{len(light_files)} fichiers light détectés dans {light_dir}")
         return light_files
 
-    def find_flat_files(self) -> list[Path]:
+    def find_flat_files(self, flat_dir: Path | None = None) -> list[Path]:
         """
-        Trouve tous les fichiers FITS dans le répertoire flat ou Flat.
+        Trouve tous les fichiers FITS d'un dossier de flats.
+
+        Args:
+            flat_dir: Dossier flat/ d'un niveau supérieur ; par défaut, le
+                dossier de flats de la session (flat, Flat, flats ou Flats).
 
         Returns:
             Liste des chemins vers les fichiers flat trouvés
         """
-        flat_dir = None
-        for flat_name in ["flat", "Flat"]:
-            potential_flat_dir = self.session_dir / flat_name
-            if potential_flat_dir.exists():
-                flat_dir = potential_flat_dir
-                break
+        if flat_dir is None:
+            flat_dir = AcquisitionTree.session_flat_dir(self.session_dir)
 
         if flat_dir is None:
             return []
@@ -710,21 +849,29 @@ class LightProcessor(ParameterizedComponent):
         return flat_files
 
     def _is_flat_frame(self, fits_info: FitsInfo) -> bool:
-        """Retourne True si le FITS correspond à un flat d'après IMAGETYP."""
-        image_type = (fits_info.imagetyp_value or "").lower()
-        return "flat" in image_type
+        """Retourne True si le FITS correspond à un flat d'après IMAGETYP.
 
-    def _load_session_flats(self) -> list[FitsInfo]:
+        Un darkflat (« Dark Flat », « DARKFLAT »…) ou un bias n'est pas un
+        flat : c'est un dark comme les autres, à ranger dans un dossier dark/.
         """
-        Charge les flats valides de la session (avec mise en cache).
+        image_type = (fits_info.imagetyp_value or "").lower()
+        return ("flat" in image_type and "dark" not in image_type
+                and "bias" not in image_type)
+
+    def _load_flats(self, flat_dir: Path | None = None) -> list[FitsInfo]:
+        """
+        Charge les flats valides d'un niveau (avec mise en cache).
+
+        Args:
+            flat_dir: Dossier flat/ d'un niveau supérieur ; None pour la session.
 
         Returns:
             Liste des métadonnées flats exploitables
         """
-        if self._session_flats_cache is not None:
-            return self._session_flats_cache
+        if flat_dir in self._flats_cache:
+            return self._flats_cache[flat_dir]
 
-        flat_files = self.find_flat_files()
+        flat_files = self.find_flat_files(flat_dir)
         flat_infos: list[FitsInfo] = []
 
         for flat_file in flat_files:
@@ -738,8 +885,10 @@ class LightProcessor(ParameterizedComponent):
                     continue
 
                 if not self._is_flat_frame(flat_info):
+                    hint = (" ; un darkflat est un dark : le placer dans un dossier dark/"
+                            if flat_info.is_dark() else "")
                     logging.warning(
-                        f"Fichier ignoré (pas un flat): {flat_file} (type: {flat_info.imagetyp_value})"
+                        f"Fichier ignoré (pas un flat): {flat_file} (type: {flat_info.imagetyp_value}){hint}"
                     )
                     continue
 
@@ -747,39 +896,51 @@ class LightProcessor(ParameterizedComponent):
             except Exception as e:
                 logging.warning(f"Erreur lors de l'analyse du flat {flat_file}: {e}")
 
-        self._session_flats_cache = flat_infos
+        self._flats_cache[flat_dir] = flat_infos
         return flat_infos
 
-    def _select_flats_for_light_group(self, light_info: FitsInfo) -> list[FitsInfo]:
+    def _select_flats_for_light_group(
+        self, light_info: FitsInfo,
+    ) -> tuple[list[FitsInfo], FlatLevel | None]:
         """
         Sélectionne les flats compatibles avec un groupe de lights.
 
         Le critère principal suit les contraintes instrumentales communes: caméra,
         gain et binning. La température et le temps d'exposition sont propres aux
         flats et ne sont donc pas imposés ici.
+
+        Les niveaux sont parcourus du plus proche au plus lointain : flats de
+        la session, puis ``flat_levels`` (panneau, racine). Le premier niveau
+        qui fournit au moins un flat compatible est seul retenu ; sans flat
+        compatible nulle part, la liste est vide, le niveau None et le groupe
+        n'est pas corrigé du flat.
+
+        Returns
+        -------
+        tuple[list[FitsInfo], FlatLevel or None]
+            Flats compatibles et niveau qui les fournit, où ranger leur master.
         """
-        session_flats = self._load_session_flats()
-        if not session_flats:
-            return []
+        for level in (self.session_flat_level, *self.flat_levels):
+            flat_dir = level.raw_dir
+            selected = []
+            for flat_info in self._load_flats(flat_dir):
+                same_camera = flat_info.camera() == light_info.camera()
+                same_gain = round(flat_info.gain()) == round(light_info.gain())
+                same_binning = flat_info.binning_value() == light_info.binning_value()
 
-        selected = []
-        for flat_info in session_flats:
-            same_camera = flat_info.camera() == light_info.camera()
-            same_gain = round(flat_info.gain()) == round(light_info.gain())
-            same_binning = flat_info.binning_value() == light_info.binning_value()
+                if same_camera and same_gain and same_binning:
+                    selected.append(flat_info)
 
-            if same_camera and same_gain and same_binning:
-                selected.append(flat_info)
+            if selected:
+                label = "session" if flat_dir is None else str(flat_dir)
+                logging.info(
+                    f"{len(selected)} flats compatibles retenus ({label}) pour le groupe light "
+                    f"(cam={light_info.camera()}, gain={round(light_info.gain())}, binning={light_info.binning()})"
+                )
+                return selected, level
 
-        if selected:
-            logging.debug(
-                f"{len(selected)} flats compatibles trouvés pour le groupe light "
-                f"(cam={light_info.camera()}, gain={round(light_info.gain())}, binning={light_info.binning()})"
-            )
-        else:
-            logging.debug("Aucun flat compatible trouvé pour ce groupe de lights")
-
-        return selected
+        logging.debug("Aucun flat compatible trouvé pour ce groupe de lights")
+        return [], None
 
     def analyze_light_characteristics(
         self, light_files: list[Path]
@@ -848,58 +1009,130 @@ class LightProcessor(ParameterizedComponent):
 
         return groups
 
-    def _find_local_dark(self) -> Path | None:
-        """Retourne l'unique fichier FITS du dossier dark ou Dark local.
+    @property
+    def session_master_dark_dir(self) -> Path:
+        """Dossier de sortie des masters compilés depuis les darks de la session."""
+        return self.output_dir / MASTER_DARK_DIR_NAME
 
-        Les sous-dossiers sont ignorés, mais tout fichier supplémentaire
-        exclut le candidat. Si les deux dossiers existent, dark est prioritaire.
-        Les métadonnées sont contrôlées ensuite comme celles de la bibliothèque.
-        """
-        for name in ("dark", "Dark"):
-            directory = self.session_dir / name
-            if not directory.is_dir():
-                continue
-            try:
-                files = [path for path in directory.iterdir() if path.is_file()]
-            except OSError as error:
-                logging.warning("Lecture du dossier dark impossible %s: %s",
-                                directory, error)
-                return None
-            if len(files) == 1 and files[0].suffix in (
-                ".fit", ".fits", ".FIT", ".FITS"
-            ):
-                return files[0]
-            return None
-        return None
+    def build_session_master_darks(self) -> list[Path]:
+        """Compile le dossier dark/ ou Dark/ de la session en master darks.
 
-    def find_matching_master_dark(self, light_info: FitsInfo) -> Path | None:
+        Les masters sont écrits dans ``session_master_dark_dir``, jamais dans
+        la session source ; leurs journaux de création dans
+        ``<work_dir>/dark_process``. Sans dark actif ou sans dossier de darks, rien
+        n'est fait. ``--force-reprocess`` recalcule les masters.
+
+        Returns
+        -------
+        list[Path]
+            Masters disponibles pour la session.
+
+        Raises
+        ------
+        RuntimeError
+            Si l'empilement Siril d'un master échoue : la session échoue
+            plutôt que d'utiliser un dark d'un autre niveau.
         """
-        Sélectionne un dark local compatible, puis cherche en bibliothèque.
+        if not self.calibration_processor.use_dark:
+            return []
+        raw_dir = AcquisitionTree.session_dark_dir(self.session_dir)
+        if raw_dir is None:
+            return []
+        if self.dry_run:
+            logging.info("[DRY-RUN] Masters de session prévus depuis %s", raw_dir)
+            return DarkLib.level_master_files(self.session_master_dark_dir)
+        return DarkLib(
+            force_recalc=self.force_reprocess,
+            library_path=self.session_master_dark_dir,
+            work_dir=self.work_dir / DARK_PROCESS_DIR_NAME,
+            temperature_precision=self.calibration_processor.temp_precision,
+            bias_levels=(self.session_master_bias_dir, *self.bias_levels),
+        ).build_level_masters(raw_dir)
+
+    @property
+    def session_master_bias_dir(self) -> Path:
+        """Dossier de sortie des masters compilés depuis les bias de la session."""
+        return self.output_dir / MASTER_BIAS_DIR_NAME
+
+    def build_session_master_bias(self) -> list[Path]:
+        """Compile le dossier bias/ ou Bias/ de la session en master bias.
+
+        Mêmes règles que ``build_session_master_darks`` : sortie dans
+        ``session_master_bias_dir``, journaux dans ``<work_dir>/bias_process``,
+        rien sans dark actif ni dossier de bias.
+
+        Raises
+        ------
+        RuntimeError
+            Si l'empilement Siril d'un master échoue.
+        """
+        if not self.calibration_processor.use_dark:
+            return []
+        raw_dir = AcquisitionTree.session_bias_dir(self.session_dir)
+        if raw_dir is None:
+            return []
+        if self.dry_run:
+            logging.info("[DRY-RUN] Master bias de session prévus depuis %s", raw_dir)
+            return BiasLib.level_master_files(self.session_master_bias_dir)
+        return BiasLib(
+            force_recalc=self.force_reprocess,
+            library_path=self.session_master_bias_dir,
+            work_dir=self.work_dir / BIAS_PROCESS_DIR_NAME,
+            temperature_precision=self.calibration_processor.temp_precision,
+        ).build_level_masters(raw_dir)
+
+    def find_matching_master_bias(
+        self, flat_info: FitsInfo, levels: Sequence[Path] | None = None,
+    ) -> Path | None:
+        """Sélectionne le master bias compatible du niveau le plus proche.
+
+        Ordre de recherche : ``levels`` s'il est fourni (flats d'un niveau
+        supérieur), sinon masters de la session puis ceux des niveaux
+        ``bias_levels``. Il n'y a pas de bibliothèque de bias. Le premier
+        niveau qui possède un master compatible l'emporte ; à l'intérieur d'un
+        niveau, le premier dans l'ordre des chemins.
 
         Parameters
         ----------
-        light_info : FitsInfo
-            Métadonnées du light ou du flat à calibrer.
+        flat_info : FitsInfo
+            Métadonnées d'un flat à calibrer.
+        levels : sequence of Path, optional
+            Dossiers de master bias à consulter.
 
         Returns
         -------
         Path or None
-            Dark valide de même caméra, exposition et binning, de gain arrondi
-            à une unité près, avec STACKCMD compatible si présent des deux
-            côtés, dont la température nominale (``CCD-TEMP`` du master,
-            arrondie au pas lors de sa création) s'écarte d'au plus la
-            précision de température de celle de ``light_info``. Un dark local compatible est prioritaire et utilisé
-            tel quel ; sinon le master de bibliothèque le plus proche en
-            température est retenu (à égalité, le premier dans l'ordre des
-            chemins). L'écart mesuré remplace l'égalité des températures
-            arrondies, qui refusait un master à −10,0 °C pour une pose à −9,6 °C ;
-            l'écart avec les darks du master peut atteindre 1,5 fois la précision.
+            Master bias de même caméra et binning, de gain arrondi à une unité
+            près et de même offset si présent des deux côtés. Température et
+            temps de pose ne sont pas comparés.
         """
         if not self.calibration_processor.use_dark:
-            logging.debug("Mode sans dark: recherche de master dark ignorée")
             return None
+        path = find_master_bias(
+            flat_info, (self.session_master_bias_dir, *self.bias_levels)
+            if levels is None else levels)
+        if path is not None:
+            logging.debug("Master bias trouvé : %s", path)
+        return path
 
-        local_dark = self._find_local_dark()
+    def _dark_search_levels(
+        self, levels: Sequence[Path] | None = None,
+    ) -> list[tuple[str, list[str]]]:
+        """Niveaux de recherche des master darks, du plus proche à la bibliothèque.
+
+        ``levels`` remplace la session et les niveaux ``dark_levels`` (flats
+        d'un niveau supérieur) ; la bibliothèque est toujours consultée en
+        dernier.
+        """
+        if levels is None:
+            directories = [("session", self.session_master_dark_dir)]
+            directories += [(str(directory), directory) for directory in self.dark_levels]
+        else:
+            directories = [(str(directory), Path(directory)) for directory in levels]
+        search: list[tuple[str, list[str]]] = [
+            (name, [str(path) for path in DarkLib.level_master_files(directory)])
+            for name, directory in directories
+        ]
         library_files: list[str] = []
         dark_library_path = self.calibration_processor.dark_library_path
         if dark_library_path:
@@ -910,58 +1143,221 @@ class LightProcessor(ParameterizedComponent):
                     library_files.extend(glob.glob(pattern, recursive=True))
             else:
                 logging.warning("Librairie de darks introuvable: %s", dark_lib_path)
-        elif local_dark is None:
+        elif not any(files for _, files in search):
             logging.warning("Aucune librairie de darks spécifiée")
+        search.append(("bibliothèque", sorted(set(library_files))))
+        return search
 
+    def master_dark_candidates(
+        self, reference: FitsInfo, levels: Sequence[Path] | None = None,
+    ) -> list[dark_thermal.DarkCandidate]:
+        """Masters darks compatibles avec ``reference`` hors température.
+
+        Même caméra, exposition et binning, gain arrondi à une unité près,
+        offset et STACKCMD identiques lorsqu'ils sont présents des deux côtés.
+        Chaque candidat porte ses bornes thermiques réelles ; un master sans
+        métadonnées valides est conservé avec le motif de son refus, mais
+        n'est jamais retenu (SPEC-001, EXG-021).
+        """
         precision = self.calibration_processor.temp_precision
+        candidates: list[dark_thermal.DarkCandidate] = []
+        for level, (name, files) in enumerate(self._dark_search_levels(levels)):
+            for path in sorted(files):
+                try:
+                    info = FitsInfo(path)
+                    if not (info.validData() and info.is_dark() and reference.is_equivalent(
+                            info, precision, gain_tolerance=1,
+                            temperature_tolerance=math.inf)):
+                        continue
+                except Exception as error:
+                    logging.debug("Erreur lors de l'analyse du dark %s : %s", path, error)
+                    continue
+                header = getattr(info, "header", None)
+                thermal, reason = dark_thermal.read_master_range(header)
+                if thermal is None and path not in self._reported_unqualified_darks:
+                    self._reported_unqualified_darks.add(path)
+                    logging.warning("Master dark non qualifié, ignoré : %s (%s)", path, reason)
+                nominal = header.get(dark_thermal.KEY_NOMINAL) if header is not None else None
+                candidates.append(dark_thermal.DarkCandidate(
+                    path, level, name, thermal,
+                    float(nominal) if isinstance(nominal, (int, float)) else info.temperature(),
+                    reason))
+        return candidates
 
-        def compatible(dark_file: str) -> FitsInfo | None:
-            """Métadonnées du dark s'il convient à ``light_info``, sinon None."""
-            try:
-                dark_info = FitsInfo(dark_file)
-                if (dark_info.validData() and dark_info.is_dark()
-                        and light_info.is_equivalent(
-                            dark_info, precision, gain_tolerance=1,
-                            temperature_tolerance=precision)):
-                    return dark_info
-            except Exception as e:
-                logging.debug(f"Erreur lors de l'analyse du dark {dark_file}: {e}")
-            return None
-
-        if local_dark is not None and compatible(str(local_dark)) is not None:
-            logging.debug(f"Dark local retenu: {local_dark}")
-            return Path(local_dark)
-
-        candidates = [(abs(info.temperature() - light_info.temperature()), path, info)
-                      for path in sorted(library_files)
-                      if (info := compatible(path)) is not None]
-        if candidates:
-            gap, dark_file, dark_info = min(candidates, key=lambda item: (item[0], item[1]))
-            logging.debug(f"Master dark trouvé: {dark_file}")
-            logging.debug(
-                f"  Light: T={light_info.temperature()}°C, "
-                f"Exp={light_info.exptime()}s, "
-                f"Gain={light_info.gain()}, "
-                f"Caméra={light_info.camera()}"
-            )
-            logging.debug(
-                f"  Dark:  T={dark_info.temperature()}°C (écart {gap:.1f} °C), "
-                f"Exp={dark_info.exptime()}s, "
-                f"Gain={dark_info.gain()}, "
-                f"Caméra={dark_info.camera()}"
-            )
-            return Path(dark_file)
-
+    def _warn_missing_dark(
+        self, reference: FitsInfo, candidates: Sequence[dark_thermal.DarkCandidate],
+        lights: dark_thermal.ThermalRange | None,
+    ) -> None:
+        """Signale l'absence de master dark avec le motif du refus (EXG-042)."""
+        qualified = [candidate for candidate in candidates if candidate.thermal is not None]
+        if qualified:
+            reason = "incompatibilité thermique ; darks disponibles : " + ", ".join(
+                f"{Path(candidate.path).name} {candidate.thermal}" for candidate in qualified[:5])
+        elif candidates:
+            reason = "masters sans métadonnées thermiques, à reconstruire"
+        else:
+            reason = "aucun master de mêmes caractéristiques d'acquisition"
         logging.warning(
             f"Aucun master dark correspondant trouvé pour: "
-            f"T={light_info.temperature()}°C, "
-            f"Exp={light_info.exptime()}s, "
-            f"Gain={light_info.gain()}, "
-            f"Offset={light_info.offset() if light_info.offset() is not None else 'absent'}, "
-            f"Caméra={light_info.camera()}, "
-            f"Binning={light_info.binning()}"
+            f"T={lights if lights is not None else reference.temperature()}°C, "
+            f"Exp={reference.exptime()}s, "
+            f"Gain={reference.gain()}, "
+            f"Offset={reference.offset() if reference.offset() is not None else 'absent'}, "
+            f"Caméra={reference.camera()}, "
+            f"Binning={reference.binning()} — {reason} "
+            f"(tolérance {self.calibration_processor.temp_tolerance} °C)"
         )
-        return None
+
+    def find_matching_master_dark(
+        self, light_info: FitsInfo, levels: Sequence[Path] | None = None,
+        temperatures: Sequence[float] | None = None,
+    ) -> Path | None:
+        """
+        Sélectionne un master dark compatible avec toutes les poses données.
+
+        Ordre de recherche : ``levels`` s'il est fourni (flats d'un niveau
+        supérieur), sinon masters de la session puis ceux des niveaux
+        ``dark_levels`` (panneau, racine) ; enfin la bibliothèque. Le premier
+        niveau qui possède un master compatible l'emporte ; à l'intérieur d'un
+        niveau, le classement de SPEC-001 (EXG-033) départage : pire écart,
+        écart des moyennes, nombre de darks, amplitude, chemin.
+
+        Parameters
+        ----------
+        light_info : FitsInfo
+            Métadonnées d'une pose à calibrer : caractéristiques d'acquisition.
+        levels : sequence of Path, optional
+            Dossiers de masters à consulter avant la bibliothèque.
+        temperatures : sequence of float, optional
+            Températures réelles de toutes les poses servies par le master ;
+            par défaut celle de ``light_info``.
+
+        Returns
+        -------
+        Path or None
+            Master compatible hors température (``master_dark_candidates``)
+            dont chacun des darks contributeurs s'écarte d'au plus
+            ``--temperature-tolerance`` de chacune des poses, borne incluse.
+            Un master sans métadonnées thermiques n'est jamais retenu.
+        """
+        if not self.calibration_processor.use_dark:
+            logging.debug("Mode sans dark: recherche de master dark ignorée")
+            return None
+        tolerance = self.calibration_processor.temp_tolerance
+        candidates = self.master_dark_candidates(light_info, levels)
+        try:
+            lights = dark_thermal.ThermalRange.from_temperatures(
+                [light_info.temperature()] if temperatures is None else temperatures)
+        except ValueError as error:
+            logging.error("Température de pose invalide (%s) : aucun master dark qualifiable",
+                          error)
+            return None
+        decision = dark_thermal.choose_master(candidates, lights, tolerance)
+        if decision is None:
+            self._warn_missing_dark(light_info, candidates, lights)
+            return None
+        logging.info(dark_thermal.describe(decision, tolerance))
+        return Path(decision.candidate.path)
+
+    def plan_light_darks(
+        self, group_key: str, light_infos: list[FitsInfo],
+    ) -> list[tuple[str, list[FitsInfo], Path]]:
+        """Répartit un groupe de lights entre masters darks compatibles (EXG-032).
+
+        Un master compatible avec tout le groupe est préféré ; le groupe garde
+        alors sa clé. Sinon, chaque light reçoit le meilleur master compatible
+        avec sa température, et les lights d'un même master forment un
+        sous-groupe ``<clé>_D<n>``, numéroté dans l'ordre des chemins des
+        masters. Les lights sans master compatible restent non calibrés,
+        journalisés et comptés dans ``rejected_no_matching_dark``.
+
+        Returns
+        -------
+        list[tuple[str, list[FitsInfo], Path]]
+            Clé, lights et master de chaque sous-groupe ; vide si aucun light
+            n'a de master compatible.
+        """
+        tolerance = self.calibration_processor.temp_tolerance
+        candidates = self.master_dark_candidates(light_infos[0])
+        temperatures = [info.temperature() for info in light_infos]
+        try:
+            plan = dark_thermal.plan_masters(candidates, temperatures, tolerance)
+        except ValueError as error:
+            self.session_stats["rejected_no_matching_dark"] += len(light_infos)
+            logging.error("Groupe '%s' non calibré : température de light invalide (%s)",
+                          group_key, error)
+            return []
+        if not plan.parts:
+            self.session_stats["rejected_no_matching_dark"] += len(light_infos)
+            self._warn_missing_dark(light_infos[0], candidates,
+                                    dark_thermal.ThermalRange.from_temperatures(temperatures))
+            return []
+        parts = []
+        for number, (decision, indices) in enumerate(plan.parts, 1):
+            key = group_key if plan.whole_group else f"{group_key}_D{number}"
+            logging.info("Groupe %s (%d light(s)) : %s", key, len(indices),
+                         dark_thermal.describe(decision, tolerance))
+            parts.append((key, [light_infos[index] for index in indices],
+                          Path(decision.candidate.path)))
+        if not plan.whole_group:
+            logging.warning(
+                "Groupe '%s' scindé : aucun master dark ne couvre ses %d lights ; "
+                "%d sous-groupe(s), %d light(s) sans master", group_key, len(light_infos),
+                len(parts), len(plan.unmatched))
+        for index in plan.unmatched:
+            info = light_infos[index]
+            logging.warning("Light sans master dark compatible, non calibré : %s (T=%s °C, "
+                            "tolérance %s °C)", info.filepath, info.temperature(), tolerance)
+        self.session_stats["rejected_no_matching_dark"] += len(plan.unmatched)
+        return parts
+
+    def set_aside_unplanned_calibrated_dirs(
+        self, dry_run: bool | None = None,
+    ) -> list[tuple[Path, Path]]:
+        """Écarte les dossiers ``*_calibrated`` absents du plan de calibration courant.
+
+        Un changement de groupes (largeur, scission entre masters, lights sans
+        master) laisse d'anciens dossiers que ``--force-stacking`` empilerait
+        avec les nouveaux. Ils reçoivent le suffixe ``.obsolete`` (puis
+        ``.obsolete-2``…) : ils sortent de la collecte sans être supprimés.
+
+        Parameters
+        ----------
+        dry_run : bool, optional
+            Journaliser sans renommer ; par défaut, le mode du traitement.
+
+        Returns
+        -------
+        list[tuple[pathlib.Path, pathlib.Path]]
+            Couples (ancien chemin, nouveau chemin) renommés ou prévus.
+        """
+        dry_run = self.dry_run if dry_run is None else dry_run
+        moves: list[tuple[Path, Path]] = []
+        if not self.output_dir.is_dir():
+            return moves
+        suffix = SequenceCalibrationProcessor.OBSOLETE_SUFFIX
+        for directory in sorted(self.output_dir.glob("*_calibrated")):
+            if not directory.is_dir() or directory in self.planned_calibrated_dirs:
+                continue
+            target = directory.with_name(directory.name + suffix)
+            number = 2
+            while os.path.lexists(target):
+                target = directory.with_name(f"{directory.name}{suffix}-{number}")
+                number += 1
+            if dry_run:
+                logging.info("[DRY-RUN] Dossier calibré hors du plan, écarté : %s -> %s",
+                             directory, target)
+            else:
+                try:
+                    directory.rename(target)
+                except OSError as error:
+                    logging.error("Renommage impossible de %s : %s ; le supprimer pour ne pas "
+                                  "empiler des poses d'un ancien groupe", directory, error)
+                    continue
+                logging.warning("Dossier calibré hors du plan de calibration, écarté : %s -> %s",
+                                directory, target)
+            moves.append((directory, target))
+        return moves
 
     def process_light_group(
         self, group_key: str, light_infos: list[FitsInfo],
@@ -995,29 +1391,34 @@ class LightProcessor(ParameterizedComponent):
             return False
 
         logging.debug(f"Traitement du groupe '{group_key}' ({len(light_infos)} images)")
+        if not self.calibration_processor.use_dark:
+            return self._calibrate_light_part(group_key, light_infos, None, stack_params)
+        parts = self.plan_light_darks(group_key, light_infos)
+        if not parts:
+            logging.error(
+                f"Impossible de traiter le groupe '{group_key}': aucun master dark correspondant"
+            )
+            return False
+        # Tous les sous-groupes sont calibrés, même après un échec.
+        results = [self._calibrate_light_part(key, infos, master, stack_params)
+                   for key, infos, master in parts]
+        return all(results)
 
-        # Prendre le premier light comme référence pour les caractéristiques
+    def _calibrate_light_part(
+        self, group_key: str, light_infos: list[FitsInfo], master_dark_path: Path | None,
+        stack_params: dict[str, ConfigValue],
+    ) -> bool:
+        """Calibre des lights avec un master dark déjà validé, ou reprend leurs sorties.
+
+        ``group_key`` nomme la séquence et le dossier calibré, enregistré dans
+        ``planned_calibrated_dirs``.
+        """
         reference_light = light_infos[0]
 
-        master_dark_path = None
-        if self.calibration_processor.use_dark:
-            # Chercher le master dark correspondant
-            # Température médiane du groupe : la première pose peut être en bord de pas.
-            dark_reference = copy.copy(reference_light)
-            dark_reference.temperature_value = float(np.median(
-                [info.temperature() for info in light_infos]))
-            master_dark_path = self.find_matching_master_dark(dark_reference)
-            if not master_dark_path:
-                self.session_stats["rejected_no_matching_dark"] += len(light_infos)
-                logging.error(
-                    f"Impossible de traiter le groupe '{group_key}': aucun master dark correspondant"
-                )
-                return False
-
         # Préparation optionnelle des flats pour ce groupe
-        selected_flats = (
+        selected_flats, flat_level = (
             self._select_flats_for_light_group(reference_light)
-            if self.calibration_processor.use_flat else []
+            if self.calibration_processor.use_flat else ([], None)
         )
         if not self.calibration_processor.use_flat:
             logging.info("Flats désactivés : aucune recherche ni application pour ce groupe")
@@ -1041,8 +1442,14 @@ class LightProcessor(ParameterizedComponent):
                 )
                 selected_flats = best_group
 
-        flat_sequence_name = f"flat_{group_key}"
-        master_flat_output_base = str(self.work_dir / f"master_flat_{group_key}")
+        # Le master flat est rangé au niveau de ses flats, sous une clé sans
+        # température : les sessions qui partagent ces flats le réutilisent.
+        flat_level = flat_level or self.session_flat_level
+        flat_key = (selected_flats[0].group_key(with_temperature=False)
+                    if selected_flats else group_key)
+        flat_name = flat_key.replace(".", "_")  # sans point pris pour une extension
+        flat_sequence_name = f"flat_{flat_name}"
+        master_flat_output_base = str(flat_level.master_dir / f"master_flat_{flat_name}")
 
         # Préparer les chemins de fichiers
         light_files = [Path(info.filepath) for info in light_infos]
@@ -1055,6 +1462,7 @@ class LightProcessor(ParameterizedComponent):
         calibrated_output_dir = (
             self.output_dir / f"{session_basename}_{group_key}_calibrated"
         )
+        self.planned_calibrated_dirs.add(calibrated_output_dir)
 
         # Les groupes calibrés sont exportés sans stack intermédiaire ;
         # le stacking final se fera sur l'ensemble des FITS calibrés dans ce dossier.
@@ -1083,14 +1491,41 @@ class LightProcessor(ParameterizedComponent):
                 "Recalibration nécessaire pour préserver le CFA natif avant décision Drizzle"
             )
 
+        # Dark des flats déterminé avant la décision de réutilisation : il fait
+        # partie de l'empreinte des sources. Son absence est traitée plus bas.
+        flat_dark_path = None
+        if selected_flats and self.calibration_processor.use_dark:
+            # Un seul darkflat pour tous les flats, à partir du niveau qui les
+            # fournit : il doit convenir à chacun d'eux, sans scission.
+            flat_dark_path = self.find_matching_master_dark(
+                selected_flats[0], levels=flat_level.dark_levels,
+                temperatures=[info.temperature() for info in selected_flats])
+        # Sans darkflat compatible, un master bias calibre les flats.
+        flat_bias_path = None
+        if selected_flats and self.calibration_processor.use_dark and not flat_dark_path:
+            flat_bias_path = self.find_matching_master_bias(
+                selected_flats[0], levels=flat_level.bias_levels)
+            if flat_bias_path:
+                logging.info("Aucun darkflat compatible : flats calibrés par le master bias %s",
+                             flat_bias_path)
+        sources = SequenceCalibrationProcessor.calibration_sources(
+            master_dark_path, [Path(info.filepath) for info in selected_flats],
+            flat_dark_path, flat_bias_path,
+        )
         flat_cache_matches = self.calibration_processor.flat_cache_matches(
             calibrated_output_dir
         )
+        sources_match = SequenceCalibrationProcessor.sources_match(
+            calibrated_output_dir, sources)
         if existing_output and not flat_cache_matches:
             logging.info("Recalibration nécessaire : changement du mode d'utilisation des flats")
+        elif existing_output and not sources_match:
+            logging.info(
+                "Recalibration nécessaire : darks ou flats différents de la calibration "
+                "précédente, ou non enregistrés")
         if (
             existing_output and not self.force_reprocess and not needs_native_cfa
-            and flat_cache_matches
+            and flat_cache_matches and sources_match
         ):
             logging.info(
                 "%s=== Réutilisation des lights déjà calibrées : groupe %s ===",
@@ -1138,10 +1573,8 @@ class LightProcessor(ParameterizedComponent):
             f"{len(light_files)} images — groupe {group_key} ==="
         )
 
-        flat_dark_path = None
         if selected_flats and self.calibration_processor.use_dark:
-            flat_dark_path = self.find_matching_master_dark(selected_flats[0])
-            if not flat_dark_path and not self.dry_run:
+            if not flat_dark_path and not flat_bias_path and not self.dry_run:
                 self.session_stats["rejected_processing_failure"] += len(light_infos)
                 logging.info(
                     "=== Création du master flat : %d flats — groupe %s ===",
@@ -1149,8 +1582,11 @@ class LightProcessor(ParameterizedComponent):
                 )
                 logging.error(
                     f"Impossible de traiter le groupe '{group_key}': "
-                    "aucun master dark adapté pour calibrer les flats"
+                    "aucun master dark ni master bias adapté pour calibrer les flats"
                 )
+                # Ses anciennes sorties, calibrées avec un darkflat devenu
+                # absent, ne sont plus empilables : elles sont écartées.
+                self.planned_calibrated_dirs.discard(calibrated_output_dir)
                 return False
 
         calibration_processor = self.calibration_processor
@@ -1170,7 +1606,13 @@ class LightProcessor(ParameterizedComponent):
                     flat_dark_path=(
                         str(flat_dark_path) if flat_dark_path else None
                     ),
+                    flat_bias_path=(
+                        str(flat_bias_path) if flat_bias_path else None
+                    ),
                     master_flat_output_base=master_flat_output_base,
+                    master_flat_work_dir=flat_level.work_dir,
+                    force_master_flat=self.force_reprocess,
+                    rebuilt_master_flats=self.rebuilt_master_flats,
                     calibration_stage=calibration_stage,
                     stack_params=stack_params,
                     dry_run=self.dry_run,
@@ -1221,17 +1663,23 @@ class LightProcessor(ParameterizedComponent):
             logging.error("Aucun fichier light trouvé")
             return False
 
-        # 2. Analyser et grouper les caractéristiques
+        # 2. Compiler les bias puis les darks bruts de la session en masters :
+        # le contrôle des darks retire la médiane du bias.
+        self.build_session_master_bias()
+        self.build_session_master_darks()
+
+        # 3. Analyser et grouper les caractéristiques
         light_groups = self.analyze_light_characteristics(light_files)
         if not light_groups:
             logging.error("Aucun groupe de lights valide trouvé")
             return False
 
-        # 3. Traiter chaque groupe
+        # 4. Traiter chaque groupe
         success_count = 0
         total_groups = len(light_groups)
         self.session_stats["groups_total"] = total_groups
 
+        unexpected_error = False
         for group_key, light_infos in light_groups.items():
             try:
                 if self.process_light_group(group_key, light_infos, stack_params):
@@ -1241,10 +1689,14 @@ class LightProcessor(ParameterizedComponent):
                 else:
                     logging.error(f"Échec du traitement du groupe '{group_key}'")
             except Exception as e:
+                unexpected_error = True
                 self.session_stats["rejected_processing_failure"] += len(light_infos)
                 logging.error(f"Erreur lors du traitement du groupe '{group_key}': {e}")
+        # Après une erreur imprévue, le plan est incomplet : rien n'est écarté.
+        if not unexpected_error:
+            self.set_aside_unplanned_calibrated_dirs()
 
-        # 4. Résumé final
+        # 5. Résumé final
         logging.info(
             f"Traitement terminé: {success_count}/{total_groups} groupes traités avec succès"
         )

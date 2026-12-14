@@ -737,6 +737,7 @@ rapports/
     ├── 06_autoghs.json
     ├── 06_final_color.json
     ├── 06_final_color_work/
+    ├── 00_normalisation/
     ├── 01_separation/separation_work/
     ├── 03_ghs_stars/
     ├── 03_ghs_starless/
@@ -852,7 +853,7 @@ organisation du JSON global, accès aux mesures complètes et compatibilité.
 
 Par défaut, l'[arrêt anticipé](restoration.md#restoration-early-stop) de la
 restauration évalue d'abord GraXpert seul : s'il atteint le score
-`--restoration-early-stop-score` (0,35), seules ses suites de netteté Siril et
+`--restoration-early-stop-score` (0,32), seules ses suites de netteté Siril et
 Richardson-Lucy sont essayées ; sinon Cosmic Clarity débruitage seul a la même
 possibilité, puis toutes les chaînes sont évaluées.
 `--no-restoration-early-stop` évalue toujours toutes les chaînes.

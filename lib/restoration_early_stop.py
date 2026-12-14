@@ -4,8 +4,8 @@ Débruitages candidats, dans l'ordre : GraXpert, puis Cosmic Clarity si
 GraXpert seul n'atteint pas le seuil (rejet, erreur ou score insuffisant).
 Le plan évalue l'image de référence, le premier débruitage seul, puis chaque
 netteté disponible après lui (Siril d'abord, puis Richardson-Lucy… dans
-l'ordre du plan), sauf la netteté Cosmic Clarity : son gain de FWHM retire
-environ 30 % du flux stellaire (lot du 06/12/2026), elle n'est essayée que
+l'ordre du plan), sauf la netteté Cosmic Clarity : son gain de FWHM peut retirer
+une part notable du flux stellaire, elle n'est essayée que
 dans la recherche complète. Si le débruitage seul est accepté avec un score au
 moins égal au seuil, la recherche s'arrête après ses chaînes débruitage →
 netteté. Sinon, les variantes restantes sont réordonnées pour le débruitage
@@ -29,8 +29,11 @@ Chain = TypeVar('Chain', bound=tuple)
 class RestorationEarlyStop(ParameterizedComponent):
     """Déclare les options et décide de l'arrêt après un débruitage seul.
 
-    Le seuil par défaut, 0,35, vient d'un lot de neuf images : GraXpert seul y
-    obtient 0,374 à 0,442 et la meilleure chaîne sans GraXpert au plus 0,309.
+    Le seuil par défaut, 0,32, vient de dix images évaluées en recherche
+    complète : une chaîne commençant par GraXpert y gagne toujours, GraXpert
+    seul obtient 0,337 à 0,442 et la meilleure chaîne sans GraXpert au plus
+    0,309. Un seuil plus haut écartait des intégrations profondes, dont le
+    faible bruit limite le gain mesurable sans qu'une autre chaîne gagne.
     Le score est sans unité (ratios de FWHM et gain de bruit relatif), donc
     comparable d'une image à l'autre. Avec ``--no-restoration-early-stop``,
     toutes les chaînes sont évaluées.
@@ -40,7 +43,7 @@ class RestorationEarlyStop(ParameterizedComponent):
     FIRST_SHARPENER = 'sharpen:siril'
     # Nettetés exclues des suites du raccourci (essayées en recherche complète).
     SKIPPED_SHARPENERS = ('sharpen:cosmic_clarity',)
-    DEFAULT_SCORE = 0.35
+    DEFAULT_SCORE = 0.32
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:

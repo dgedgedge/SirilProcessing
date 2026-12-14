@@ -47,7 +47,7 @@ def test_final_weighting_rejects_reintroduced_image(tmp_path):
 
 
 def test_raw_fwhm_ceiling_rejects_blur_with_normal_star_count(caplog):
-    # The two visibly blurred M33 exposures pass the other recorded thresholds.
+    # The two visibly blurred exposures pass the other recorded thresholds.
     rows = [([7.17891, 15.259, .697373, 0, .0119828, 815], np.eye(3)),
             ([6.40424, 13.0833, .651945, 0, .0108559, 892], np.eye(3)),
             ([6, 14, .8, 0, .01, 900], np.eye(3))]

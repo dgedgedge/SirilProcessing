@@ -209,11 +209,17 @@ def setup_logging(log_level: str) -> None:
     )
 
 
-def add_session_file_logging(log_file: Path, log_level: str) -> logging.Handler:
-    """Ajoute un fichier de log pour la sous-session courante."""
+def add_session_file_logging(
+    log_file: Path, log_level: str, mode: Literal["w", "a"] = "w",
+) -> logging.Handler:
+    """Ajoute un fichier de log pour la sous-session courante.
+
+    ``mode="a"`` conserve les exécutions précédentes à la suite du fichier,
+    ``"w"`` (défaut) le remplace.
+    """
     log_file.parent.mkdir(parents=True, exist_ok=True)
     level = getattr(logging, log_level.upper(), logging.INFO)
-    handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
+    handler = logging.FileHandler(log_file, mode=mode, encoding="utf-8")
     handler.setLevel(level)
     handler.setFormatter(
         logging.Formatter(

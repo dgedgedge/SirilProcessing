@@ -54,6 +54,9 @@ ses options et ses traitements détaillés.
 - [Architecture sur le site](https://dgedgedge.github.io/SirilProcessing/docs/architecture/index.html)
   ou [source Markdown](docs/architecture/README.md).
 - [Règles documentaires](docs/CONTRIBUTING.md) et [tests du projet](tests/README.md).
+- [Spécifications sur le site](https://dgedgedge.github.io/SirilProcessing/docs/specifications/index.html)
+  ou [source Markdown](docs/specifications/README.md) : exigences attendues du
+  traitement, distinctes des manuels.
 
 La publication est actualisée par GitHub Actions après intégration des changements
 sur la branche par défaut. Voir [la construction et la publication](docs/scripts/generate_docs_html/README.md).

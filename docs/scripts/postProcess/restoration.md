@@ -251,7 +251,7 @@ Cosmic Clarity. Le déroulement est le suivant :
 1. La référence inchangée est évaluée, puis **GraXpert seul**.
 2. Si GraXpert seul est accepté par ses contrôles locaux et finaux avec un
    `selection_score` au moins égal à `--restoration-early-stop-score`
-   (0,35 par défaut), ses suites débruitage → netteté sont évaluées :
+   (0,32 par défaut), ses suites débruitage → netteté sont évaluées :
    netteté Siril d'abord, puis les autres nettetés dans l'ordre du plan
    (Richardson-Lucy). La recherche s'arrête ensuite, même si ces suites sont
    rejetées. Sans netteté disponible, elle s'arrête aussitôt.
@@ -262,8 +262,8 @@ Cosmic Clarity. Le déroulement est le suivant :
    évaluées : autres débruitages, nettetés seules et toutes les associations,
    y compris celles de GraXpert et de Cosmic Clarity.
 
-La netteté Cosmic Clarity n'est jamais une suite du raccourci : sur le lot du
-06/12/2026, son gain de FWHM retirait environ 30 % du flux stellaire. Elle
+La netteté Cosmic Clarity n'est jamais une suite du raccourci : son gain de
+FWHM peut retirer une part notable du flux stellaire. Elle
 reste essayée dans la recherche complète, où le critère
 [`stellar_flux_loss`](deconvolution.md#contrôles-dacceptation) la juge.
 Un débruiteur absent du plan (GraXpert sans poids locaux, moteur désactivé)
@@ -273,15 +273,18 @@ Le choix final reste le meilleur score strictement positif parmi les
 variantes **évaluées** ; les variantes non exécutées ne sont pas des rejets et
 leur score est inconnu. Le score est celui du
 [comparatif des chaînes](quality.md#comparatif-des-chaînes-acceptées), sans
-unité. Le seuil de 0,35 vient d'un lot de neuf images (04/12/2026) : GraXpert
-seul y obtenait 0,374 à 0,442, la meilleure chaîne sans GraXpert au plus 0,309.
-Il n'est pas validé au-delà de ce lot ; une image où une autre chaîne
+unité. Le seuil de 0,32 a été réglé empiriquement sur dix images évaluées
+en recherche complète : une chaîne commençant par GraXpert y gagnait toujours,
+GraXpert seul obtenait au moins 0,337 et les chaînes sans GraXpert au plus
+0,309. Pour un débruitage seul, le score ne mesure que le gain de bruit : une
+intégration longue, peu bruitée, l'abaisse sans qu'une autre chaîne fasse
+mieux, d'où un seuil proche de cette borne. Il n'est pas validé au-delà ; une image où une autre chaîne
 dépasserait nettement GraXpert seul peut être tranchée sans l'avoir essayée.
 
 | Option | Défaut | Rôle |
 |---|---|---|
 | `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Raccourci ci-dessus, ou recherche complète |
-| `--restoration-early-stop-score` | `0.35` | Score minimal du débruitage seul, nombre fini strictement positif |
+| `--restoration-early-stop-score` | `0.32` | Score minimal du débruitage seul, nombre fini strictement positif |
 
 Les anciens seuils de gain FWHM et de gain de bruit de l'arrêt anticipé
 n'existent plus ; leurs clés mémorisées (`restoration_early_stop_fwhm_gain`,

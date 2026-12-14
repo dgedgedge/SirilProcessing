@@ -228,9 +228,8 @@ La fusion et ses diagnostics utilisent les fonctions communes sur CPU.
 cœur, gris, paramètres, ordre des étapes, activation/désactivation, absence de
 cumul, restitution par force nulle, provenance, configuration et parité CPU/CUDA
 lorsque le matériel est disponible. Les tests de sessions vérifient la reprise
-depuis lightProcess, y compris en mosaïque. Les essais M31/M33 réutilisent les
-couches réelles existantes, avec sorties distinctes ; ils ne relancent pas Siril
-et ne constituent pas une qualification sur tous les types de champs.
+depuis lightProcess, y compris en mosaïque. Ces tests ne constituent pas une
+qualification sur tous les types de champs.
 
 ## 6. Vérification PyTorch
 

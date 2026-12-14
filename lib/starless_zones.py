@@ -132,8 +132,9 @@ class StarlessZoneMap:
         les cellules de mesure, sans interpolation créant de fausses frontières.
         weak_sigma règle leur seuil faible dans [1,3], défaut 1,1 sigma.
         """
-        import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.colors import ListedColormap
+        from matplotlib.figure import Figure
         from matplotlib.patches import Patch
 
         destination = Path(destination)
@@ -152,38 +153,39 @@ class StarlessZoneMap:
                 low, high = np.quantile(active, [.01, .998])
                 context = np.clip((context-low)/max(float(high-low), 1e-7), 0, 1)
                 context = np.arcsinh(cls.PREVIEW_ASINH*context)/np.arcsinh(cls.PREVIEW_ASINH)
-        fig, axes = plt.subplots(1, 3, figsize=(17, 6), facecolor='#121722')
-        try:
-            for axis in axes:
-                axis.set_facecolor('#121722')
-                axis.set_xticks([])
-                axis.set_yticks([])
-            axes[0].imshow(context, cmap='gray', vmin=0, vmax=1, origin='lower', interpolation='nearest')
-            axes[0].set_title('Contexte : rendu retenu' if rendered is not None else 'Contexte : aperçu asinh', color='white')
-            for axis, plane, label, legend in zip(
-                axes[1:], (global_map, weak_map),
-                ('Classes de luminosité', 'Détection spatiale'),
-                tuple(tuple((int(i), item['label']) for i, item in report['legend'][name].items())
-                      for name in ('global', 'spatial')),
-            ):
-                axis.imshow(plane, cmap=ListedColormap(cls.COLORS), vmin=0, vmax=len(cls.COLORS)-1,
-                            origin='lower', interpolation='nearest')
-                axis.set_title(label, color='white')
-                axis.legend(handles=[Patch(color=cls.COLORS[i], label=text) for i, text in legend],
-                            loc='upper center', bbox_to_anchor=(.5, -.02), fontsize=9,
-                            facecolor='#202837', labelcolor='white')
-            weak = report['weak_structure']
-            message = ('Masques fixes sur l’entrée ; classes superposables entre méthodes.'
-                       if weak['available'] else
-                       ('Zones détectées, évaluation indisponible : ' if weak.get('classification_available')
-                        else 'Détection spatiale indisponible : ') + weak['reason'])
-            fig.suptitle(title + ' — zones utilisées pour les mesures GHS', color='white', fontsize=15)
-            fig.text(.5, .025, f"{message}\nGrille {global_map.shape[1]} × {global_map.shape[0]}, pas {stride} pixels ; aucune correction locale.",
-                     ha='center', color='#d7deea', fontsize=10)
-            fig.subplots_adjust(top=.88, bottom=.43, wspace=.08)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(destination, dpi=150, facecolor=fig.get_facecolor())
-        finally:
-            plt.close(fig)
+        # Figure Agg sans pyplot : aucun objet Tk, dont la libération hors du
+        # fil principal (contrôles qualité parallèles) échouerait.
+        fig = Figure(figsize=(17, 6), facecolor='#121722')
+        FigureCanvasAgg(fig)
+        axes = fig.subplots(1, 3)
+        for axis in axes:
+            axis.set_facecolor('#121722')
+            axis.set_xticks([])
+            axis.set_yticks([])
+        axes[0].imshow(context, cmap='gray', vmin=0, vmax=1, origin='lower', interpolation='nearest')
+        axes[0].set_title('Contexte : rendu retenu' if rendered is not None else 'Contexte : aperçu asinh', color='white')
+        for axis, plane, label, legend in zip(
+            axes[1:], (global_map, weak_map),
+            ('Classes de luminosité', 'Détection spatiale'),
+            tuple(tuple((int(i), item['label']) for i, item in report['legend'][name].items())
+                  for name in ('global', 'spatial')),
+        ):
+            axis.imshow(plane, cmap=ListedColormap(cls.COLORS), vmin=0, vmax=len(cls.COLORS)-1,
+                        origin='lower', interpolation='nearest')
+            axis.set_title(label, color='white')
+            axis.legend(handles=[Patch(color=cls.COLORS[i], label=text) for i, text in legend],
+                        loc='upper center', bbox_to_anchor=(.5, -.02), fontsize=9,
+                        facecolor='#202837', labelcolor='white')
+        weak = report['weak_structure']
+        message = ('Masques fixes sur l’entrée ; classes superposables entre méthodes.'
+                   if weak['available'] else
+                   ('Zones détectées, évaluation indisponible : ' if weak.get('classification_available')
+                    else 'Détection spatiale indisponible : ') + weak['reason'])
+        fig.suptitle(title + ' — zones utilisées pour les mesures GHS', color='white', fontsize=15)
+        fig.text(.5, .025, f"{message}\nGrille {global_map.shape[1]} × {global_map.shape[0]}, pas {stride} pixels ; aucune correction locale.",
+                 ha='center', color='#d7deea', fontsize=10)
+        fig.subplots_adjust(top=.88, bottom=.43, wspace=.08)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(destination, dpi=150, facecolor=fig.get_facecolor())
         report['output_png'] = str(destination)
         return report

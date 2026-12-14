@@ -7,9 +7,10 @@ import json
 import numpy as np
 import pytest
 
+import lib.ghs_histogram_shape as shape_module
 from lib.ghs_histogram_shape import (
-    piecewise_histogram_profile, compare_histogram_shapes, protect_histogram_shape,
-    histogram_selection_key,
+    SHAPE_WINDOW_END, piecewise_histogram_profile, compare_histogram_shapes,
+    protect_histogram_shape, histogram_selection_key,
 )
 from lib.ghs_linear_histogram import add_regression_floor_objective
 from lib.auto_ghs import ComputeBackend, GHSOptimizer, HistogramAnalyzer
@@ -39,6 +40,27 @@ def test_curved_tail_is_regular_by_pieces_without_a_single_global_line() -> None
     for first, last in zip(profile['pieces'], profile['pieces'][1:]):
         assert first['end'] == last['start']
     json.dumps(profile, allow_nan=False)
+
+
+def test_shape_is_compared_up_to_point_eight_while_support_reaches_further() -> None:
+    """La forme s'arrête à 0,8 ; le support, lui, reste mesuré au-delà."""
+    profile = piecewise_histogram_profile(curved_counts())
+    assert SHAPE_WINDOW_END == .8
+    assert profile['line_end'] > .8
+    assert profile['shape']['window_end'] == pytest.approx(.8)
+    assert max(profile['shape']['x']) == pytest.approx(.8)
+    assert all(piece['end'] <= .8 + 1e-9 for piece in profile['pieces'])
+
+
+def test_too_short_shape_window_falls_back_to_the_full_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Une fenêtre de moins de 0,1 après le début ne réduit pas la forme."""
+    full = piecewise_histogram_profile(curved_counts())
+    monkeypatch.setattr(shape_module, 'SHAPE_WINDOW_END', full['line_start'] + .05)
+    profile = piecewise_histogram_profile(curved_counts())
+    assert profile['shape']['window_end'] == pytest.approx(profile['line_end'])
+    assert max(profile['shape']['x']) == pytest.approx(profile['line_end'])
 
 
 def test_common_global_flattening_is_allowed() -> None:
@@ -617,6 +639,9 @@ def test_candidate_histograms_are_evaluated_after_the_actual_blackpoint(
     monkeypatch.setattr(ShapeGHSProcessor, 'candidate_parameters', staticmethod(
         lambda *args: [dict(D=1., B=5., SP=0., LP=0., HP=1.)],
     ))
+    # Les compteurs ci-dessus vivent dans ce processus : les essais échantillonnés
+    # ne doivent pas être répartis dans des processus enfants.
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'serial')
     args = GHSOptimizer.options(argparse.Namespace(ghs_quartile_iterations=1,
                                                   ghs_quartile_validations=1,
                                                   ghs_shape_branches=1))

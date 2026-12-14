@@ -330,8 +330,8 @@ def test_psf_isolation_ignores_neighbor_outside_stamp(tmp_path):
 
 @pytest.mark.parametrize('flatten,fraction', [(False, 0.), (True, 1.)])
 def test_flat_ring_lifted_to_constant_is_detected(tmp_path, flatten, fraction):
-    """Anneau 1,3–3 FWHM ramené au ciel : à une constante (ancien relèvement,
-    M45), le grain disparaît et l'étoile est aplatie ; avec le bruit
+    """Anneau 1,3–3 FWHM ramené au ciel : à une constante (ancien relèvement),
+    le grain disparaît et l'étoile est aplatie ; avec le bruit
     d'origine, elle ne l'est pas."""
     rng = np.random.default_rng(11)
     size, fwhm = 320, 4.71

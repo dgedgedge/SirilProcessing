@@ -34,6 +34,7 @@ from lib.ghs_linear_histogram import (
 )
 from lib.processor import processor
 from lib.parameterized_component import ParameterizedComponent
+from lib.parallel_tasks import ordered_map
 from lib.ghs_diagnostics import HistogramDiagnostics
 from lib.ghs_blackpoint import HistogramBlackpointNormalizer
 from lib.ghs_render_quality import (
@@ -70,6 +71,10 @@ PEAK_REFINEMENTS_PER_ROUND = 8
 GENTLE_STRENGTHS = (.0625, .125, .25, .5, .75, 1.0)
 GENTLE_LIMIT = .5
 PROTECTED_HP_LIMIT = .75
+# Points HP fixes du maillage, au pas de 0,125, complétés par les seuils
+# mesurés HP_THRESHOLD_KEYS au début de la recherche (raccords sur l'objet).
+HP_GRID = (.125, .25, .375, .5, .625, .75, .875, 1.0)
+HP_THRESHOLD_KEYS = ('q90', 'diffuse_high', 'q98', 'q99')
 # Jusqu'à 2048 paires horizontales, uniquement pour les gardes brillantes.
 MAX_HIGHLIGHT_PROBES = 2048
 # Régions fixes de cette phase, en intensité normalisée [0,1].
@@ -340,7 +345,7 @@ class QuartileGHSProcessor(processor):
         max_strength : float
             Limite D validée dans ]0,10].
         protected_hp : tuple of float
-            Intensités Q90/Q95/Q98 du début de phase, dans [0,1].
+            Intensités Q90/Q95/Q98/Q99 du début de phase, dans [0,1].
 
         Yields
         ------
@@ -359,7 +364,7 @@ class QuartileGHSProcessor(processor):
             [value for value in GENTLE_STRENGTHS if value <= max_strength],
         ])
         points = symmetry_points(counts)
-        hp_values = sorted(set((.25, .5, .75, 1.0, *protected_hp)))
+        hp_values = sorted(set((*HP_GRID, *protected_hp)))
         yield dict(D=0.0, B=5.0, SP=0.0, LP=0.0, HP=1.0)
         for strength in strengths:
             for b in (15.0, 5.0):
@@ -761,8 +766,8 @@ class QuartileGHSProcessor(processor):
 
         D explore douze forces et des forces faibles ; B=15 et B=5. SP explore
         zéro, le pic et les ruptures de pente. HP inclut les raccords précoces
-        Q90/Q95/Q98, 0,25 et 0,5, ainsi que 0,75 et 1. Les étoiles restent fixes
-        dans la recomposition. Le niveau log est mesuré sur cette recomposition
+        Q90/Q95/Q98/Q99 et la grille de 0,125 à 1 au pas de 0,125. Les étoiles
+        restent fixes dans la recomposition. Le niveau log est mesuré sur cette recomposition
         lorsqu'elle est disponible, sinon sur le fond seul.
         La droite doit atteindre le seuil configuré à 0,8 sur l’échelle des
         effectifs du graphique ; sous le seuil, sa progression guide les passes.
@@ -856,7 +861,7 @@ class QuartileGHSProcessor(processor):
         # Mesures de protection fixes pour l'ensemble des passages.
         # Ici les quartiles désignent l'axe, pas les quantiles de population.
         thresholds['bright'], thresholds['core'] = BRIGHT_THRESHOLD, CORE_THRESHOLD
-        protected_hp = tuple(thresholds[key] for key in ('q90', 'diffuse_high', 'q98'))
+        protected_hp = tuple(thresholds[key] for key in HP_THRESHOLD_KEYS)
         report['protected_hp'] = list(protected_hp)
         weak_models: dict[int, WeakStructureEvaluator] = {}
 
@@ -1230,9 +1235,14 @@ class QuartileGHSProcessor(processor):
                 epsilon = np.finfo(data.dtype).eps
                 points = [point for point in points if point == 0 or point >= epsilon]
 
-            def evaluate(point: float, params: dict[str, float]) -> None:
-                """Mesure une courbe après BP et mémorise son pic pour l'affinage."""
-                nonlocal major_estimated_rejected
+            def score(point: float, params: dict[str, float]) -> JSONReport:
+                """Mesure une courbe après BP sur l'échantillon, sans effet de bord.
+
+                Calcul numpy seul, exécutable dans un processus enfant : il ne
+                lit que l'état figé de cette génération. Le recomptage estimé
+                d'un refus de forme est fait ici, pour tout refus éligible ;
+                record décide ensuite, dans l'ordre série, s'il est retenu.
+                """
                 shifted = linear_blackpoint(scoring, point) if point > 0 else scoring
                 transformed = transform(shifted, params, np)
                 post: JSONReport = {'BP': 0., 'status': 'disabled'}
@@ -1251,48 +1261,67 @@ class QuartileGHSProcessor(processor):
                         weak_sigma=weak_sigma, weak_evaluator=weak_model(sample_start, np),
                     )
                     after = grade(after, measured_quality, estimated=True)
-                if self.preserve_shape:
-                    refinement_records.append(dict(parameters=params, BP=point,
-                                                   profile={'peak': after.get('peak')}))
                 gain = improvement(before, after)
+                result: JSONReport = dict(parameters=params, BP=point, post=post, after=after,
+                                          gain=gain, shape_reasons=[], counts=None)
                 if gain > minimum_gain:
                     shape_reasons = (HistogramRenderQuality.hard_shape_rejections(after)
                                      if self.preserve_shape else
                                      after.get('shape_preservation', {}).get('rejections', []))
-                    if shape_reasons and (major_estimated_rejected is None
-                                          or gain > major_estimated_rejected['gain']):
+                    if shape_reasons:
                         light = luminance(transformed, analyzer.color_mode)
                         counts = np.histogram(light, bins=analyzer.bins, range=(0, 1), weights=weights)[0]
                         if weights is None:
                             counts = counts*(data.shape[1]*data.shape[2]/light.size)
-                        major_estimated_rejected = dict(parameters=params, BP=point, gain=gain,
-                                                         post_BP=post['BP'], post_blackpoint=post,
-                                                         profile=after, estimated=True,
-                                                         rejections=shape_reasons.copy(),
-                                                         histogram={'counts': counts.tolist()})
-                    if self.preserve_shape and after.get('shape'):
-                        after = dict(after)
-                        after['shape'] = {key: value for key, value in after['shape'].items()
-                                          if key not in ('x', 'log_density')}
-                        after.pop('legacy_line', None)
-                    candidates.append({'parameters': params, 'BP': point,
-                                       'post_BP': post['BP'], 'post_blackpoint': post,
-                                       'gain': gain, 'profile': after})
+                        result.update(shape_reasons=shape_reasons.copy(), counts=counts.tolist())
+                return result
 
+            def record(result: JSONReport) -> None:
+                """Fusionne un essai dans l'ordre série : affinage, refus majeur, finalistes."""
+                nonlocal major_estimated_rejected
+                params, point, post = result['parameters'], result['BP'], result['post']
+                after, gain = result['after'], result['gain']
+                if self.preserve_shape:
+                    refinement_records.append(dict(parameters=params, BP=point,
+                                                   profile={'peak': after.get('peak')}))
+                if gain <= minimum_gain:
+                    return
+                if result['shape_reasons'] and (major_estimated_rejected is None
+                                                or gain > major_estimated_rejected['gain']):
+                    major_estimated_rejected = dict(parameters=params, BP=point, gain=gain,
+                                                     post_BP=post['BP'], post_blackpoint=post,
+                                                     profile=after, estimated=True,
+                                                     rejections=result['shape_reasons'],
+                                                     histogram={'counts': result['counts']})
+                if self.preserve_shape and after.get('shape'):
+                    after = dict(after)
+                    after['shape'] = {key: value for key, value in after['shape'].items()
+                                      if key not in ('x', 'log_density')}
+                    after.pop('legacy_line', None)
+                candidates.append({'parameters': params, 'BP': point,
+                                   'post_BP': post['BP'], 'post_blackpoint': post,
+                                   'gain': gain, 'profile': after})
+
+            def evaluate_all(trials: list[tuple[float, dict[str, float]]]) -> None:
+                """Répartit les essais indépendants sur les CPU, puis fusionne en ordre."""
+                for result in ordered_map(score, trials):
+                    record(result)
+
+            trials = []
             for point in points:
                 shifted = linear_blackpoint(scoring, point) if point > 0 else scoring
-                for params in self.candidate_parameters(
+                trials.extend((point, params) for params in self.candidate_parameters(
                     histogram(shifted, np, weights), args.ghs_quartile_max_strength, protected_hp,
-                ):
-                    evaluate(point, params)
+                ))
+            evaluate_all(trials)
             refined_count = 0
             if self.preserve_shape:
                 for _ in range(PEAK_REFINEMENT_ROUNDS):
                     proposals = self.peak_gap_parameters(refinement_records)
                     if not proposals:
                         break
-                    for proposal in proposals:
-                        evaluate(proposal['BP'], proposal['parameters'])
+                    evaluate_all([(proposal['BP'], proposal['parameters'])
+                                  for proposal in proposals])
                     refined_count += len(proposals)
                 candidates = self.shape_candidate_order(candidates)
             else:

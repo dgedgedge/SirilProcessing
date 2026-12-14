@@ -6,10 +6,10 @@ Place dans le traitement : [processus en sept étapes](../../process/README.md).
 
 ## 1. Racine d'un objet
 
-Une exécution produit un objet : une seule entrée hors mosaïque, ou au moins
-deux entrées avec `--mosaic`. Une entrée peut toujours contenir plusieurs
-sous-sessions d'acquisition. Le nom de l'objet est celui du répertoire fourni,
-ou `--mosaic-name` / le nom commun calculé en mosaïque.
+Une exécution traite un objet : un seul répertoire d'entrée, qui contient une
+ou plusieurs sessions, ou au moins deux panneaux avec `--mosaic` (voir
+[la structure d'entrée](SESSIONS.md)). Le nom de l'objet est celui du
+répertoire fourni, ou la valeur de [`--output-name`](OPTIONS.md#nom-de-sortie).
 
 La racine est `<output>/<objet>/`. Si `--output` désigne déjà un dossier portant
 le nom de l'objet, le nom n'est pas ajouté une seconde fois. Les sept dossiers
@@ -28,13 +28,19 @@ M31/
   01_calibration/
     calibration.json
     calibration.txt
-    part_01/
+    master_dark/                  # masters compilés depuis dark/ de l'objet
+    master_bias/                  # idem depuis bias/
+    master_flat/                  # master flats des flats de l'objet, avec empreinte .json
+    nord/                         # panneau, du nom de son répertoire
       source.json                 # répertoire d'entrée de ce panneau
       calibration.json
-      01_session/<sous-session>/..._calibrated/pp_*.fits
+      master_dark/                # masters du panneau, s'il a des dossiers de calibration
+      01_session/<session>/
+        master_dark/              # masters de la session, de même
+        <session>_<groupe>_calibrated/pp_*.fits
       stack_combined.fits
       stack_combined.drizzle.json
-    part_02/
+    sud/
       ...
   02_mosaic/
     image.fits                    # relais linéaire commun
@@ -69,6 +75,7 @@ M31/
     09_denoise_graxpert_then_sharpen_siril/  # exemple d’essai enchaîné
   06_autoghs/
     autoghs.json
+    00_normalisation/
     01_separation/
     03_ghs_stars/
       stars.json
@@ -98,26 +105,37 @@ sous-étapes AutoGHS sont directement dans `06_autoghs/`, sans enveloppe
 peuvent rester vides. Le JPEG et le PNG dépendent des étapes actives et de
 leurs prérequis ; ils ne sont pas inventés lorsqu'aucun rendu n'est disponible.
 
-## 2. Panneaux et sous-sessions
+Les dossiers `master_dark/`, `master_bias/` et `master_flat/` n'existent qu'aux
+niveaux qui ont les dossiers de calibration correspondants ; leur contenu et
+l'ordre de recherche sont décrits dans
+[la calibration par niveau](SESSIONS.md#calibration-par-niveau).
 
-Lors du premier traitement, les entrées reçoivent `part_01`, `part_02`, etc.
-Leur identité est conservée dans `source.json`, créé avant la calibration.
-Une nouvelle commande qui réordonne les mêmes entrées retrouve les mêmes
-numéros, pour éviter de réutiliser la calibration d'un autre panneau.
-Une nouvelle entrée reçoit un numéro libre. Un ancien panneau absent de la
-commande reste sur disque mais ne contribue pas à la nouvelle mosaïque.
-Le rapport global `01_calibration/calibration.json` référence uniquement les
-entrées de cette exécution, leurs sous-sessions, sorties et statistiques WCS.
+## 2. Panneaux et sessions
 
-Chaque panneau produit au plus un stack. Les acquisitions calibrées restent
-sous son dossier `01_session/`. Une entrée avec une seule pose peut être
+Chaque panneau est rangé sous `01_calibration/<panneau>/`, du nom de son
+répertoire d'entrée. Son identité est conservée dans `source.json`, créé avant
+la calibration : si ce fichier désigne un autre répertoire d'entrée (panneau
+de même nom venu d'ailleurs, ou champ simple dont la source a changé), la
+commande est refusée et demande `--purge-target`. Les noms réservés aux
+dossiers de niveau (`master_dark`, `dark_process`, `master_flat`,
+`flat_process`, `master_bias`, `bias_process`) sont refusés comme noms de
+panneaux. Un ancien panneau absent du répertoire d'entrée reste sur disque
+mais ne contribue pas à la nouvelle mosaïque ; c'est aussi le cas des anciens
+dossiers numérotés `part_01`, `part_02`…, que `--purge-target` supprime avec le
+reste de l'objet. Le rapport global `01_calibration/calibration.json` référence
+uniquement les panneaux de cette exécution, leurs sessions, sorties et
+statistiques WCS.
+
+Chaque panneau produit au plus un stack. Les sessions calibrées restent sous
+son dossier `01_session/<session>/` ; une session unique porte le nom du
+répertoire qui contient `light/`. Une entrée avec une seule pose peut être
 transmise sans empilement supplémentaire ; elle est néanmoins copiée dans
 le relais commun lorsqu'il s'agit du résultat final hors mosaïque.
 
 ## 3. Un champ sans mosaïque
 
 Pour M33, les calibrations et le stack sont directement sous
-`M33/01_calibration/`, sans `part_XX`. Le dossier `02_mosaic` existe aussi :
+`M33/01_calibration/`, sans dossier de panneau. Le dossier `02_mosaic` existe aussi :
 `image.fits` est une **copie indépendante** du produit calibré/empilé, avec
 ses pixels, en-tête et date conservés. `mosaic.json` indique `assembled=false`
 et référence explicitement la source. Aucun assemblage n'est exécuté.
@@ -134,8 +152,7 @@ Une pose unique sans rapport de stack garde des comptes inconnus.
 Pour une mosaïque :
 
 ```bash
-./bin/lightProcess.sh /donnees/M31_nord /donnees/M31_sud \
-  --mosaic --mosaic-name M31 --output /resultats --work-dir /travail
+./bin/lightProcess.sh /donnees/M31 --mosaic --output /resultats --work-dir /travail
 ```
 
 Ces commandes requièrent les [acquisitions](SESSIONS.md) et dépendances réelles.
@@ -144,7 +161,9 @@ Les parcours et les chemins sont vérifiés par les tests avec moteurs simulés.
 ## 4. Travail, reprises et compatibilité
 
 Les temporaires de calibration et de stacking suivent le même regroupement
-sous `<work-dir>/<objet>/01_calibration/`, avec les mêmes panneaux. Les acquisitions sont sous `01_session/`. Les étapes du stack sont directement
+sous `<work-dir>/<objet>/01_calibration/`, avec les mêmes panneaux. Les sessions sont sous `01_session/`,
+et les journaux de création des masters dans les dossiers `dark_process/`,
+`bias_process/` et `flat_process/` de chaque niveau. Les étapes du stack sont directement
 au même niveau : `02_registration/`, `03_quality/`,
 `04_drizzle/` et `05_stacking/`, avec `stacking.log` à leur racine. Les calculs de mosaïque,
 leurs gradients et leurs fichiers Siril sont sous le dossier de sortie
@@ -189,10 +208,10 @@ de panneaux et réalise la copie du relais ; il ne lance aucun moteur d'image.
 du relais pour conserver les comptes de poses et de panneaux.
 
 Les tests vérifient copies physiques et en-têtes, absence de mutation des
-sources, panneaux réordonnés, reprises GHS/couleur, étapes alternatives,
-synthèses localisées, noms génériques et rejet de plusieurs entrées sans
-mosaïque. Ces tests ne remplacent pas une nouvelle exécution avec Siril sur
-une mosaïque réelle ; les données M31/M33 existantes n'ont pas été déplacées.
+sources, reprises GHS/couleur, étapes alternatives, synthèses localisées, noms
+génériques, panneaux nommés d'après leur répertoire, noms réservés et structure
+d'entrée imposée. Ces tests ne remplacent pas une nouvelle exécution avec Siril
+sur une mosaïque réelle.
 
 Chaque niveau dispose d’un `index.html` avec audits et aperçus JPEG/PNG.
 Voir les [index HTML et leur régénération](html-reports.md).

@@ -140,9 +140,6 @@ le rendre plus lent que CPU sur un échantillon court.
 .venv/bin/python -m pytest -q tests/test_noise_tiles.py tests/test_quality_processors.py
 ```
 
-Sur le candidat GraXpert déjà enregistré de NGC7331, un essai réel a comparé
-1 902 tuiles exhaustives aux 256 tuiles plafonnées, sans recalculer le moteur
-ni modifier les sources. Le ratio du pire canal passe de 0,55366 à 0,55256 ;
-les intervalles à 95 % se recouvrent et la réduction de bruit reste démontrée.
-Les calculs CPU/CUDA sur le même sous-ensemble concordent à la précision
-numérique. Cet essai n'établit pas la représentativité pour tous les champs.
+La représentativité du plafond de 256 tuiles par rapport à l'évaluation
+exhaustive n'est pas établie pour tous les champs ; `--quality-max-noise-tiles 0`
+permet de la confronter ponctuellement.

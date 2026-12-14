@@ -19,15 +19,15 @@ Comparer plusieurs objets en choisissant un préfixe de sortie :
 
 ```bash
 .venv/bin/python bin/compareRestoration.py \
-  /siril/sirilHome/Luc_M45 /siril/sirilHome/M_33 \
-  /siril/sirilHome/NGC7331 /siril/sirilHome/NGC_7380 \
+  /chemin/resultats/objet_A /chemin/resultats/objet_B \
+  /chemin/resultats/objet_C \
   -o /tmp/restoration_comparison
 ```
 
 Pour comparer les rapports directement accessibles dans une collection :
 
 ```bash
-.venv/bin/python bin/compareRestoration.py /siril/sirilHome \
+.venv/bin/python bin/compareRestoration.py /chemin/resultats \
   -o /tmp/restoration_comparison_all
 ```
 

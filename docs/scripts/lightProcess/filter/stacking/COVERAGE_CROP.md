@@ -83,8 +83,7 @@ le stack de Siril est alors conservé sans recadrage et la suite continue.
 
 ## 5. Coût et limites
 
-Les bandes de bord sont lues sans charger les poses entières. Sur M33
-(164 poses RGB de 2622 × 2691 pixels), la mesure a pris 1,9 s.
+Les bandes de bord sont lues sans charger les poses entières.
 
 Le critère « pixel nul sur tous les canaux » suit la convention de Siril pour
 les zones hors champ. Un pixel légitimement nul sur tous ses canaux le long
@@ -108,10 +107,5 @@ de `CRPIX`, la conservation des extensions, la suppression du fichier temporaire
 en cas d’échec et l’intégration dans `run_stack`. Dans ce dernier cas, la
 résolution finale reçoit l’image recadrée, et un échec conserve le stack.
 
-Essai réel en lecture seule sur les 164 poses alignées de M33, sur une copie
-du stack : retraits de 5, 7, 7 et 6 pixels (première ligne, dernière ligne,
-première colonne, dernière colonne). Le stack passe de 2622 × 2691 à
-2610 × 2678 pixels, sans aucun zéro restant. Les lignes et colonnes de bord
-sont alors au niveau du fond voisin, et la ligne 0 trop lumineuse (×1,37) a
-disparu. L’effet sur les étapes suivantes (gradient, StarNet, carte des zones)
-n’a pas été mesuré sur un traitement complet.
+L’effet du recadrage sur les étapes suivantes (gradient, StarNet, carte des
+zones) n’a pas été mesuré sur un traitement complet.

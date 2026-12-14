@@ -33,7 +33,7 @@ def test_optical_stage_numbers_and_legacy_reports(tmp_path: Path) -> None:
 
 def test_handoff_is_a_physical_copy_and_preserves_resume_identity(tmp_path: Path) -> None:
     """Le relais uniforme ne modifie ni les pixels ni les dates d'une calibration."""
-    layout = OutputLayout(tmp_path / 'M_33')
+    layout = OutputLayout(tmp_path / 'M33')
     layout.create()
     source = layout.calibration / 'stack_combined.fits'
     fits.writeto(source, np.ones((3, 12, 16), dtype='f4'), fits.Header({'OBJECT': 'M33'}))
@@ -84,9 +84,9 @@ def test_reports_and_manifest_stay_inside_stages(tmp_path: Path) -> None:
     PostProcessResume.save_final_images(layout.root, roots, True, [layout.image])
     assert PostProcessResume.final_images(layout.root, tmp_path / 'work', roots, 'M31') == [layout.image]
     assert not list(layout.root.glob('*.json')) and not list(layout.root.glob('*.txt'))
-    assert layout.panel(1, True) == layout.calibration / 'part_01'
-    assert layout.panel(2, True) == layout.calibration / 'part_02'
-    assert layout.panel(1, False) == layout.calibration
+    assert layout.panel('north', True) == layout.calibration / 'north'
+    assert layout.panel('north', False) == layout.calibration
+    assert layout.master_darks == layout.calibration / 'master_dark'
 
 
 def test_interrupted_numbered_history_is_resumable_without_guessing(tmp_path: Path) -> None:
@@ -113,7 +113,7 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
     from lib.final_render import AutoGHSFinalRenderer
     from lib.postprocess import _PostProcessorSequence
 
-    layout = OutputLayout(tmp_path / 'M_31')
+    layout = OutputLayout(tmp_path / 'M31')
     layout.create()
     yy, xx = np.mgrid[-1:1:48j, -1:1:64j]
     light = .04+.3*np.exp(-5*(xx**2+yy**2))
@@ -144,7 +144,7 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
     assert 'étape 06 : Rendu final AutoGHS' in caplog.text
     assert 'étape 07 : Couleur finale adaptative' in caplog.text
     assert 'étape 06 : Couleur finale' not in caplog.text
-    assert Path(result['output_image']) == layout.root / 'M_31.fits'
+    assert Path(result['output_image']) == layout.root / 'M31.fits'
     assert Path(result['output_ghs_image']) == layout.root / '06_autoghs/render.fits'
     assert layout.stage_report('final_color').is_file()
     assert layout.stage_report('final_color').with_suffix('.txt').is_file()
@@ -160,26 +160,37 @@ def test_numbered_postprocess_keeps_original_sources_and_resumes_color(
 
     monkeypatch.setattr(_PostProcessorSequence, 'post_process', forbidden)
     resumed = PostProcessingProcessor().post_process(layout.image, layout.report, args)
-    assert Path(resumed['output_image']) == layout.root / 'M_31.fits'
+    assert Path(resumed['output_image']) == layout.root / 'M31.fits'
     assert len(calls) == 1
     assert (layout.root / '06_autoghs/starless.fits').read_bytes() == original_ghs
     assert layout.image.read_bytes() == source_bytes
 
 
-def test_panel_identity_survives_reordering_and_new_sources(tmp_path: Path) -> None:
-    """Réordonner les entrées ne réutilise jamais la calibration d'un autre panneau."""
-    layout = OutputLayout(tmp_path / 'M31')
+def test_panels_are_named_after_their_input_directory(tmp_path: Path) -> None:
+    """Chaque panneau garde le nom de son répertoire ; une autre source exige une purge."""
+    layout = OutputLayout(tmp_path / 'out/M31')
     layout.create()
-    north, south, west = [tmp_path / name for name in ('north', 'south', 'west')]
+    north, south = [tmp_path / 'M31' / name for name in ('north', 'south')]
     first = layout.calibration_plan([north, south], True)
-    assert first == [layout.panel(1, True), layout.panel(2, True)]
+    assert first == [layout.calibration / 'north', layout.calibration / 'south']
     for source, directory in zip((north, south), first):
         layout.write_summary(directory / 'source.json', {'source': str(source.resolve())})
     assert layout.calibration_plan([south, north], True) == first[::-1]
-    assert layout.calibration_plan([south, west], True) == [first[1], layout.panel(3, True)]
+    other = tmp_path / 'other' / 'north'
+    with pytest.raises(ValueError, match='purge-target'):
+        layout.calibration_plan([other, south], True)
+    with pytest.raises(ValueError, match='même nom'):
+        layout.calibration_plan([north, tmp_path / 'elsewhere' / 'north'], True)
     layout.write_summary(layout.calibration / 'source.json', {'source': str(north.resolve())})
     with pytest.raises(ValueError, match='source'):
         layout.calibration_plan([south], False)
+
+
+@pytest.mark.parametrize('name', ['', '..', 'master_dark', 'a/b'])
+def test_reserved_or_invalid_panel_names_are_refused(tmp_path: Path, name: str) -> None:
+    """Un nom de panneau ne peut ni sortir de 01_calibration ni masquer master_dark."""
+    with pytest.raises(ValueError, match='panneau'):
+        OutputLayout(tmp_path).panel(name, True)
 
 
 @pytest.mark.parametrize('compare_chains', [True, False])

@@ -263,7 +263,7 @@ def test_shape_reference_is_unchanged_outside_the_fallback(
 
 
 def test_fallback_reference_lets_the_final_search_examine_candidates() -> None:
-    """Régression M_101 et NGC_7380 : une référence non mesurable bloquait tout examen."""
+    """Régression : une référence non mesurable bloquait tout examen."""
     rng = np.random.default_rng(101)
     light = np.clip(.05+rng.exponential(.06, (128, 128)), 0, .95)
     image = np.repeat(light[None], 3, axis=0).astype('f4')

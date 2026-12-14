@@ -30,7 +30,7 @@ Toutes les options du script ont maintenant des équivalents courts pour une uti
 | `-c` | `--cfa` | Images couleur (CFA) | `cfa` |
 | `-o` | `--output-norm` | Méthode de normalisation | `output_norm` |
 | `-r` | `--rejection-method` | Méthode de rejet | `rejection_method` |
-| `-t` | `--temperature-precision` | Précision température (°C) | `temperature_precision` |
+| `-t` | `--temperature-precision` | Largeur des groupes de température (°C) | `temperature_precision` |
 | `-f` | `--force-recalc` | Force le recalcul | `force_recalc` |
 | `-v` | `--validate-darks` | Active la validation | `validate_darks` |
 | `-R` | `--report` | Génère un rapport de traitement | `report` |

@@ -6,8 +6,8 @@ Place dans le traitement : [processus en sept étapes](../../process/README.md).
 
 
 Le wrapper `bin/lightProcess.sh` active le venv puis appelle `bin/lightProcess.py`.
-Le script calibre les groupes de lights de chaque sous-session et construit
-un stack par session fournie, quel que soit son nombre de sous-sessions.
+Le script calibre les groupes de lights de chaque session et construit un stack
+par objet, ou par panneau avec `--mosaic`, quel que soit le nombre de sessions.
 
 <a id="commandes-de-d-marrage"></a>
 <a id="commandes-de-démarrage"></a>
@@ -15,11 +15,11 @@ un stack par session fournie, quel que soit son nombre de sous-sessions.
 ## 1. Commandes de démarrage
 
 ```bash
-# Calibration et stacking d’une session
-./bin/lightProcess.sh /chemin/session_M31
-
-# Calibration et stacking d’une session comportant plusieurs sous-sessions
+# Calibration et stacking d’un objet à une ou plusieurs sessions
 ./bin/lightProcess.sh /chemin/M33 --dark-lib /chemin/master_darks
+
+# Mosaïque : un stack par panneau, puis assemblage
+./bin/lightProcess.sh /chemin/M31 --mosaic
 
 # Reconstruction du stack à partir des calibrations disponibles
 ./bin/lightProcess.sh /chemin/M33 --force-stacking
@@ -28,10 +28,12 @@ un stack par session fournie, quel que soit son nombre de sous-sessions.
 ./bin/lightProcess.sh /chemin/M33 --postprocess
 ```
 
-Chaque chemin fourni définit une session contenant une ou plusieurs sous-sessions
-d’acquisition (`light/`, éventuellement `flat/`), ou directement ces dossiers.
-Hors mosaïque, une seule entrée est autorisée ; utiliser `--mosaic` pour au
-moins deux panneaux. Voir [les structures d’entrée](SESSIONS.md) et
+La commande reçoit un seul répertoire : `<objet>/light/` (session unique),
+`<objet>/<session>/light/`, ou avec `--mosaic`
+`<objet>/<panneau>/<session>/light/`. Des dossiers `dark/`, `flat/` et `bias/`
+sont admis à chaque niveau ; leurs darks bruts sont compilés en master darks,
+consultés avant la bibliothèque. `--output-name` change le nom du répertoire de
+sortie. Voir [la structure d’entrée](SESSIONS.md) et
 [l’arborescence de sortie numérotée](output-layout.md).
 
 Le journal se termine par un bilan des durées de calcul, avec une ligne par
@@ -63,8 +65,8 @@ Consulter la [référence des options de lightProcess](OPTIONS.md). Les tableaux
 ## 3. Schéma du processus
 
 Le [parcours détaillé](treatments/README.md) décrit l’ordre des opérations et
-les références pour chaque traitement. Il détaille la calibration par sous-session, le stacking par session et
-la mosaïque optionnelle des résultats de stacking.
+les références pour chaque traitement. Il détaille la calibration par session, le stacking par objet ou par
+panneau et la mosaïque optionnelle des résultats de stacking.
 
 <a id="r-f-rences-de-traitement"></a>
 <a id="références-de-traitement"></a>
