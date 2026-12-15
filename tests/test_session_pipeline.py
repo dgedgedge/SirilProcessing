@@ -960,7 +960,6 @@ def test_invalid_level_master_options_end_with_code_one(tmp_path, pipeline, monk
     ('inconnu', (), 'filtre inconnu'),
     ('', ('--filter', 'xyz'), '--filter : filtre inconnu'),
     ('l-ultimate', ('--filter', 'l-extreme'), 'contredit'),
-    ('l-extreme', (), 'pas encore mise en œuvre'),
 ])
 def test_filter_declarations_are_checked_before_any_processing(
     tmp_path, pipeline, monkeypatch, caplog, declaration, options, message,

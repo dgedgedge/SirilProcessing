@@ -395,8 +395,7 @@ def _process_sessions(
         logging.error("%s", error)
         return 1
     # Filtre de chaque session, résolu et validé avant tout calcul (SPEC-002).
-    from lib.multiband_filters import (
-        R_GB_EXTRACTION_STRATEGY, FilterCatalog, group_sessions, resolve_filters)
+    from lib.multiband_filters import FilterCatalog, group_sessions, resolve_filters
     try:
         session_filters = resolve_filters(
             [(panel.path, panel.sessions) for panel in tree.panels], tree.root,
@@ -415,13 +414,6 @@ def _process_sessions(
             "" if profile.enabled else " (profil non activé : RGB historique)")
         if profile.limitations:
             logging.info("Limitations du profil %s : %s", profile.id, profile.limitations)
-    if any(resolved is not None
-           and resolved.profile.effective_strategy == R_GB_EXTRACTION_STRATEGY
-           for resolved in session_filters.values()):
-        logging.error(
-            "Extraction R/GB des filtres étroits pas encore mise en œuvre "
-            "(SPEC-002 en cours) : traitement refusé plutôt qu'un RGB non annoncé")
-        return 1
     groups = group_sessions(tree.sessions, session_filters)
     if len(groups) == 1:
         args.session_filters = session_filters
@@ -549,6 +541,16 @@ def _process_tree(
 
     # Paramètres d'empilement, déjà validés par main avant toute purge.
     stack_params = SessionStackingProcessor.stack_parameters(args)
+    # Filtre commun au groupe (SPEC-002) : il décide de l'extraction R/GB et
+    # entre dans l'empreinte du stack ; sans filtre, réglages inchangés.
+    from lib.multiband_filters import STACK_SETTING_KEY, stack_setting
+    group_filters = {resolved.filter.id if resolved else None: resolved
+                     for resolved in getattr(args, "session_filters", {}).values()}
+    if len(group_filters) > 1:
+        raise ValueError("Un groupe de traitement mélange plusieurs filtres")
+    setting = stack_setting(next(iter(group_filters.values()), None))
+    if setting is not None:
+        stack_params[STACK_SETTING_KEY] = setting
 
     if args.no_dark:
         logging.warning("Mode sans dark activé: la soustraction de dark sera ignorée")

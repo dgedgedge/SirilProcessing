@@ -34,6 +34,7 @@ from lib.compute_config import ComputeConfig
 from lib.logging_utils import (
     add_session_file_logging, log_duration, log_section, remove_session_file_logging,
 )
+from lib.narrowband_extraction import COMPOSITE_FILTER, neutralize_background
 from lib.postprocess_resume import PostProcessResume
 from lib.processor import processor
 from lib.quality_preview import QualityMaskPreview
@@ -1188,6 +1189,8 @@ class PhotometricColorCalibrator(processor):
             raise ValueError(
                 "photometry-output doit avoir une extension FITS (.fit, .fits, .fts)"
             )
+        if fits_filter == COMPOSITE_FILTER:
+            return self._neutralize_composite(input_path, output_image, output_path)
         self._quote_path(input_path)
         self._quote_path(output_image)
         siril = Siril(
@@ -1343,6 +1346,42 @@ class PhotometricColorCalibrator(processor):
             "unspecified_profiles_source": "Siril preferences" if method == "spcc" else None,
             "command_path": str(work_dir / f"{tag[:-1] if tag else 'photometry'}.commands.json"),
             "log_path": str(log_path),
+            "report_saved_to": str(output_path),
+        }
+        _write_report(output_path, results)
+        return results
+
+
+    @staticmethod
+    def _neutralize_composite(
+        input_path: Path, output_image: Path, output_path: Path,
+    ) -> JSONReport:
+        """Composite R/GB (SPEC-002) : fond neutralisé au lieu de SPCC/PCC.
+
+        L'étalonnage photométrique RGB suppose des bandes larges ; sur les
+        composantes étroites il imposerait une balance sans fondement. Le WCS
+        du stack est conservé. Voir ``neutralize_background``.
+        """
+        with fits.open(input_path, memmap=False) as hdul:
+            header = hdul[0].header.copy()
+            shifted, backgrounds, offsets = neutralize_background(hdul[0].data)
+        output_image.parent.mkdir(parents=True, exist_ok=True)
+        fits.PrimaryHDU(shifted, header).writeto(output_image, overwrite=True)
+        logging.info(
+            "Composite %s : SPCC/PCC non appliqué (composantes étroites) ; fond neutralisé "
+            "par décalage, fonds %s, décalages %s",
+            header.get("FILTER"), [f"{value:.6g}" for value in backgrounds],
+            [f"{value:.6g}" for value in offsets])
+        results = {
+            "image_path": str(input_path),
+            "output_image": str(output_image),
+            "method": "neutral_background",
+            "skipped_calibration": "spcc/pcc",
+            "reason": "composite R/GB de filtre étroit (SPEC-002, FIL-07)",
+            "components": {channel: header.get(f"COMP_{channel}") for channel in "RGB"},
+            "backgrounds": backgrounds,
+            "offsets": offsets,
+            "gain_balanced": False,
             "report_saved_to": str(output_path),
         }
         _write_report(output_path, results)

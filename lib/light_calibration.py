@@ -25,6 +25,7 @@ from astropy.io import fits
 from lib import dark_thermal
 from lib.fits_info import FitsInfo
 from lib.logging_utils import add_session_file_logging, remove_session_file_logging
+from lib.multiband_filters import keeps_cfa
 from lib.processor import processor
 from lib.siril import SirilSequence
 from lib.siril import Siril
@@ -918,7 +919,7 @@ class SequenceCalibrationProcessor(processor):
         logging.info('%s — %s', title, message)
         calibration_call = SirilCommand.from_text(calibration_command)
         arguments = list(calibration_call.arguments)
-        if stack_params.get('drizzle', 'off') != 'off':
+        if keeps_cfa(stack_params):
             arguments = [argument for argument in arguments if argument != '-debayer']
         if single_frame:
             calibration_call = command('calibrate_single', f'{sequence_name}_00001.fits',

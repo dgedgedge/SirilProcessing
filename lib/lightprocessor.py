@@ -29,6 +29,7 @@ from lib.darkprocess import BiasLib, DarkLib, find_master_bias
 from lib.fits_info import FitsInfo
 from lib.light_calibration import SequenceCalibrationProcessor
 from lib.logging_utils import add_session_file_logging, log_section, remove_session_file_logging
+from lib.multiband_filters import keeps_cfa
 from lib.parameterized_component import ParameterizedComponent
 from lib.siril import Siril
 from lib.type_defs import ConfigValue
@@ -1500,7 +1501,7 @@ class LightProcessor(ParameterizedComponent):
         existing_output = existing_outputs[0] if existing_outputs else None
 
         needs_native_cfa = False
-        if existing_output and stack_params.get("drizzle", "off") != "off":
+        if existing_output and keeps_cfa(stack_params):
             try:
                 source_header = fits.getheader(light_files[0])
                 cached_header = fits.getheader(existing_output)
@@ -1516,7 +1517,7 @@ class LightProcessor(ParameterizedComponent):
                 )
         if needs_native_cfa:
             logging.info(
-                "Recalibration nécessaire pour préserver le CFA natif avant décision Drizzle"
+                "Recalibration nécessaire pour préserver le CFA natif (Drizzle ou extraction R/GB)"
             )
 
         # Dark des flats déterminé avant la décision de réutilisation : il fait

@@ -461,3 +461,41 @@ def group_sessions(
         groups.setdefault(key, []).append(Path(session))
         filters[key] = entry.filter if entry is not None else None
     return [FilterGroup(filters[key], tuple(members)) for key, members in groups.items()]
+
+
+STACK_SETTING_KEY = "multiband_filter"
+"""Clé des réglages d'empilement décrivant le filtre du groupe (FIL-09)."""
+
+
+R_GB_COMPOSITION_VERSION = 4
+"""Version de la composition R/GB, à incrémenter quand le recalage des
+composantes change : elle invalide les stacks R/GB en cache (version 4 :
+photosites R recalés comme Siril, puis plan rouge réaligné sur les étoiles
+du plan bleu-vert après l'empilement)."""
+
+
+def stack_setting(resolved: ResolvedFilter | None) -> dict[str, object] | None:
+    """Réglage d'empilement du filtre d'un groupe, ou ``None`` sans filtre.
+
+    Contient ce dont dépendent les résultats (filtre, profil, stratégie,
+    composantes), pas l'origine de la déclaration : déplacer un
+    ``filter.txt`` sans changer de filtre n'invalide aucun stack.
+    """
+    if resolved is None:
+        return None
+    summary = resolved.summary()
+    setting = {key: summary[key] for key in ("filter", "profile", "strategy", "components", "mixed")}
+    if setting["strategy"] == R_GB_EXTRACTION_STRATEGY:
+        setting["composition"] = R_GB_COMPOSITION_VERSION
+    return setting
+
+
+def keeps_cfa(stack_params: Mapping[str, object]) -> bool:
+    """Vrai si l'empilement exige les poses CFA non dématricées.
+
+    C'est le cas du Drizzle (``auto`` ou ``force``) et de l'extraction R/GB.
+    """
+    setting = stack_params.get(STACK_SETTING_KEY)
+    extraction = (isinstance(setting, Mapping)
+                  and setting.get("strategy") == R_GB_EXTRACTION_STRATEGY)
+    return extraction or stack_params.get("drizzle", "off") != "off"
