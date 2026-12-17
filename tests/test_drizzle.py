@@ -581,3 +581,171 @@ def test_invalid_measurement_is_not_reported_as_a_siril_exclusion(tmp_path: Path
     assert snapshot['frames'][0]['included'] is True
     assert snapshot['frames'][0]['registration_valid'] is False
     assert snapshot['frames'][0]['reasons'] == ['invalid_registration']
+
+
+R_GB_SETTING = {
+    'filter': 'optolong-l-extreme', 'profile': 'ha-oiii', 'strategy': 'r-gb-extraction',
+    'components': {'red': 'Ha', 'blue_green': 'OIII'}, 'mixed': [], 'composition': 8,
+}
+
+
+def _rgb_extraction_inputs(tmp_path: Path, bayer: bool = True) -> list[Path]:
+    """Quatre poses CFA 10×10 (RGGB) liées en séquence ``light_`` alignée."""
+    files = []
+    for i in range(4):
+        path = tmp_path / f'input{i}.fits'
+        header = fits.Header({'FOCALLEN': 550, 'XPIXSZ': 3.76, 'DATE-OBS': f'2026-09-15T00:00:0{i}'})
+        if bayer:
+            header['BAYERPAT'] = 'RGGB'
+        fits.writeto(path, np.ones((10, 10)), header)
+        files.append(path)
+        (tmp_path / f'light_{i+1:03d}.fits').symlink_to(path)
+    (tmp_path / 'light_.seq').write_text(
+        "S 'light_' 1 4 4 3 0 6 0 0 0\n" + ''.join(f'I {i+1} 1\n' for i in range(4))
+        + ''.join(f'R0 1.7 1.8 .9 1 0 30 H 1 0 {i} 0 1 {i} 0 0 1\n' for i in range(4)))
+    return files
+
+
+def _rgb_fake_siril(
+    tmp_path: Path, scripts: dict[str, str], simulated: Callable[..., None],
+    fail: str | None = None, survivors: set[int] | None = None,
+) -> object:
+    """Siril simulé pour l'extraction R/GB : ``fail`` nomme l'étape en échec,
+    ``survivors`` les poses gardées par le réalignement robuste."""
+
+    class FakeSiril:
+        def run_commands(self, script, *args, **kwargs):
+            script = _format_commands(script)
+            name = kwargs.get('name')
+            scripts[name] = script
+            directory = Path(args[0])
+            if name == fail:
+                return False
+            if name == '04_rgb_extraction':
+                for number in range(1, 5):
+                    fits.writeto(directory / f'Ha_light_{number:03d}.fits', np.full((5, 5), 1.0))
+                    fits.writeto(directory / f'OIII_light_{number:03d}.fits', np.full((10, 10), 2.0))
+            if name == '04_hoo_registration':
+                sequence = SirilSequence.read(directory / 'light_.seq')
+                sequence.header[1] = 'hoo_light_'
+                for image in sequence.images:
+                    image.filename = directory / f'hoo_light_{image.number:03d}.fits'
+                sequence.write(directory / 'hoo_light_.seq')
+            if name == '04_realign':
+                simulated(directory, 'hoo_light_', 'r_hoo_light_')
+                if survivors is not None:
+                    sequence = SirilSequence.read(directory / 'r_hoo_light_.seq')
+                    for image in sequence.images:
+                        image.included = image.number in survivors
+                    sequence.write()
+            if name == '04_applyreg':
+                prefix = next(line.split()[1] for line in script.splitlines()
+                              if line.startswith('seqapplyreg '))
+                simulated(directory, prefix, f'r_{prefix}')
+            if name == '04_stacking':
+                planes = np.stack([np.full((8, 8), 1.0), np.full((8, 8), 2.0), np.full((8, 8), 2.0)])
+                fits.writeto(tmp_path / 'final.fits', planes.astype(np.float32),
+                             fits.Header({'FILTER': 'HOO'}))
+            return True
+
+    return FakeSiril()
+
+
+def _run_rgb_stack(tmp_path: Path, siril: object, cfg: dict[str, object]) -> bool:
+    """Lance run_stack sur la séquence ``light_`` des poses CFA de test."""
+    files = sorted(tmp_path.glob('input*.fits'))
+    return run_stack(siril, files, cfg, tmp_path, tmp_path, 'light_', tmp_path / 'final',
+                     'requires 1.2', 'stack r_r_light_ rej 3 3 -out=final', 'min')
+
+
+@pytest.mark.parametrize(('mode', 'scale'), [('off', 'auto'), ('force', 'auto'), ('force', 3)])
+def test_r_gb_extraction_composes_stacks_and_publishes_layers(
+    tmp_path: Path, mode: str, scale: object,
+    simulated_registered_sequence: Callable[..., None], caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Extraction sans rééchantillonnage Siril, composite HOO aligné, couches publiées.
+
+    En extraction, Drizzle ×2 est imposé (grille des photosites R vers la
+    résolution CFA) ; une autre échelle demandée est signalée puis ignorée,
+    et les réglages mémorisés (clé de cache) restent ceux demandés.
+    """
+    _rgb_extraction_inputs(tmp_path)
+    scripts: dict[str, str] = {}
+    cfg = {'drizzle': mode, 'drizzle_scale': scale, 'multiband_filter': R_GB_SETTING}
+    assert _run_rgb_stack(tmp_path, _rgb_fake_siril(tmp_path, scripts, simulated_registered_sequence),
+                          cfg)
+    assert 'seqextract_HaOIII light_' in scripts['04_rgb_extraction']
+    assert '-resample' not in scripts['04_rgb_extraction']
+    assert 'register hoo_light_ -2pass' in scripts['04_hoo_registration']
+    assert '-debayer' not in ''.join(scripts.values())
+    half = mode == 'force'
+    with fits.open(tmp_path / '05_stacking' / 'hoo_light_001.fits') as hdul:
+        assert hdul[0].data.shape == ((3, 5, 5) if half else (3, 10, 10))
+        assert hdul[0].header['FILTER'] == 'HOO'
+    assert ('-drizzle -scale=2.0 ' in scripts['04_applyreg']) == half
+    assert ('04_realign' in scripts) == (not half)
+    report = json.loads((tmp_path / 'final.drizzle.json').read_text())
+    assert report['settings']['drizzle_scale'] == scale
+    assert report['analysis']['scale'] == 2
+    assert report['resources']['pixel_multiplier'] == 1
+    ignored = [r for r in caplog.records if 'échelle Drizzle' in r.getMessage()]
+    assert bool(ignored) == (scale == 3)
+    extraction = report['rgb_extraction']
+    assert extraction['grid'] == ('half' if half else 'full')
+    assert extraction['red_interpolated'] is (not half) and extraction['frames'] == 4
+    assert extraction['red_alignment']['applied'] is False
+    assert extraction['blue_green_sites'] == 'G' and 'blue_balance' not in extraction
+    assert extraction['red_alignment']['reason'] == 'insufficient_stars'
+    assert extraction['layers'] == {'red': str(tmp_path / 'final_Ha.fits'),
+                                    'blue_green': str(tmp_path / 'final_OIII.fits')}
+    assert fits.getheader(tmp_path / 'final_Ha.fits')['FILTER'] == 'Ha'
+
+
+@pytest.mark.parametrize(('fail', 'error'), [
+    ('04_rgb_extraction', 'siril_extraction_failed'),
+    ('04_hoo_registration', 'siril_registration_failed'),
+])
+def test_r_gb_extraction_reports_siril_failures(
+    tmp_path: Path, fail: str, error: str, simulated_registered_sequence: Callable[..., None],
+) -> None:
+    """Un échec de Siril pendant l'extraction ou l'alignement HOO est qualifié."""
+    _rgb_extraction_inputs(tmp_path)
+    scripts: dict[str, str] = {}
+    siril = _rgb_fake_siril(tmp_path, scripts, simulated_registered_sequence, fail=fail)
+    assert not _run_rgb_stack(tmp_path, siril, {'drizzle': 'off', 'multiband_filter': R_GB_SETTING})
+    report = json.loads((tmp_path / 'final.drizzle.json').read_text())
+    assert report['status'] == 'failed' and report['extraction_error'] == error
+    assert '04_stacking' not in scripts
+
+
+def test_r_gb_extraction_refuses_a_single_survivor(
+    tmp_path: Path, simulated_registered_sequence: Callable[..., None],
+) -> None:
+    """Une seule pose après réalignement : échec, jamais une pose dématricée."""
+    _rgb_extraction_inputs(tmp_path)
+    scripts: dict[str, str] = {}
+    siril = _rgb_fake_siril(tmp_path, scripts, simulated_registered_sequence, survivors={1})
+    assert not _run_rgb_stack(tmp_path, siril, {'drizzle': 'off', 'multiband_filter': R_GB_SETTING})
+    report = json.loads((tmp_path / 'final.drizzle.json').read_text())
+    assert report['status'] == 'failed' and report['extraction_error'] == 'single_exposure'
+    assert 'single_exposure' not in report and not report.get('stacking_skipped')
+    assert '04_applyreg' not in scripts and '04_stacking' not in scripts
+    assert not (tmp_path / 'final.fits').exists()
+
+
+def test_r_gb_extraction_needs_native_cfa_frames(tmp_path: Path) -> None:
+    """Des poses sans motif de Bayer ne deviennent jamais un RGB silencieux."""
+    files = _rgb_extraction_inputs(tmp_path, bayer=False)
+    scripts = []
+
+    class FakeSiril:
+        def run_commands(self, script, *args, **kwargs):
+            scripts.append(kwargs.get('name'))
+            return True
+
+    assert not run_stack(FakeSiril(), files, {'drizzle': 'off', 'multiband_filter': R_GB_SETTING},
+                         tmp_path, tmp_path, 'light_', tmp_path / 'final', 'requires 1.2',
+                         'stack r_r_light_ rej 3 3 -out=final', 'min')
+    report = json.loads((tmp_path / 'final.drizzle.json').read_text())
+    assert report['extraction_error'] == 'not_native_cfa'
+    assert '04_rgb_extraction' not in scripts and '04_stacking' not in scripts

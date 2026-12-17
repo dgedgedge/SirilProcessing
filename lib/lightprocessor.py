@@ -29,6 +29,7 @@ from lib.darkprocess import BiasLib, DarkLib, find_master_bias
 from lib.fits_info import FitsInfo
 from lib.light_calibration import SequenceCalibrationProcessor
 from lib.logging_utils import add_session_file_logging, log_section, remove_session_file_logging
+from lib.multiband_filters import keeps_cfa
 from lib.parameterized_component import ParameterizedComponent
 from lib.siril import Siril
 from lib.type_defs import ConfigValue
@@ -92,6 +93,7 @@ class LightProcessor(ParameterizedComponent):
         (
             "input_dir",
             "output_name",
+            "filter_name",
             "force_reprocess",
             "purge_target",
         ),
@@ -176,8 +178,13 @@ class LightProcessor(ParameterizedComponent):
         dark_levels: Sequence[Path] = (),
         flat_levels: Sequence[FlatLevel] = (),
         bias_levels: Sequence[Path] = (),
+        sessions: Sequence[Path] | None = None,
     ) -> SessionProcessingResult:
         """Calibre toutes les sous-sessions d’une session et empile leurs FITS.
+
+        ``sessions`` limite le traitement et le stack à ces sous-sessions,
+        validées par la découverte (un groupe de même filtre, SPEC-002) ; par
+        défaut, toutes celles de ``session_dir``.
 
         ``dark_levels`` liste les dossiers de masters des niveaux supérieurs
         (panneau puis racine), du plus proche au plus lointain ; chaque
@@ -207,6 +214,9 @@ class LightProcessor(ParameterizedComponent):
         except ValueError as error:
             logging.error("%s", error)
             subsessions = []
+        if sessions is not None:
+            wanted = {Path(session).resolve() for session in sessions}
+            subsessions = [s for s in subsessions if Path(s).resolve() in wanted]
         result = SessionProcessingResult(
             session_dir=root,
             output_image=None,
@@ -549,6 +559,25 @@ class LightProcessor(ParameterizedComponent):
                 "<répertoire>/<panneau>/<session>/light ; dark/, flat/ et bias/ "
                 "admis à chaque niveau"
             ),
+        )
+
+        parser.add_argument(
+            "--filter",
+            dest="filter_name",
+            metavar="FILTRE",
+            default=None,
+            help=(
+                "Filtre multibande utilisé pour toutes les sessions (identifiant "
+                "ou alias, voir --list-filters). Un filter.txt de session, de "
+                "panneau ou de l'objet le déclare aussi ; une contradiction arrête "
+                "le traitement. Sans déclaration : traitement RGB historique."
+            ),
+        )
+        parser.add_argument(
+            "--list-filters",
+            dest="list_filters",
+            action="store_true",
+            help="Afficher les filtres multibandes pris en charge et quitter",
         )
 
         SequenceCalibrationProcessor.add_arguments(parser)
@@ -1472,7 +1501,7 @@ class LightProcessor(ParameterizedComponent):
         existing_output = existing_outputs[0] if existing_outputs else None
 
         needs_native_cfa = False
-        if existing_output and stack_params.get("drizzle", "off") != "off":
+        if existing_output and keeps_cfa(stack_params):
             try:
                 source_header = fits.getheader(light_files[0])
                 cached_header = fits.getheader(existing_output)
@@ -1488,7 +1517,7 @@ class LightProcessor(ParameterizedComponent):
                 )
         if needs_native_cfa:
             logging.info(
-                "Recalibration nécessaire pour préserver le CFA natif avant décision Drizzle"
+                "Recalibration nécessaire pour préserver le CFA natif (Drizzle ou extraction R/GB)"
             )
 
         # Dark des flats déterminé avant la décision de réutilisation : il fait

@@ -1,6 +1,7 @@
 """Orchestration CLI : calibration par sous-session, stack par session, mosaïque."""
 import importlib.util
 import argparse
+import logging
 from contextlib import contextmanager, nullcontext
 from collections.abc import Callable
 import sys
@@ -953,3 +954,80 @@ def test_invalid_level_master_options_end_with_code_one(tmp_path, pipeline, monk
 
     monkeypatch.setattr(cli, '_build_level_masters', fail)
     assert run([root], *options) == 1
+
+
+@pytest.mark.parametrize('declaration, options, message', [
+    ('inconnu', (), 'filtre inconnu'),
+    ('', ('--filter', 'xyz'), '--filter : filtre inconnu'),
+    ('l-ultimate', ('--filter', 'l-extreme'), 'contredit'),
+])
+def test_filter_declarations_are_checked_before_any_processing(
+    tmp_path, pipeline, monkeypatch, caplog, declaration, options, message,
+):
+    """SPEC-002 : déclaration invalide ou contradictoire, code 1 avant tout calcul."""
+    cli, run, *_ = pipeline
+    root, _ = make_session(tmp_path, 'target', 0)
+    if declaration:
+        (root / 'filter.txt').write_text(declaration, encoding='utf-8')
+    monkeypatch.setattr(cli, '_build_level_masters', Mock(side_effect=AssertionError))
+    with caplog.at_level(logging.ERROR):
+        assert run([root], *options) == 1
+    assert message in caplog.text
+    assert not (tmp_path / 'out').exists()
+
+
+def test_broadband_filter_keeps_the_historical_processing(tmp_path, pipeline, caplog):
+    """Profil RGB déclaré : traitement historique, filtre journalisé."""
+    _, run, *_ = pipeline
+    root, _ = make_session(tmp_path, 'target', 0)
+    with caplog.at_level(logging.INFO):
+        run([root], '--filter', 'l-pro', '--dry-run')
+    assert 'optolong-l-pro (--filter) ; profil broadband-rgb ; stratégie rgb' in caplog.text
+
+
+def test_list_filters_needs_no_input_directory(monkeypatch, capsys):
+    """--list-filters : liste et code 0, sans répertoire d'entrée."""
+    spec = importlib.util.spec_from_file_location(
+        'light_process_list', Path(__file__).parents[1] / 'bin/lightProcess.py')
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(sys, 'argv', ['lightProcess.py', '--list-filters'])
+    assert cli.main() == 0
+    assert 'optolong-l-extreme' in capsys.readouterr().out
+
+
+def test_sessions_of_different_filters_are_stacked_separately(tmp_path, pipeline):
+    """SPEC-FIL-008 : un stack et une sortie par filtre, sessions jamais mélangées."""
+    _, run, stack, _, calibrated = pipeline
+    root, children = make_session(tmp_path, 'field', 3)
+    (children[0] / 'filter.txt').write_text('l-pro', encoding='utf-8')
+    (children[2] / 'filter.txt').write_text('optolong-l-pro', encoding='utf-8')
+    assert run([root]) == 0
+    calls = {call.kwargs['output_path']: set(call.kwargs['args'].output_files)
+             for call in stack.call_args_list}
+    out = tmp_path / 'out'
+    assert calls == {
+        out / 'field_optolong-l-pro/01_calibration/stack_combined.fits':
+            set(calibrated[children[0]]) | set(calibrated[children[2]]),
+        out / 'field_sans-filtre/01_calibration/stack_combined.fits': set(calibrated[children[1]]),
+    }
+
+
+def test_single_filter_group_keeps_the_object_name(tmp_path, pipeline):
+    """Un seul filtre déclaré : sortie sous le nom de l'objet, sans suffixe."""
+    _, run, stack, *_ = pipeline
+    root, _ = make_session(tmp_path, 'field', 2)
+    (root / 'filter.txt').write_text('l-pro', encoding='utf-8')
+    assert run([root]) == 0
+    assert stack.call_args.kwargs['output_path'] == (
+        tmp_path / 'out/field/01_calibration/stack_combined.fits')
+
+
+def test_mosaic_filter_group_needs_two_panels(tmp_path, pipeline, caplog):
+    """Mosaïque : un groupe de filtre limité à un panneau est refusé."""
+    _, run, *_ = pipeline
+    root, panels = make_mosaic(tmp_path, [('A', 0), ('B', 0)])
+    (panels[0] / 'filter.txt').write_text('l-pro', encoding='utf-8')
+    with caplog.at_level(logging.ERROR):
+        assert run([root], '--mosaic') == 1
+    assert 'Mosaïque impossible pour le groupe de filtre' in caplog.text

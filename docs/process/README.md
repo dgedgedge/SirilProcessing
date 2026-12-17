@@ -12,7 +12,10 @@ renvoient et ajoutent les commandes, les options et les algorithmes détaillés.
 ## 1. Vue d’ensemble
 
 Le traitement d’un objet écrit ses résultats dans un répertoire portant son nom.
-Les sept sous-répertoires numérotés suivent l’ordre du calcul :
+Si ses sessions ont été prises avec des filtres multibandes différents, chaque
+filtre est traité comme un objet distinct, dans son propre répertoire
+([paragraphe 5](#variantes)). Les sept sous-répertoires numérotés suivent
+l’ordre du calcul :
 
 ```text
 M31/
@@ -153,6 +156,7 @@ seul sur une autre image, postProcess exécute les mêmes traitements mais utili
 | Situation | Effet sur le processus |
 |---|---|
 | Un seul champ | 02 copie le stack, sans assemblage |
+| Sessions de filtres multibandes différents | 01 à 07 exécutés une fois par groupe de sessions de même filtre, chacun dans `<objet>_<filtre>/` ou `<objet>_sans-filtre/` ; avec un seul groupe, le nom de l’objet est inchangé. En mosaïque, un groupe de moins de deux panneaux est refusé, les autres sont traités ([détail](../scripts/lightProcess/MULTIBAND_FILTERS.md#filtres-differents)) |
 | Traitement de 03, 04 ou 05 désactivé | L’image courante est transmise sans changement ; le répertoire peut rester vide |
 | AutoGHS désactivé | 06 et la couleur sont omis ; la sortie finale reste linéaire |
 | Couleur désactivée | Le rendu recomposé de 06 est publié |

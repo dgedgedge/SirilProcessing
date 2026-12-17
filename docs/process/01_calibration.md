@@ -13,6 +13,7 @@ l’instrument, aligne les poses, écarte les moins bonnes et combine les autres
 | Poses brutes (`light/`) et, si elles existent, flats (`flat/`) | `stack_combined.fits` : image linéaire du champ |
 | Darks et bias bruts (`dark/`, `bias/`) de l’objet, du panneau ou de la session, puis [bibliothèque de darks](../scripts/darkLibUpdate/README.md) | `stack_combined.drizzle.json` : poses retenues, rejets et réglages |
 | | `master_dark/`, `master_bias/`, `master_flat/` : masters compilés à chaque niveau |
+| | Avec extraction R/GB seulement, `stack_combined_<composante>.fits` : une couche monochrome par composante, par exemple `stack_combined_Ha.fits` et `stack_combined_OIII.fits` |
 
 ## 2. Organisation du répertoire
 
@@ -57,6 +58,28 @@ mosaïque, des **panneaux** qui contiennent chacun leurs sessions. Des dossiers
 de darks, de flats et de bias peuvent être placés à chaque niveau : objet,
 panneau ou session.
 
+**Résolution du filtre.** Avant tout calcul, le filtre multibande de chaque
+session est déterminé ; un tel filtre ne laisse passer que quelques raies
+d’émission. Il n’est jamais deviné : il doit être déclaré, par l’option
+`--filter` ou par un fichier `filter.txt` placé dans la session, le panneau ou
+l’objet. La déclaration la plus proche de la session l’emporte : session, puis
+panneau, puis objet. Les fichiers de tous les niveaux sont lus, même ceux
+qu’une déclaration plus proche remplace. `--filter` vaut pour toutes les sessions et doit désigner
+le même filtre que la déclaration retenue pour chacune d’elles. Une valeur
+absente du catalogue, un fichier vide, illisible ou à plusieurs valeurs, ou
+une contradiction avec `--filter` arrêtent la commande avant tout calcul ; tous
+les écarts sont listés ensemble. Sans aucune déclaration, aucun filtre n’est
+retenu, même si les poses portent le mot-clé FITS `FILTER` : les couleurs sont
+reconstruites par le dématriçage RGB habituel.
+
+Le filtre retenu décide de deux choses. Les sessions de filtres différents ne
+sont jamais empilées ensemble ([cas particuliers](#4-cas-particuliers)). Si
+son profil à extraction R/GB est activé, la matrice de Bayer est conservée
+jusqu’à l’empilement (point 4 ci-dessous) et le stack fournit une couche par
+composante ([05_stacking](#35-05_stacking-alignement-final-et-empilement),
+point 7) ; un profil non activé laisse le dématriçage RGB.
+Référence : [résolution et validation](../scripts/lightProcess/MULTIBAND_FILTERS.md#2-résolution-et-validation).
+
 Avant les poses, les bias puis les darks bruts de chaque niveau sont empilés en
 **masters de niveau**. Les bias passent en premier : la médiane des darks,
 contrôlée pour écarter une fuite de lumière, est mesurée au-dessus de celle du
@@ -77,8 +100,13 @@ Chaque session est ensuite calibrée séparément :
    d’abord corrigés par un darkflat (un dark de même durée, rangé avec les
    darks) cherché à partir de leur niveau, ou à défaut par un master bias. Sans
    flat, la calibration continue sans cette correction.
-4. Chaque pose est corrigée et copiée. Pour une caméra couleur, la matrice de
-   Bayer est conservée tant que la décision Drizzle n’est pas prise.
+4. Chaque pose est corrigée et copiée. Le capteur d’une caméra couleur est
+   formé de **photosites**, ses pixels physiques, chacun placé derrière un
+   petit filtre rouge, vert ou bleu ; la disposition régulière de ces filtres,
+   par cellules de 2 × 2 photosites, est la **matrice de Bayer**. Une pose
+   brute couleur ne mesure donc qu’une couleur par pixel. Cette matrice est conservée
+   tant que la décision Drizzle n’est pas prise, et jusqu’à l’empilement pour
+   un filtre déclaré dont le profil à extraction R/GB est activé.
 
 Un groupe en échec n’empêche pas la calibration des autres. Les poses calibrées
 de toutes les sessions de l’objet, ou du panneau, sont ensuite réunies.
@@ -97,7 +125,8 @@ Les poses sont contrôlées sur leurs données d’origine, avant tout
 rééchantillonnage :
 
 1. transformation géométrique valide ;
-2. taille des étoiles (FWHM), rondeur et nombre d’étoiles, comparés aux autres
+2. taille des étoiles (FWHM : largeur à mi-hauteur de leur profil lumineux,
+   en pixels), rondeur et nombre d’étoiles, comparés aux autres
    poses de la séquence ;
 3. profils stellaires mesurés dans les pixels : étalement et allongement communs
    à beaucoup d’étoiles.
@@ -119,8 +148,19 @@ Référence : [Drizzle](../scripts/lightProcess/filter/stacking/DRIZZLE_SPECIFIC
 
 ### 3.5. 05_stacking — alignement final et empilement
 
-1. **Sans Drizzle**, les poses couleur sont dématricées puis réalignées ; un
-   second réalignement robuste suit. Chaque nouvel alignement est contrôlé et
+Avec un profil à extraction R/GB activé, avec ou sans Drizzle, le
+dématriçage, qui reconstitue trois couleurs en chaque pixel, est remplacé par
+l’extraction de deux composantes de chaque pose : la rouge, mesurée par les
+photosites rouges, et la bleu-verte, tirée des seuls photosites verts. Elles
+sont réunies en une image à trois plans, rouge dans R, bleu-verte dans G et
+B, pour être alignées et empilées ensemble. Cette image est appelée composite
+HOO même lorsque les raies du profil ne sont pas Hα et OIII. La suite est
+celle de la liste ci-dessous, avec un point 7 propre à cette extraction.
+
+1. **Réalignement** : sans Drizzle, les poses couleur sont dématricées puis
+   réalignées, et un second réalignement robuste suit. Avec extraction R/GB,
+   les composites HOO sont alignés avec ou sans Drizzle ; sans Drizzle, le
+   même réalignement robuste suit. Chaque nouvel alignement est contrôlé et
    peut encore écarter des poses.
 2. **Astrométrie des poses retenues** : toutes les poses sont localisées dans le
    ciel, avec leurs distorsions optiques. Si une seule échoue, l’essai est
@@ -130,6 +170,15 @@ Référence : [Drizzle](../scripts/lightProcess/filter/stacking/DRIZZLE_SPECIFIC
 4. **Empilement**, par défaut une moyenne avec rejet des valeurs aberrantes.
 5. **Recadrage** des bords que certaines poses ne couvrent pas.
 6. **Astrométrie du stack**. Un échec est signalé mais conserve l’image.
+7. **Couches des composantes**, avec extraction R/GB seulement. Les étoiles
+   du plan rouge peuvent être légèrement décalées par rapport à celles du plan
+   bleu-vert (dispersion atmosphérique, chromatisme). Ce décalage est mesuré
+   sur le stack et le seul plan rouge est translaté pour le compenser ; si les
+   étoiles sont trop peu nombreuses ou la mesure aberrante, le stack reste tel
+   quel, avec un avertissement. Les deux composantes sont ensuite enregistrées
+   en couches monochromes à côté du composite. Une erreur de lecture,
+   d’écriture ou de données à ce stade fait échouer l’étape.
+   Référence : [réalignement, seuils et produits](../scripts/lightProcess/filter/stacking/RGB_EXTRACTION.md#5-réalignement-du-plan-rouge).
 
 Références : [alignement et empilement](../scripts/lightProcess/treatments/STACKING.md),
 [astrométrie](../scripts/lightProcess/filter/stacking/ASTROMETRY.md) et
@@ -139,8 +188,16 @@ Références : [alignement et empilement](../scripts/lightProcess/treatments/STA
 
 - **Une seule pose retenue** : elle est transmise sans empilement, dématricée si
   nécessaire ; voir la [pose unique](../scripts/lightProcess/filter/stacking/SINGLE_EXPOSURE.md).
+  Avec un profil à extraction R/GB, l’empilement échoue à la place, que la
+  pose soit seule au départ ou après la sélection.
+- **Sessions de filtres différents** : chaque groupe de sessions de même
+  filtre est traité comme un objet distinct, de la calibration au rendu final,
+  sous `<objet>_<filtre>/` ou `<objet>_sans-filtre/` ; un seul groupe garde le
+  nom de l’objet. Voir
+  [les filtres multibandes](../scripts/lightProcess/MULTIBAND_FILTERS.md) et
+  [l’extraction R/GB](../scripts/lightProcess/filter/stacking/RGB_EXTRACTION.md).
 - **Une seule pose disponible au départ** : elle est transmise directement, sans
-  sélection.
+  sélection, sauf avec un profil à extraction R/GB (voir plus haut).
 - **Aucune pose admissible ou alignement impossible** : l’étape échoue, sans
   produire de stack.
 - **Relance** : les calibrations et un stack compatible sont réutilisés ; voir les

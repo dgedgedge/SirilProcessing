@@ -1,6 +1,6 @@
 ---
 name: doc-writer
-description: Rédaction et mise à jour de la documentation des modifications retenues, lors d'un commit standard ou sur demande.
+description: Rédaction et mise à jour de la documentation des modifications retenues, et traitement des remarques du process-reviewer, lors d'un commit standard ou sur demande.
 disallowedTools: Agent
 ---
 

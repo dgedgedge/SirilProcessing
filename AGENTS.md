@@ -54,9 +54,10 @@ perte possible de travail. Corriger, ou enregistrer une tâche `blocking`.
 ## Agents
 
 La session principale réalise le travail. Sous-agents natifs, seulement quand
-un skill le prévoit ou sur demande, un par rôle et par consolidation :
-`code-reviewer`, `doc-writer`, `doc-reviewer` (définis dans `.agents/roles/`).
-Leur transmettre les chemins, l'objectif et le numéro de tableau — pas
+un skill le prévoit ou sur demande, un par rôle et consolidation :
+`code-reviewer`, `doc-writer`, `doc-reviewer`, `process-reviewer`,
+`process-expert-reviewer` (`.agents/roles/`).
+Leur transmettre chemins, objectif et numéro de tableau — pas
 l'historique ni le contenu de fichiers qu'ils peuvent lire. Ils ne créent pas
 d'agents. Sans sous-agent disponible, appliquer le rôle dans une session neuve.
 
@@ -87,4 +88,4 @@ même sans constat, ne vaut jamais validation.
   `doccheck`. Réutiliser leurs résultats valides ; ne pas relancer un test
   réussi sur des entrées inchangées.
 - Lire des extraits ciblés ; borner les sorties (`-q`, `tail`, `--stat`).
-- Deux cycles de correction au plus par relecture, puis arbitrage utilisateur.
+- Six cycles de correction au plus par relecture, puis arbitrage (boucle : avant).

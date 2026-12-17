@@ -6,12 +6,14 @@ from __future__ import annotations
 import argparse
 import logging
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
 
 from lib.logging_utils import log_section
+from lib.multiband_filters import R_GB_EXTRACTION_STRATEGY, STACK_SETTING_KEY
 from lib.processor import processor
 from lib.siril import Siril, SirilSequence
 from lib.type_defs import ConfigValue, JSONReport
@@ -426,10 +428,12 @@ class SessionStackingProcessor(processor):
 
         Les entrées incompatibles en structure FITS sont exclues avant les
         traitements Siril. Une entrée unique est renvoyée sans nouvel
-        empilement. Les étapes de préparation et d'empilement consignent leurs
-        bandeaux de progression dans les journaux. La séquence est écrite
-        directement à côté des liens FITS, sans conversion ni modification
-        des sources ; le nombre de couches vient du premier FITS compatible.
+        empilement, sauf avec un profil à extraction R/GB : la pose CFA ne
+        peut alors pas tenir lieu de composite, et l'empilement échoue. Les
+        étapes de préparation et d'empilement consignent leurs bandeaux de
+        progression dans les journaux. La séquence est écrite directement à
+        côté des liens FITS, sans conversion ni modification des sources ; le
+        nombre de couches vient du premier FITS compatible.
         Le générateur commun Siril fixe l’extension à fits pour que la résolution astrométrique
         remplace les liens locaux sans créer un doublon .fit ambigu.
         L'astrométrie est tentée après sélection qualité, avec repli global
@@ -443,8 +447,25 @@ class SessionStackingProcessor(processor):
         ]
         if not valid_files:
             return None
+        setting = (stack_params or {}).get(STACK_SETTING_KEY)
+        extraction = (isinstance(setting, Mapping)
+                      and setting.get("strategy") == R_GB_EXTRACTION_STRATEGY)
+
+        def single_output(report: dict[str, object] | None) -> Path | None:
+            """Renvoie la pose unique, ou échoue si une extraction R/GB est attendue."""
+            if not extraction:
+                return valid_files[0]
+            logging.error(
+                "Extraction R/GB impossible sur une seule pose calibrée : "
+                "aucun composite produit")
+            if stack_report is not None:
+                stack_report.clear()
+                stack_report.update(report or {})
+                stack_report["extraction_error"] = "single_exposure"
+            return None
+
         if len(valid_files) == 1:
-            return valid_files[0]
+            return single_output(None)
 
         log_section("Stacking — Préparation des images calibrées")
         resolved_targets = set()
@@ -547,7 +568,7 @@ class SessionStackingProcessor(processor):
             if stack_report is not None:
                 stack_report.clear()
                 stack_report.update(local_report)
-            return valid_files[0]
+            return single_output(local_report)
 
         files_for_stack = valid_files
         if stack_report is not None:

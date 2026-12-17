@@ -32,8 +32,8 @@ Exemple
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 LIGHT_DIR_NAMES = ("light", "Light", "lights", "Lights")
@@ -207,6 +207,19 @@ class AcquisitionTree:
     def sessions(self) -> tuple[Path, ...]:
         """Toutes les sessions, panneau par panneau."""
         return tuple(session for panel in self.panels for session in panel.sessions)
+
+    def restricted(self, sessions: Collection[Path]) -> AcquisitionTree:
+        """Retourne l'arborescence limitée à ``sessions``, sans panneau vide.
+
+        Les dossiers de calibration de chaque niveau sont conservés : un
+        sous-ensemble de sessions (un filtre, par exemple) garde les darks,
+        flats et bias de ses niveaux supérieurs.
+        """
+        kept = {Path(session) for session in sessions}
+        panels = tuple(
+            replace(panel, sessions=tuple(s for s in panel.sessions if s in kept))
+            for panel in self.panels if any(s in kept for s in panel.sessions))
+        return replace(self, panels=panels)
 
     @staticmethod
     def session_dark_dir(session: Path) -> Path | None:

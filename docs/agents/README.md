@@ -34,11 +34,13 @@ les consignes demande une approbation. C'est voulu.
 
 | Acteur | Responsabilité | Ne fait pas |
 |---|---|---|
-| Utilisateur | Périmètre, dérogations, arbitrage après deux refus | — |
+| Utilisateur | Périmètre, dérogations, arbitrage après six refus ou une boucle | — |
 | Session principale | Analyse, code, tests ciblés, commit demandé | Valider ses propres relectures |
 | `code-reviewer` | Relecture du code retenu | Modifier des fichiers |
-| `doc-writer` | Mise à jour de la documentation retenue | Valider sa rédaction |
+| `doc-writer` | Mise à jour de la documentation retenue ; traitement des remarques du `process-reviewer` | Valider sa rédaction |
 | `doc-reviewer` | Documentation confrontée au code, aux tests, aux décisions | Modifier des fichiers |
+| `process-reviewer` | [Processus de traitement](../process/README.md) complet et hiérarchisé, compréhensible par un non spécialiste à l'aise en mathématiques, assez précis pour qu'un expert du traitement d'images astronomiques le critique utilement. Appliqué par Codex ([`board review-codex`](DELEGATION.md#22-relecture-confiée-à-codex-board-review-codex)), l'assistant en relais | Modifier des fichiers |
+| `process-expert-reviewer` | Expertise des traitements, à chaque stabilisation (modifications de la branche) ou en audit (toute la chaîne) : pertinence et cohérence des algorithmes décrits dans le [Processus de traitement](../process/README.md) ; approuve, ou propose des changements qui améliorent la qualité finale ou simplifient sans la dégrader, et demande les précisions qui lui manquent. N'invente rien : vérifie dans les documentations externes et les cite. Une tâche par remarque, à planifier | Modifier des fichiers ; bloquer la publication, sauf résultat faux |
 | `board` | Tests, empreintes, impact, conditions de commit, journal | Juger le fond |
 
 Il n'y a ni agent orchestrateur, ni agent testeur, ni agent explorateur : la
@@ -51,8 +53,8 @@ déterministes, et les assistants fournissent déjà l'exploration.
 |---|---|---|---|
 | Expérimentation | Par défaut | Code, tests ciblés, différés enregistrés | Aucun |
 | Sauvegarde | « commit wip », « sauvegarde », « expérimental » | Garde-fous immédiats, sujet `wip:` | Aucun |
-| Commit standard | « commit » sans précision | Tests concernés, documentation, relectures, différés retenus | 0 à 3 |
-| Stabilisation | Pull request, publication | Suite complète, construction de la documentation, toute la branche | 0 à 3 |
+| Commit standard | « commit » sans précision | Tests concernés, documentation, relectures, différés retenus | 0 à 4 |
+| Stabilisation | Pull request, publication | Suite complète, construction de la documentation, toute la branche, expertise des traitements | 1 à 5 |
 
 Le skill correspondant (`checkpoint`, `consolidate`, `stabilize`) décrit les
 étapes. Sa conclusion est une commande déterministe : `board gate`.
@@ -67,8 +69,10 @@ SHA-256 de chaque fichier. Un fichier inchangé n'est pas relu ; un fichier
 modifié ensuite, même d'un caractère, redevient à relire. Un fichier modifié
 entre la demande et le verdict ne peut pas être approuvé.
 
-**Boucles.** Après deux refus, une relecture passe à `blocked` ; seul
-l'utilisateur la rouvre ou l'abandonne.
+**Boucles.** Après six refus, une relecture passe à `blocked` ; seul
+l'utilisateur la rouvre ou l'abandonne. La session principale lui présente le
+désaccord plus tôt si une remarque déjà traitée revient ou si une correction en
+défait une autre : le tableau ne reconnaît pas ces boucles.
 
 **Non différable.** Syntaxe, conflits, secrets probables, données interdites et
 tâches `blocking` font échouer `gate`, sauvegarde comprise, sans dérogation. Les

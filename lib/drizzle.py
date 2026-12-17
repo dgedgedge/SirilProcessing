@@ -11,7 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +19,8 @@ import numpy as np
 from astropy.io import fits
 
 from lib.logging_utils import log_section
+from lib.multiband_filters import R_GB_EXTRACTION_STRATEGY, STACK_SETTING_KEY
+from lib.narrowband_extraction import COMPOSITE_PREFIX, align_red_plane, compose_frames, split_layers
 from lib.quality_filter import (
     apply_quality_weights,
     filter_registration_geometry,
@@ -917,14 +919,30 @@ def run_stack(
             weighted_extra_entries=max(0, effective_entries - len(records)),
         )
     log_section("Stacking — Analyse et choix du Drizzle")
+    filter_setting = cfg.get(STACK_SETTING_KEY)
+    extraction = (isinstance(filter_setting, Mapping)
+                  and filter_setting.get("strategy") == R_GB_EXTRACTION_STRATEGY)
     scale = cfg.get("drizzle_scale", "auto")
     scale = 2 if scale == "auto" else float(scale)
+    if extraction:
+        # SPEC-002 : la grille des photosites R (demi-résolution) est drizzlée
+        # ×2, ce qui rend la résolution CFA ; une autre échelle déformerait
+        # le recalage des composantes.
+        if scale != 2:
+            logging.warning(
+                "Extraction R/GB : échelle Drizzle %s ignorée, ×2 imposé "
+                "(grille des photosites R vers la résolution CFA)", scale)
+        scale = 2
+    # Copie pour l'analyse seulement : cfg reste la clé de cache du rapport.
+    analysis_cfg = {**cfg, "drizzle_scale": 2} if extraction else cfg
+    # Pixels de sortie rapportés à la pose CFA : ×1 en extraction R/GB.
+    pixel_factor = 1 if extraction else scale**2
     frame_bytes = int(
         first["NAXIS1"]
         * first["NAXIS2"]
         * (3 if native else first.get("NAXIS3", 1))
         * 4
-        * scale**2
+        * pixel_factor
     )
     memory = memory_resources()
     available = memory["available_memory_bytes"]
@@ -937,7 +955,7 @@ def run_stack(
         else "inconnu",
     )
     resources = dict(
-        pixel_multiplier=scale**2,
+        pixel_multiplier=pixel_factor,
         estimated_disk_bytes=frame_bytes * (max(len(files), effective_entries) + 2) * 2,
         estimated_memory_bytes=frame_bytes * 8,
         **memory,
@@ -952,7 +970,9 @@ def run_stack(
         and resources["estimated_disk_bytes"] < resources["free_disk_bytes"]
         and resources["estimated_memory_bytes"] < available
     )
-    decision = analyse(records, cfg, metadata, resources)
+    decision = analyse(records, analysis_cfg, metadata, resources)
+    if extraction and decision["enabled"]:
+        decision["sampling_out"] = metadata["sampling_arcsec_px"]
     if not error and len(records) == 1:
         decision['enabled'] = False
         decision['decision'] = 'Image unique, sans empilement'
@@ -1120,9 +1140,10 @@ def run_stack(
                 "; ".join(item["message"] for item in decision["reason_details"]),
             )
         logging.info(
-            "Drizzle ×%s : pixels et stockage approximatif ×%s",
+            "Drizzle ×%s : pixels et stockage approximatif ×%s%s",
             decision["scale"],
-            scale**2,
+            pixel_factor,
+            " (grille des photosites R, résolution CFA rendue)" if extraction else "",
         )
     if error or not records:
         report["status"] = "failed"
@@ -1257,12 +1278,79 @@ def run_stack(
         save()
         return True
 
-    if len(allowed) == 1:
+    def finish_remaining_exposure() -> bool:
+        """Termine sur la seule pose restante, sauf en extraction R/GB.
+
+        SingleExposureProcessor dématrice : une extraction annoncée ne doit
+        pas devenir une image RGB silencieuse, ni être mise en cache.
+        """
+        if extraction:
+            logging.error("Extraction R/GB impossible sur une seule pose retenue")
+            report["extraction_error"] = "single_exposure"
+            return failed_stage()
         return finish_single_exposure(next(iter(allowed)))
+
+    if extraction and not native:
+        logging.error("Extraction R/GB impossible : poses déjà dématricées ou non CFA")
+        report["extraction_error"] = "not_native_cfa"
+        return failed_stage()
+    if len(allowed) == 1:
+        return finish_remaining_exposure()
     if supported is False and cfg.get("drizzle") == "force":
         logging.error("Drizzle forcé impossible : Siril 1.4 requis")
         return failed_stage()
-    if decision["enabled"]:
+    if extraction:
+        # SPEC-002 : composantes R et G+B extraites de chaque pose CFA puis
+        # composées en HOO, pour un seul alignement des deux composantes.
+        # Extraction Siril sans rééchantillonnage (ses options décalent les
+        # composantes) ; recalage sur les photosites R dans compose_frames.
+        # Drizzle admis : grille des photosites R puis Drizzle ×2 ; sinon la
+        # composante rouge est suréchantillonnée ×2.
+        half_resolution = bool(decision["enabled"])
+        log_section("Stacking — Extraction R/GB et composition HOO")
+        logging.info(
+            "Extraction R/GB (%s) : composante rouge %s, bleu-vert %s ; %s",
+            filter_setting.get("filter"), filter_setting["components"]["red"],
+            filter_setting["components"]["blue_green"],
+            "grille des photosites R puis Drizzle ×2" if half_resolution
+            else "composante rouge suréchantillonnée ×2 (spline cubique, position des photosites R)")
+        if not execute([f"seqextract_HaOIII {prefix}"], "04_rgb_extraction"):
+            report["extraction_error"] = "siril_extraction_failed"
+            return failed_stage()
+        try:
+            composed = compose_frames(stacking_dir, prefix, filter_setting["components"],
+                                      half_resolution=half_resolution)
+        except (OSError, ValueError) as exc:
+            logging.error("Composition HOO impossible : %s", exc)
+            report["extraction_error"] = str(exc)
+            return failed_stage()
+        report["rgb_extraction"] = dict(
+            filter=filter_setting.get("filter"), profile=filter_setting.get("profile"),
+            components=dict(filter_setting["components"]),
+            mixed=list(filter_setting.get("mixed", [])),
+            grid="half" if half_resolution else "full",
+            frames=len(composed),
+            red_interpolated=not half_resolution,
+            blue_green_sites="G",
+        )
+        logging.info(
+            "Composante %s tirée des seuls photosites G (sites B et R interpolés)",
+            filter_setting["components"]["blue_green"])
+        if not execute(
+            [f"register {COMPOSITE_PREFIX}{prefix} -2pass "
+             f"-transf={cfg.get('align_transform', 'affine')}"],
+            "04_hoo_registration",
+        ):
+            report["extraction_error"] = "siril_registration_failed"
+            return failed_stage()
+        prefix = f"{COMPOSITE_PREFIX}{prefix}"
+        if not validate_new_registration(prefix):
+            return False
+        if len(allowed) == 1:
+            return finish_remaining_exposure()
+        options = (f"-drizzle -scale={decision['scale']} -pixfrac={decision['pixfrac']} -kernel={decision['kernel']}"
+                   if decision["enabled"] else "")
+    elif decision["enabled"]:
         options = f"-drizzle -scale={decision['scale']} -pixfrac={decision['pixfrac']} -kernel={decision['kernel']}"
     else:
         options = ""
@@ -1280,7 +1368,7 @@ def run_stack(
             if not validate_new_registration(prefix):
                 return False
             if len(allowed) == 1:
-                return finish_single_exposure(next(iter(allowed)))
+                return finish_remaining_exposure()
     if not decision["enabled"] and cfg.get("robust_realign", True):
         log_section("Stacking — Réalignement robuste")
         if not execute(
@@ -1295,7 +1383,7 @@ def run_stack(
         if not validate_new_registration(prefix):
             return False
         if len(allowed) == 1:
-            return finish_single_exposure(next(iter(allowed)))
+            return finish_remaining_exposure()
     astrometry = StackAstrometryProcessor(siril)
     report['initial_astrometry'] = dict(status='disabled', fallback=None)
     if cfg.get('enable_stack_platesolve', True):
@@ -1321,7 +1409,7 @@ def run_stack(
             if not validate_new_registration(prefix):
                 return False
             if len(allowed) == 1:
-                return finish_single_exposure(next(iter(allowed)))
+                return finish_remaining_exposure()
         save()
     log_section(
         "Stacking — Application de l’alignement"
@@ -1390,5 +1478,34 @@ def run_stack(
         report['final_astrometry'] = astrometry.post_process(
             Path(report['output']), stacking_dir / 'final_astrometry.json',
         )
+        if extraction:
+            log_section("Stacking — Couches des composantes R/GB")
+            # Après l'astrométrie : les couches héritent du WCS du composite.
+            try:
+                alignment = align_red_plane(Path(report['output']))
+                report["rgb_extraction"]["red_alignment"] = alignment
+                if alignment["applied"]:
+                    logging.info(
+                        "Composante %s réalignée sur %s : décalage mesuré (y, x) = "
+                        "(%.3f ; %.3f) px ± (%.3f ; %.3f) sur %d étoiles",
+                        filter_setting["components"]["red"], filter_setting["components"]["blue_green"],
+                        *alignment["offset_px"], *alignment["uncertainty_px"], alignment["stars"])
+                else:
+                    logging.warning(
+                        "Composante %s non réalignée sur %s (%s, %d étoile(s))",
+                        filter_setting["components"]["red"], filter_setting["components"]["blue_green"],
+                        alignment["reason"], alignment["stars"])
+                layers = split_layers(
+                    Path(report['output']), filter_setting["components"],
+                    filter_setting.get("mixed", ()))
+            except (OSError, ValueError) as exc:
+                logging.error("Couches R/GB impossibles : %s", exc)
+                report["status"] = "failed"
+                report["extraction_error"] = str(exc)
+                save()
+                return False
+            report["rgb_extraction"]["layers"] = {role: str(path) for role, path in layers.items()}
+            for role, path in layers.items():
+                logging.info("Couche %s : %s", filter_setting["components"][role], path)
     save()
     return success

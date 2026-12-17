@@ -60,6 +60,8 @@
 | [quality_filter.py](../../lib/quality_filter.py) | Centraliser les décisions de sélection, les contrôles d’alignement et les pondérations des poses |
 | [stellar_quality.py](../../lib/stellar_quality.py) | Mesurer la forme et l’étalement des étoiles dans les pixels des images |
 | [drizzle.py](../../lib/drizzle.py) | Évaluer l’intérêt du Drizzle et orchestrer les étapes du stacking |
+| [multiband_filters.py](../../lib/multiband_filters.py) | Charger le catalogue des filtres multibandes, résoudre le filtre de chaque session et regrouper les sessions par filtre ; [filtres multibandes](../scripts/lightProcess/MULTIBAND_FILTERS.md) |
+| [narrowband_extraction.py](../../lib/narrowband_extraction.py) | Composer les composantes rouge et bleu-verte des filtres étroits, réaligner le plan rouge, publier les couches et neutraliser le fond du composite ; [extraction R/GB](../scripts/lightProcess/filter/stacking/RGB_EXTRACTION.md) |
 | [stack_astrometry.py](../../lib/stack_astrometry.py) | Résoudre les poses sélectionnées puis le stack, avec repli sur l’[alignement par étoiles](../scripts/lightProcess/filter/stacking/ASTROMETRY.md) |
 | [stack_coverage.py](../../lib/stack_coverage.py) | Recadrer le stack à la [zone couverte par toutes les poses](../scripts/lightProcess/filter/stacking/COVERAGE_CROP.md) |
 | [single_exposure.py](../../lib/single_exposure.py) | Publier la [pose unique](../scripts/lightProcess/filter/stacking/SINGLE_EXPOSURE.md) retenue, sans empilement |

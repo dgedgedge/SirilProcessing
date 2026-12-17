@@ -115,6 +115,64 @@ Cette isolation repose sur ces options de Codex ; les tests vérifient la ligne 
 commande construite, pas leur effet dans chaque version de Codex. Coût observé :
 environ 10 000 à 13 000 tokens d'entrée par appel, décomptés du compte.
 
+### 2.2. Relecture confiée à Codex : `board review-codex`
+
+Le rôle `process-reviewer` est appliqué par Codex (ChatGPT), et non par
+l'assistant, avec la commande :
+
+```bash
+.agents/bin/board review-codex <id> [--base <révision>]
+```
+
+`<id>` est une relecture (`review`) ouverte. La commande peut durer jusqu'à
+`review_seconds` (20 minutes par défaut) : l'assistant la lance en arrière-plan,
+car ses commandes au premier plan sont interrompues plus tôt.
+
+Contrairement à une prélecture, la
+réponse de Codex est un verdict de relecture, consigné au nom de
+`codex/process-reviewer` : les rôles sont indépendants des moteurs
+(`AGENTS.md`). Seuls les rôles de `review_codex.ROLES` sont admis, aujourd'hui
+`process-reviewer`.
+
+1. La commande assemble le contexte : toutes les pages de `docs/process/`, les
+   pages Markdown de la relecture, en entier et numérotées par ligne ; pour les
+   autres fichiers de la relecture, leur différence depuis `--base` (défaut : le
+   dernier commit sans préfixe `wip:`), ou leur contenu s'ils ne sont pas suivis ;
+   un fichier supprimé est transmis par sa différence ; le résultat de `doccheck`
+   sur ces pages. Les images FITS et XISF, les journaux et tout fichier binaire
+   (octet nul dans ses 8 premiers Kio) sont seulement nommés. Un secret apparent
+   ou plus de 400 000 caractères (environ 110 000 tokens) rendent la main sans
+   appeler Codex. Des fichiers modifiés depuis la demande sont refusés (code 2).
+2. Codex reçoit les consignes de la commande, le fichier du rôle en entier, la
+   relecture et ce contexte, dans l'isolement de la [section 2.1](#21-moteur-codex) :
+   sans shell, dans un dossier vide. Le délai est `review_seconds`
+   ([6.1](#61-moteur-de-la-machine)).
+3. La réponse, contrainte par un schéma JSON, donne `verdict` (`approve` ou
+   `changes`), au plus 12 constats (`page`, `line`, `reader` : `non-spécialiste`,
+   `expert` ou `tous`, `defect`, `proposal`) et `checks`. Un constat est écarté
+   si sa page n'a pas été transmise, si sa ligne est hors de la page (la ligne qui suit la dernière est admise,
+   pour un ajout en fin de page) ou si un champ
+   est mal formé ; le constat consigné compte les écartés par motif. Un accord
+   accompagné de constats retenus devient `changes`. Une réponse dont aucun
+   constat n'est retenu alors qu'elle en donne, ou qui demande des corrections
+   sans constat, est invalide : un accord n'est jamais consigné quand Codex a
+   signalé un défaut. Aucune correction n'est redemandée à Codex.
+4. Le verdict est consigné comme celui d'un relecteur : un accord exige des
+   fichiers inchangés depuis la demande ; six refus bloquent la relecture. Le
+   constat donne les remarques `page:ligne [lecteur] défaut → proposition`, borné
+   à 4 000 caractères sans perdre la ligne qui désigne la réponse complète. Celle-ci,
+   avec les tokens consommés, est écrite dans
+   `tmp/codex-review/<id>-<date>.json`, hors Git.
+
+| Code de sortie | Suite |
+|---|---|
+| 0 | Verdict consigné. Remarques : à traiter par `doc-writer` |
+| 3 (`remote`) | Codex désactivé ou mal configuré, quota épuisé, connexion perdue ou autre erreur, délai dépassé, réponse invalide, contexte refusé : l'assistant applique le rôle (sous-agent `process-reviewer`) |
+| 2 | Erreur d'usage : rôle non admis, base inconnue, élément qui n'est pas une relecture à relire, fichiers modifiés depuis la demande (avant l'appel, ou pendant : la réponse reste alors dans `tmp/codex-review/`) |
+
+Cette relecture n'est pas enregistrée dans les délégations (`board runs`,
+`board delegation`) : son coût n'apparaît que dans le fichier de réponse.
+
 ## 3. Tâches
 
 | Tâche | Rôle | Contexte | Contrôle de la réponse |
@@ -166,7 +224,8 @@ Codex est lancé dans un dossier vide, en lecture seule, ses fonctions listées 
 machine. L'adresse locale imposée au moteur local (ci-dessous) est une propriété
 de ce moteur, dont le but est l'économie de tokens. Les assistants (Claude, Codex)
 envoient à leur fournisseur ce qu'ils lisent. Le moteur Codex ajoute OpenAI comme
-destinataire des fichiers transmis aux prélectures. La conservation de ces données
+destinataire des fichiers transmis aux prélectures, et `board review-codex`
+lui envoie le chapitre `docs/process`, les pages relues et les différences de code. La conservation de ces données
 et leur usage pour l'entraînement dépendent des réglages de chaque compte ; cette
 page n'en affirme rien. Les garde-fous suivants sont communs à tous les moteurs,
 sauf l'adresse :
@@ -265,6 +324,7 @@ enabled = true
 # binary = "/chemin/vers/codex"
 # model = "<modèle Codex>"
 # max_seconds = 300
+# review_seconds = 1200
 # [codex.extra]
 # model_reasoning_effort = "low"
 ```
@@ -275,6 +335,7 @@ enabled = true
 | `binary` | Recherche | `codex` du `PATH`, sinon l'extension VS Code d'OpenAI la plus récemment installée |
 | `model` | Vide | Modèle par défaut de Codex |
 | `max_seconds` | 300 | Durée maximale d'un appel (s), positive et finie |
+| `review_seconds` | 1200 | Durée maximale d'une [relecture confiée à Codex](#22-relecture-confiée-à-codex-board-review-codex) (s), positive et finie |
 | `extra` | Vide | Réglages passés par `-c`, seulement `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`, `service_tier` |
 
 Une autre clé dans `extra` ou un exécutable introuvable rendent la configuration
@@ -396,7 +457,11 @@ requête est reprise une fois ; une requête trop longue pour le contexte rend `
   choisir en conséquence. Avec Codex, le contexte des prélectures quitte la
   machine ([destinataires](#destinataires)).
 - Codex n'a pas de note de banc : sa qualité n'est suivie que par les issues
-  données à ses productions.
+  données à ses productions. Les verdicts de `board review-codex` n'ont pas
+  d'issue : leur qualité n'est suivie que par les remarques retenues ou écartées
+  par `doc-writer`.
+- `board review-codex` ne vérifie que la forme des constats (page transmise,
+  ligne existante) : le fond reste celui de Codex.
 - Les extensions de journaux et d'images ne sont filtrées que dans les diffs : un
   journal texte nommé explicitement dans `paths` est transmis.
 - Les processus CUDA d'autres programmes sont vus, pas leurs allocations futures ;

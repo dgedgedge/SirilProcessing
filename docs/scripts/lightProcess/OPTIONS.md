@@ -10,6 +10,7 @@
 | Étape | Principales options |
 |---|---|
 | Chemins | `--output`, `--output-name`, `--work-dir` ; [sorties numérotées](output-layout.md) |
+| Filtre multibande | `--filter`, `--list-filters` ; [filtres multibandes](MULTIBAND_FILTERS.md) |
 | Calibration | `--dark-lib`, `--no-dark`, `--flat` / `--no-flat`, `--temperature-precision`, `--temperature-tolerance`, `--force` |
 | Exécution | `--siril-path`, `--siril-mode`, `--dry-run`, `--log-level` |
 | Alignement | `--align-transform`, `--stack-platesolve` / `--no-stack-platesolve` |
@@ -37,6 +38,18 @@ contenant `/`, `\`, un guillemet `"`, un saut de ligne, un retour chariot ou
 un caractère nul est refusé avant tout calcul (code 1). L’option n’est ni lue
 ni enregistrée dans la configuration (`-S`) : elle ne vaut que pour la commande
 courante. Elle remplace l’ancienne option `--mosaic-name`.
+
+<a id="filtre-multibande"></a>
+
+`--filter FILTRE` déclare le filtre multibande de toutes les sessions :
+identifiant ou alias du catalogue, casse ignorée. Il ne doit contredire, pour
+aucune session, la déclaration `filter.txt` la plus proche (session, sinon
+panneau, sinon objet) ; une contradiction ou une
+valeur inconnue arrête la commande avant tout calcul (code 1). Sans
+déclaration, le traitement RGB historique s’applique. L’option n’est pas
+mémorisée par `-S`. `--list-filters` affiche les filtres pris en charge, leurs
+bandes, profils et limitations, puis quitte avec le code 0, sans répertoire
+d’entrée. Voir [les filtres multibandes](MULTIBAND_FILTERS.md).
 
 L'[astrométrie avant empilement](filter/stacking/ASTROMETRY.md) est active par
 défaut (`enable_stack_platesolve=True`) et intervient après sélection qualité.

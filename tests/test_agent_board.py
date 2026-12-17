@@ -24,7 +24,7 @@ from agentboard import cli, mcp, usage, views  # noqa: E402
 from agentboard.checks import Checks  # noqa: E402
 from agentboard.doccheck import check_pages, slug, undocumented_options  # noqa: E402
 from agentboard.repo import Repo, RepoError  # noqa: E402
-from agentboard.store import Board, BoardError, data_dir  # noqa: E402
+from agentboard.store import MAX_REVIEW_ROUNDS, Board, BoardError, data_dir  # noqa: E402
 
 CHECKS = """
 [checks.unit]
@@ -139,7 +139,7 @@ def test_journal_is_append_only(board: Board) -> None:
 
 
 def test_review_independence_and_round_limit(board: Board, board_dir: Path) -> None:
-    """Auteur exclu du verdict ; arbitrage utilisateur après deux refus."""
+    """Auteur exclu du verdict ; arbitrage utilisateur après MAX_REVIEW_ROUNDS refus."""
     reviewer = Board(board_dir, "claude/code-reviewer")
     item = board.add("review", "r", category="code", paths=["lib/a.py"],
                      hashes={"lib/a.py": "1"})
@@ -152,6 +152,9 @@ def test_review_independence_and_round_limit(board: Board, board_dir: Path) -> N
         reviewer.verdict(item, True, "ok", {})
     with pytest.raises(BoardError, match="exige"):
         board.update(item, paths=[], status="open")
+    for round_ in range(2, MAX_REVIEW_ROUNDS):
+        board.update(item, status="open", hashes={"lib/a.py": "2"})
+        assert reviewer.verdict(item, False, f"défaut {round_}", {}) == "changes_requested"
     board.update(item, status="open", hashes={"lib/a.py": "2"})
     assert reviewer.verdict(item, False, "défaut", {}) == "blocked"
     for refused in (lambda: board.update(item, status="open", hashes={"lib/a.py": "3"}),
@@ -499,6 +502,11 @@ def test_cli(repo: Repo, monkeypatch: pytest.MonkeyPatch,
     assert cli.main(["done", "1", "--evidence", "e"]) == 2
     assert cli.main(["gate", "standard", "--waive", "sans-motif"]) == 2
     assert "clos" in capsys.readouterr().err
+    monkeypatch.setenv("COPILOT_DEBUG_NONCE", "x")   # terminal VS Code de l'utilisateur
+    assert cli.agent_name() == ""
+    monkeypatch.setenv("COPILOT_AGENT_SESSION", "1")
+    assert cli.agent_name() == "copilot"
+    monkeypatch.delenv("COPILOT_AGENT_SESSION")
     monkeypatch.setenv("CLAUDECODE", "1")
     assert cli.main(["--actor", "user", "add", "task", "t"]) == 2
     assert cli.main(["add", "task", "t"]) == 0
@@ -544,7 +552,8 @@ def frontmatter(path: Path) -> dict[str, str]:
 def test_adapters_match_common_roles() -> None:
     """Claude/Copilot et Codex exposent les mêmes rôles, sans copie des règles."""
     roles = {p.stem for p in (ROOT / ".agents/roles").glob("*.md")}
-    assert roles == {"code-reviewer", "doc-writer", "doc-reviewer"}
+    assert roles == {"code-reviewer", "doc-writer", "doc-reviewer", "process-reviewer",
+                     "process-expert-reviewer"}
     assert {p.stem for p in (ROOT / ".claude/agents").iterdir()} == roles
     assert {p.stem for p in (ROOT / ".codex/agents").iterdir()} == roles
     for role in roles:

@@ -568,3 +568,30 @@ def test_invalid_work_directory_name_preserves_existing_files(
     with pytest.raises(ValueError, match='nom simple'):
         reset_work_dir(tmp_path / 'result.json', directory_name=directory_name)
     assert protected.read_bytes() == b'preserved'
+
+
+def test_hoo_composite_skips_spcc_and_neutralizes_background(
+    tmp_path: Path, fake_siril: tuple[Mock, Mock],
+) -> None:
+    """Composite R/GB (FILTER=HOO) : ni Siril ni SPCC, fonds égalisés par décalage, WCS conservé."""
+    rng = np.random.default_rng(3)
+    data = rng.normal(0., 1e-4, (3, 40, 40)).astype(np.float32) + np.array(
+        [0.02, 0.025, 0.025], dtype=np.float32)[:, None, None]
+    wcs = WCS(naxis=2)
+    wcs.wcs.crpix, wcs.wcs.crval = [20, 20], [313.0, 30.7]
+    wcs.wcs.cdelt, wcs.wcs.ctype = [-0.001, 0.001], ['RA---TAN', 'DEC--TAN']
+    header = wcs.to_header()
+    header['FILTER'] = 'HOO'
+    source = tmp_path / 'composite.fits'
+    fits.writeto(source, data, header)
+    output = tmp_path / 'neutral.fits'
+    result = PhotometricColorCalibrator().post_process(
+        source, tmp_path / 'report.json', arguments('--photometry-output', str(output)))
+    fake_siril[0].assert_not_called()
+    assert result['method'] == 'neutral_background'
+    assert result['skipped_calibration'] == 'spcc/pcc'
+    assert result['gain_balanced'] is False
+    shifted = fits.getdata(output)
+    medians = np.median(shifted.reshape(3, -1), axis=1)
+    assert np.ptp(medians) < 1e-5
+    assert WCS(fits.getheader(output)).has_celestial
