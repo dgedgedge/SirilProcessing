@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from . import bench, codex, engine, html_view, mcp, views
+from . import bench, codex, engine, html_view, mcp, review_codex, views
 from .checks import MODES, Checks
 from .delegate import Delegation, Request, report as delegation_report
 from .doccheck import check_pages
@@ -20,15 +20,23 @@ from .store import (CATEGORIES, KINDS, MESSAGE_TYPES, OUTCOMES, STATUSES, USER, 
 from .usage import report
 
 IMPACT_LIMIT = 12  # noms affichés par rubrique, pour un agent
+# Variables posées par un éditeur dans tous ses terminaux, session d'agent ou
+# non : l'extension GitHub Copilot de VS Code ajoute COPILOT_DEBUG_NONCE.
+EDITOR_VARIABLES = frozenset({"COPILOT_DEBUG_NONCE"})
 
 
 def agent_name() -> str:
-    """Assistant détecté par l'environnement, ou chaîne vide."""
+    """Assistant détecté par l'environnement, ou chaîne vide.
+
+    Les variables de ``EDITOR_VARIABLES`` sont ignorées : elles ne distinguent
+    pas un agent de l'utilisateur dans un terminal de l'éditeur.
+    """
+    names = [k for k in os.environ if k not in EDITOR_VARIABLES]
     if os.environ.get("CLAUDECODE"):
         return "claude"
-    if any(k.startswith("CODEX_") for k in os.environ):
+    if any(k.startswith("CODEX_") for k in names):
         return "codex"
-    if any(k.startswith("COPILOT_") for k in os.environ):
+    if any(k.startswith("COPILOT_") for k in names):
         return "copilot"
     return ""
 
@@ -89,6 +97,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("id", type=int)
     p.add_argument("choice", choices=("approve", "changes"))
     p.add_argument("--evidence", required=True)
+    p = command("review-codex", "confier une relecture à Codex (ChatGPT) ; code 3 : "
+                                "l'assistant applique le rôle")
+    p.add_argument("id", type=int)
+    p.add_argument("--role", default=review_codex.ROLES[0], choices=review_codex.ROLES)
+    p.add_argument("--base", default="", help="référence des différences (défaut : dernier "
+                                              "commit sans préfixe wip:)")
     p = command("send", "envoyer un message")
     p.add_argument("to")
     p.add_argument("type", choices=MESSAGE_TYPES)
@@ -171,6 +185,11 @@ def run(args: argparse.Namespace, repo: Repo) -> int:
         raise BoardError("--trial est réservé à l'utilisateur")
     if actor == USER and detected:
         raise BoardError(f"user est réservé à l'utilisateur (session {detected} détectée)")
+    if args.command == "review-codex":
+        outcome = review_codex.run(repo, data_dir(repo.project), args.id, args.role,
+                                   args.base)
+        print(outcome.text)
+        return 0 if outcome.status == "ok" else 3
     board = Board(data_dir(repo.project), actor, "cli", repo.branch)
     return _board_command(args, repo, board)
 

@@ -30,7 +30,7 @@ def _declare(directory: Path, text: str) -> Path:
 
 
 def test_shipped_catalog_covers_required_families(catalog: FilterCatalog) -> None:
-    """Familles minimales de FIL-04 présentes, chaque filtre référencé."""
+    """Familles minimales de SPEC-FIL-004 présentes, chaque filtre référencé."""
     profiles = {item.profile.id for item in catalog.filters}
     assert {"ha-oiii", "sii-oiii", "sii-hbeta", "ha-oiii-hbeta", "ha-sii-oiii",
             "broadband-rgb"} <= profiles
@@ -172,6 +172,18 @@ def test_invalid_declarations_are_refused(
         resolve_filters([(root, [root])], root, catalog)
 
 
+@pytest.mark.parametrize("panel_text, root_text", [("inconnu", "l-pro"), ("l-pro", "l-extreme l-pro")])
+def test_shadowed_invalid_declaration_is_still_refused(
+    tmp_path: Path, catalog: FilterCatalog, panel_text: str, root_text: str,
+) -> None:
+    """Un filter.txt invalide du panneau ou de l'objet est signalé même si la session déclare."""
+    root = _declare(tmp_path / "M31", root_text)
+    panel = _declare(root / "north", panel_text)
+    session = _declare(panel / "n1", "l-extreme")
+    with pytest.raises(FilterDeclarationError, match="filtre inconnu|une seule valeur"):
+        resolve_filters([(panel, [session])], root, catalog)
+
+
 def test_unknown_cli_filter_is_refused(tmp_path: Path, catalog: FilterCatalog) -> None:
     """--filter inconnu."""
     root = tmp_path / "M33"
@@ -182,7 +194,7 @@ def test_unknown_cli_filter_is_refused(tmp_path: Path, catalog: FilterCatalog) -
 def test_sessions_of_different_filters_form_separate_groups(
     tmp_path: Path, catalog: FilterCatalog,
 ) -> None:
-    """FIL-08 : filtres différents (ou absents) dans un même panneau, sans erreur."""
+    """SPEC-FIL-008 : filtres différents (ou absents) dans un même panneau, sans erreur."""
     root = tmp_path / "M33"
     s1, s2, s3 = _declare(root / "s1", "l-extreme"), root / "s2", _declare(root / "s3", "lextreme")
     s2.mkdir(parents=True)

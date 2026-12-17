@@ -10,7 +10,7 @@
 - `scripts/lightProcess/filter/stacking/` : sélection des poses, profils stellaires et Drizzle.
 - `agents/` : organisation des assistants IA et tableau inter-agents.
 - `architecture/` : rôle général des bibliothèques et relations entre responsabilités, sans algorithmes ni référence d’API détaillée.
-- `specifications/` : exigences normatives (`SPEC-nnn`, exigences `EXG-nnn`), avec statut, justifications, tests d’acceptation et écarts avec le comportement actuel. Les manuels restent explicatifs et y renvoient.
+- `specifications/` : exigences normatives (`SPEC-nnn`, exigences `EXG-nnn` ou `SPEC-<THÈME>-nnn`), avec statut, justifications, tests d’acceptation et écarts avec le comportement actuel. Les manuels restent explicatifs et y renvoient.
 
 Chaque ensemble possède un `README.md` qui sert de sommaire. Un wrapper shell
 est documenté avec le script Python qu’il lance. Une information détaillée

@@ -39,12 +39,14 @@ nav:
           - Manuel d’utilisation: docs/scripts/lightProcess/GUIDE.md
           - Options: docs/scripts/lightProcess/OPTIONS.md
           - Structure d’entrée: docs/scripts/lightProcess/SESSIONS.md
+          - Filtres multibandes: docs/scripts/lightProcess/MULTIBAND_FILTERS.md
           - Traitements détaillés:
               - Parcours complet: docs/scripts/lightProcess/treatments/README.md
               - Calibration: docs/scripts/lightProcess/treatments/CALIBRATION.md
               - Sélection des images: docs/scripts/lightProcess/filter/stacking/IMAGE_SELECTION.md
               - Profils stellaires: docs/scripts/lightProcess/filter/stacking/STELLAR_PROFILE_FILTER.md
               - Drizzle: docs/scripts/lightProcess/filter/stacking/DRIZZLE_SPECIFICATION.md
+              - Extraction R/GB: docs/scripts/lightProcess/filter/stacking/RGB_EXTRACTION.md
               - Alignement et stacking: docs/scripts/lightProcess/treatments/STACKING.md
               - Astrométrie: docs/scripts/lightProcess/filter/stacking/ASTROMETRY.md
               - Recadrage à la zone couverte: docs/scripts/lightProcess/filter/stacking/COVERAGE_CROP.md
@@ -139,6 +141,7 @@ nav:
   - 6. Spécifications:
       - Sommaire des spécifications: docs/specifications/README.md
       - SPEC-001 Compatibilité thermique des darks: docs/specifications/SPEC-001_COMPATIBILITE_THERMIQUE_DARKS_LIGHTS.md
+      - SPEC-002 Filtres multibandes: docs/specifications/SPEC-002_FILTRES_MULTIBANDES.md
 theme:
   name: readthedocs
   locale: fr

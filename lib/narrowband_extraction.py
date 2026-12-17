@@ -1,6 +1,6 @@
 """Composition HOO des composantes extraites et séparation des couches empilées.
 
-Reconstruction des profils étroits de SPEC-002 (FIL-06) : Siril
+Reconstruction des profils étroits de SPEC-002 (SPEC-FIL-006) : Siril
 ``seqextract_HaOIII`` extrait de chaque pose CFA la composante des photosites R
 (préfixe ``Ha_``) et celle des photosites G et B (préfixe ``OIII_``). Ces noms
 sont ceux de Siril ; la composante réelle dépend du filtre (SII, Hα+SII…) et
@@ -139,6 +139,29 @@ def sample_blue_green(full: np.ndarray, shape: tuple[int, int], photosite: tuple
     return sampled.astype(np.float32)
 
 
+def interpolate_from_green(data: np.ndarray, photosite: tuple[int, int]) -> np.ndarray:
+    """Ne garde que les photosites G de la composante bleu-verte.
+
+    Siril égalise les photosites B sur les G par leur niveau et leur
+    dispersion ; sur le ciel, la dispersion est surtout du bruit, si bien que
+    la réponse au signal des B reste différente de celle des G (rapport B/G
+    voisin de 0,66 et variable selon la région, mesuré sur NGC 6960 avec un
+    filtre L-eXtreme), d'où un motif de période 2 px dans le signal. Les sites
+    B et R deviennent donc la moyenne de leurs 4 voisins directs, qui sont tous
+    des G : interpolation bilinéaire du réseau G, sans mesure ni repli. Pour un
+    bruit indépendant d'un site à l'autre, les sites interpolés ont un
+    écart-type deux fois plus faible que les G.
+    """
+    out = np.array(data, dtype=np.float32, copy=True)
+    # Réflexion sans répétition du bord : conserve la parité des sites.
+    padded = np.pad(out, 1, mode="reflect")
+    cross = (padded[:-2, 1:-1] + padded[2:, 1:-1] + padded[1:-1, :-2] + padded[1:-1, 2:]) / 4
+    ry, rx = photosite
+    for y, x in ((ry, rx), (1 - ry, 1 - rx)):
+        out[y::2, x::2] = cross[y::2, x::2]
+    return out
+
+
 def compose_frames(
     directory: Path, sequence: str, components: Mapping[str, str], *, half_resolution: bool = False,
 ) -> list[Path]:
@@ -177,9 +200,10 @@ def compose_frames(
         raise ValueError(
             f"Extractions R/GB incomplètes ou non appariées dans {directory} "
             f"({len(red)} rouge(s), {len(blue_green)} bleu-vert, {len(sources)} source(s))")
+    photosites = {number: red_photosite(fits.getheader(sources[number])) for number in red}
     outputs = []
     for number in sorted(red):
-        photosite = red_photosite(fits.getheader(sources[number]))
+        photosite = photosites[number]
         with fits.open(red[number], memmap=False) as red_hdul, \
                 fits.open(blue_green[number], memmap=False) as bg_hdul:
             red_data = np.asarray(red_hdul[0].data, dtype=np.float32)
@@ -189,6 +213,7 @@ def compose_frames(
                 or tuple(2 * n for n in red_data.shape) != bg_data.shape):
             raise ValueError(
                 f"Composantes de {number} incompatibles : {red_data.shape} et {bg_data.shape}")
+        bg_data = interpolate_from_green(bg_data, photosite)
         if half_resolution:
             bg_data = sample_blue_green(bg_data, red_data.shape, photosite)
         else:
@@ -199,6 +224,7 @@ def compose_frames(
         header["RGBGRID"] = ("half" if half_resolution else "full", "Grille commune des composantes R/GB")
         header["RPHOTO_Y"] = (photosite[0], "Ligne du photosite R dans la cellule 2x2")
         header["RPHOTO_X"] = (photosite[1], "Colonne du photosite R dans la cellule 2x2")
+        header["BGSITES"] = ("G", "Photosites mesures de la composante bleu-verte")
         for channel, role in (("R", "red"), ("G", "blue_green"), ("B", "blue_green")):
             header[f"COMP_{channel}"] = (components[role], f"Composante du plan {channel}")
         output = Path(directory) / f"{COMPOSITE_PREFIX}{sequence}{number}{red[number].suffix}"
@@ -261,7 +287,7 @@ def neutralize_background(
     """Égalise le fond des trois plans d'un composite par simple décalage.
 
     Remplace l'étalonnage photométrique RGB, inadapté aux composantes étroites
-    (FIL-07) : le fond de chaque plan est estimé par la médiane après rejet
+    (SPEC-FIL-007) : le fond de chaque plan est estimé par la médiane après rejet
     itératif à ``sigma`` écarts-types, puis chaque plan est décalé vers le fond
     le plus bas. Aucun gain n'est appliqué : le rapport des intensités des
     composantes reste celui mesuré par les photosites (non étalonné).
@@ -314,6 +340,12 @@ ALIGNMENT_DETECTION_SIGMA = 15.0
 MAX_ALIGNMENT_STARS = 400
 """Nombre maximal d'étoiles mesurées, les plus brillantes non saturées."""
 
+ALIGNMENT_INITIAL_FWHM = 3.0
+"""Point de départ (px) de l'estimation itérative de la FWHM."""
+
+ALIGNMENT_FWHM_ITERATIONS = 5
+"""Nombre maximal de passes de l'estimation de la FWHM."""
+
 
 def _centroid(plane: np.ndarray, y: float, x: float, radius: int) -> tuple[float, float] | None:
     """Centroïde itératif (trois passes) du signal positif au-dessus du fond local."""
@@ -335,14 +367,64 @@ def _centroid(plane: np.ndarray, y: float, x: float, radius: int) -> tuple[float
     return y, x
 
 
+def _detect_stars(image: np.ndarray, std: float, fwhm: float) -> tuple[np.ndarray, np.ndarray]:
+    """Maxima locaux non saturés au-dessus du seuil, du plus brillant au plus faible.
+
+    Le lissage gaussien et le voisinage du maximum local suivent la FWHM. Le
+    lissage d'écart-type égal à celui de l'étoile divise son pic par deux : le
+    seuil sur l'image lissée l'est aussi, pour garder un pic d'au moins
+    ``ALIGNMENT_DETECTION_SIGMA`` écarts-types sur l'image non lissée.
+    """
+    sigma = max(0.5, fwhm / 2.3548)
+    smooth = ndimage.gaussian_filter(image, sigma)
+    star = fwhm / 2.3548
+    attenuation = star ** 2 / (star ** 2 + sigma ** 2)
+    size = 2 * max(1, int(np.ceil(fwhm))) + 1
+    peaks = ((smooth == ndimage.maximum_filter(smooth, size=size))
+             & (smooth > ALIGNMENT_DETECTION_SIGMA * attenuation * std))
+    ceiling = np.nanpercentile(image, 99.99)
+    ys, xs = np.nonzero(peaks & (image < ceiling))
+    order = np.argsort(-smooth[ys, xs])[: 3 * MAX_ALIGNMENT_STARS]
+    return ys[order], xs[order]
+
+
+def _star_fwhm(image: np.ndarray, ys: np.ndarray, xs: np.ndarray, fwhm: float) -> float | None:
+    """FWHM médiane des 50 étoiles les plus brillantes, par l'aire à mi-hauteur.
+
+    Pour une étoile gaussienne, l'aire au-dessus de la demi-hauteur vaut
+    π (FWHM / 2)². Contrairement aux moments d'ordre 2, cette mesure ne dépend
+    pas du bruit loin de l'étoile, donc pas de la taille de la fenêtre
+    (demi-largeur 2 FWHM, comme la marge au bord).
+    """
+    half = max(4, int(np.ceil(2 * fwhm)))
+    widths = []
+    for y, x in zip(ys[:50], xs[:50]):
+        if half <= y < image.shape[0] - half and half <= x < image.shape[1] - half:
+            cut = image[y - half:y + half + 1, x - half:x + half + 1]
+            peak = cut[half, half]
+            if peak > 0:
+                widths.append(2 * np.sqrt(np.count_nonzero(cut >= peak / 2) / np.pi))
+    return float(np.median(widths)) if widths else None
+
+
 def measure_plane_offset(red: np.ndarray, blue_green: np.ndarray) -> dict[str, object]:
     """Mesure le décalage médian des étoiles du plan rouge par rapport au bleu-vert.
 
     Les étoiles sont détectées dans le plan bleu-vert (maxima locaux à plus
-    de ``ALIGNMENT_DETECTION_SIGMA`` écarts-types, isolés, non saturés). La
-    fenêtre de mesure et l'isolement sont des multiples de la FWHM estimée sur
-    les étoiles elles-mêmes. Le centroïde est mesuré dans chaque plan
-    séparément.
+    de ``ALIGNMENT_DETECTION_SIGMA`` écarts-types, isolés, non saturés). Le
+    lissage de détection, le voisinage des maxima, la fenêtre de mesure de la
+    FWHM et l'isolement sont des multiples de la FWHM, estimée par itérations
+    sur les étoiles elles-mêmes (``ALIGNMENT_FWHM_ITERATIONS`` au plus, à
+    partir de ``ALIGNMENT_INITIAL_FWHM``). Le centroïde est mesuré dans chaque
+    plan séparément.
+
+    Parameters
+    ----------
+    red : numpy.ndarray
+        Plan rouge (2D) du composite empilé ; les NaN sont admis.
+    blue_green : numpy.ndarray
+        Plan bleu-vert de référence, de même forme ; les NaN sont remplacés
+        par le fond médian pour la détection.
 
     Returns
     -------
@@ -360,23 +442,20 @@ def measure_plane_offset(red: np.ndarray, blue_green: np.ndarray) -> dict[str, o
     if not np.isfinite(std) or std <= 0:
         return dict(status="insufficient_stars", stars=0, fwhm_px=None)
     image = np.where(finite, blue_green, median)
-    smooth = ndimage.gaussian_filter(image - median, 1.0)
-    peaks = (smooth == ndimage.maximum_filter(smooth, size=9)) & (smooth > ALIGNMENT_DETECTION_SIGMA * std)
-    ceiling = np.nanpercentile(blue_green, 99.99)
-    ys, xs = np.nonzero(peaks & (image < ceiling))
-    order = np.argsort(-smooth[ys, xs])[: 3 * MAX_ALIGNMENT_STARS]
-    ys, xs = ys[order], xs[order]
-    # FWHM du plan bleu-vert par moments d'ordre 2 des étoiles brillantes.
-    widths = []
-    for y, x in zip(ys[:50], xs[:50]):
-        if 8 <= y < image.shape[0] - 8 and 8 <= x < image.shape[1] - 8:
-            cut = np.clip(image[y - 6:y + 7, x - 6:x + 7] - median, 0, None)
-            if cut.sum() > 0:
-                rows, cols = np.mgrid[-6:7, -6:7]
-                widths.append(np.sqrt(((rows ** 2 + cols ** 2) * cut).sum() / cut.sum() / 2))
-    if not widths:
-        return dict(status="insufficient_stars", stars=0, fwhm_px=None)
-    fwhm = float(2.3548 * np.median(widths))
+    background = image - median
+    fwhm = ALIGNMENT_INITIAL_FWHM
+    for attempt in range(ALIGNMENT_FWHM_ITERATIONS):
+        ys, xs = _detect_stars(background, std, fwhm)
+        estimate = _star_fwhm(background, ys, xs, fwhm)
+        if estimate is None:
+            if attempt == 0:
+                return dict(status="insufficient_stars", stars=0, fwhm_px=None)
+            break  # dernière estimation valide conservée
+        converged = abs(estimate - fwhm) <= 0.05 * fwhm
+        fwhm = estimate
+        if converged:
+            break
+    ys, xs = _detect_stars(background, std, fwhm)
     radius = max(3, int(np.ceil(1.5 * fwhm)))
     isolation = 3 * radius
     positions = np.column_stack([ys, xs]).astype(float)

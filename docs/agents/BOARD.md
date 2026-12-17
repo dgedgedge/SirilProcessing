@@ -46,7 +46,13 @@ modification et la suppression des événements.
 ## 3. Commandes
 
 Option générale, avant la sous-commande : `--actor`. Défaut : `BOARD_ACTOR`,
-sinon `<assistant>/main` si un assistant est détecté, sinon `user`.
+sinon `<assistant>/main` si un assistant est détecté, sinon `user`. Un
+assistant est détecté par `CLAUDECODE`, ou par une variable dont le nom commence
+par `CODEX_` (Codex) ou `COPILOT_` (Copilot). `COPILOT_DEBUG_NONCE` est ignorée :
+l'extension Copilot la pose dans tous les terminaux de VS Code, ceux de
+l'utilisateur compris. Un agent Copilot qui n'aurait que cette variable n'est
+donc pas reconnu ; il doit passer `--actor copilot/<rôle>`, comme le demande
+`AGENTS.md`.
 
 | Commande | Effet |
 |---|---|
@@ -66,6 +72,7 @@ sinon `<assistant>/main` si un assistant est détecté, sinon `user`.
 | `gate MODE [--staged] [--base REF] [--waive COND=MOTIF]` | Conditions d'un commit |
 | `doccheck [PAGES] [--all]` | Contrôle les pages modifiées, indiquées, ou toutes |
 | `delegate TÂCHE [--paths …] [--text] [--target] [--base REF] [--staged] [--item ID] [--trial]` | Confie une tâche au [moteur prévu](DELEGATION.md) |
+| `review-codex ID [--role R] [--base REF]` | Confie une relecture à Codex ([détail](DELEGATION.md#22-relecture-confiée-à-codex-board-review-codex)) ; code 3 : appliquer le rôle soi-même |
 | `apply N [--target FICHIER]` | Écrit une production locale dans l'arbre de travail |
 | `outcome N accepted\|edited\|rejected [--note TEXTE]` | Enregistre l'usage d'une production ; motif obligatoire sauf `accepted` |
 | `pending` | Reprend les délégations différées |
@@ -78,7 +85,8 @@ sinon `<assistant>/main` si un assistant est détecté, sinon `user`.
 | `mcp` | Serveur MCP stdio |
 
 Codes de sortie : 0 succès ; 1 contrôle ou condition en échec ; 2 erreur d'usage
-ou d'environnement. `verify` rend le code de la commande exécutée.
+ou d'environnement ; 3 relecture Codex impossible (`review-codex`). `verify` rend
+le code de la commande exécutée.
 
 `--base` attend une révision Git existante ; toute autre valeur, y compris une option
 de Git, est une erreur (code 2) et non une différence vide. Pour `delegate`, elle

@@ -919,14 +919,30 @@ def run_stack(
             weighted_extra_entries=max(0, effective_entries - len(records)),
         )
     log_section("Stacking — Analyse et choix du Drizzle")
+    filter_setting = cfg.get(STACK_SETTING_KEY)
+    extraction = (isinstance(filter_setting, Mapping)
+                  and filter_setting.get("strategy") == R_GB_EXTRACTION_STRATEGY)
     scale = cfg.get("drizzle_scale", "auto")
     scale = 2 if scale == "auto" else float(scale)
+    if extraction:
+        # SPEC-002 : la grille des photosites R (demi-résolution) est drizzlée
+        # ×2, ce qui rend la résolution CFA ; une autre échelle déformerait
+        # le recalage des composantes.
+        if scale != 2:
+            logging.warning(
+                "Extraction R/GB : échelle Drizzle %s ignorée, ×2 imposé "
+                "(grille des photosites R vers la résolution CFA)", scale)
+        scale = 2
+    # Copie pour l'analyse seulement : cfg reste la clé de cache du rapport.
+    analysis_cfg = {**cfg, "drizzle_scale": 2} if extraction else cfg
+    # Pixels de sortie rapportés à la pose CFA : ×1 en extraction R/GB.
+    pixel_factor = 1 if extraction else scale**2
     frame_bytes = int(
         first["NAXIS1"]
         * first["NAXIS2"]
         * (3 if native else first.get("NAXIS3", 1))
         * 4
-        * scale**2
+        * pixel_factor
     )
     memory = memory_resources()
     available = memory["available_memory_bytes"]
@@ -939,7 +955,7 @@ def run_stack(
         else "inconnu",
     )
     resources = dict(
-        pixel_multiplier=scale**2,
+        pixel_multiplier=pixel_factor,
         estimated_disk_bytes=frame_bytes * (max(len(files), effective_entries) + 2) * 2,
         estimated_memory_bytes=frame_bytes * 8,
         **memory,
@@ -954,7 +970,9 @@ def run_stack(
         and resources["estimated_disk_bytes"] < resources["free_disk_bytes"]
         and resources["estimated_memory_bytes"] < available
     )
-    decision = analyse(records, cfg, metadata, resources)
+    decision = analyse(records, analysis_cfg, metadata, resources)
+    if extraction and decision["enabled"]:
+        decision["sampling_out"] = metadata["sampling_arcsec_px"]
     if not error and len(records) == 1:
         decision['enabled'] = False
         decision['decision'] = 'Image unique, sans empilement'
@@ -1122,9 +1140,10 @@ def run_stack(
                 "; ".join(item["message"] for item in decision["reason_details"]),
             )
         logging.info(
-            "Drizzle ×%s : pixels et stockage approximatif ×%s",
+            "Drizzle ×%s : pixels et stockage approximatif ×%s%s",
             decision["scale"],
-            scale**2,
+            pixel_factor,
+            " (grille des photosites R, résolution CFA rendue)" if extraction else "",
         )
     if error or not records:
         report["status"] = "failed"
@@ -1259,21 +1278,24 @@ def run_stack(
         save()
         return True
 
-    filter_setting = cfg.get(STACK_SETTING_KEY)
-    extraction = (isinstance(filter_setting, Mapping)
-                  and filter_setting.get("strategy") == R_GB_EXTRACTION_STRATEGY)
+    def finish_remaining_exposure() -> bool:
+        """Termine sur la seule pose restante, sauf en extraction R/GB.
+
+        SingleExposureProcessor dématrice : une extraction annoncée ne doit
+        pas devenir une image RGB silencieuse, ni être mise en cache.
+        """
+        if extraction:
+            logging.error("Extraction R/GB impossible sur une seule pose retenue")
+            report["extraction_error"] = "single_exposure"
+            return failed_stage()
+        return finish_single_exposure(next(iter(allowed)))
+
     if extraction and not native:
         logging.error("Extraction R/GB impossible : poses déjà dématricées ou non CFA")
         report["extraction_error"] = "not_native_cfa"
         return failed_stage()
-    if extraction and len(allowed) == 1:
-        # L'image unique est dématricée par SingleExposureProcessor : une
-        # extraction R/GB annoncée ne doit pas devenir un RGB silencieux.
-        logging.error("Extraction R/GB impossible sur une seule pose retenue")
-        report["extraction_error"] = "single_exposure"
-        return failed_stage()
     if len(allowed) == 1:
-        return finish_single_exposure(next(iter(allowed)))
+        return finish_remaining_exposure()
     if supported is False and cfg.get("drizzle") == "force":
         logging.error("Drizzle forcé impossible : Siril 1.4 requis")
         return failed_stage()
@@ -1293,6 +1315,7 @@ def run_stack(
             "grille des photosites R puis Drizzle ×2" if half_resolution
             else "composante rouge suréchantillonnée ×2 (spline cubique, position des photosites R)")
         if not execute([f"seqextract_HaOIII {prefix}"], "04_rgb_extraction"):
+            report["extraction_error"] = "siril_extraction_failed"
             return failed_stage()
         try:
             composed = compose_frames(stacking_dir, prefix, filter_setting["components"],
@@ -1308,20 +1331,24 @@ def run_stack(
             grid="half" if half_resolution else "full",
             frames=len(composed),
             red_interpolated=not half_resolution,
+            blue_green_sites="G",
         )
+        logging.info(
+            "Composante %s tirée des seuls photosites G (sites B et R interpolés)",
+            filter_setting["components"]["blue_green"])
         if not execute(
             [f"register {COMPOSITE_PREFIX}{prefix} -2pass "
              f"-transf={cfg.get('align_transform', 'affine')}"],
             "04_hoo_registration",
         ):
+            report["extraction_error"] = "siril_registration_failed"
             return failed_stage()
         prefix = f"{COMPOSITE_PREFIX}{prefix}"
         if not validate_new_registration(prefix):
             return False
         if len(allowed) == 1:
-            logging.error("Extraction R/GB impossible sur une seule pose retenue")
-            return failed_stage()
-        options = (f"-drizzle -scale=2 -pixfrac={decision['pixfrac']} -kernel={decision['kernel']}"
+            return finish_remaining_exposure()
+        options = (f"-drizzle -scale={decision['scale']} -pixfrac={decision['pixfrac']} -kernel={decision['kernel']}"
                    if decision["enabled"] else "")
     elif decision["enabled"]:
         options = f"-drizzle -scale={decision['scale']} -pixfrac={decision['pixfrac']} -kernel={decision['kernel']}"
@@ -1341,7 +1368,7 @@ def run_stack(
             if not validate_new_registration(prefix):
                 return False
             if len(allowed) == 1:
-                return finish_single_exposure(next(iter(allowed)))
+                return finish_remaining_exposure()
     if not decision["enabled"] and cfg.get("robust_realign", True):
         log_section("Stacking — Réalignement robuste")
         if not execute(
@@ -1356,7 +1383,7 @@ def run_stack(
         if not validate_new_registration(prefix):
             return False
         if len(allowed) == 1:
-            return finish_single_exposure(next(iter(allowed)))
+            return finish_remaining_exposure()
     astrometry = StackAstrometryProcessor(siril)
     report['initial_astrometry'] = dict(status='disabled', fallback=None)
     if cfg.get('enable_stack_platesolve', True):
@@ -1382,7 +1409,7 @@ def run_stack(
             if not validate_new_registration(prefix):
                 return False
             if len(allowed) == 1:
-                return finish_single_exposure(next(iter(allowed)))
+                return finish_remaining_exposure()
         save()
     log_section(
         "Stacking — Application de l’alignement"

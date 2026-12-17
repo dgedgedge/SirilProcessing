@@ -6,7 +6,8 @@ import pytest
 from astropy.io import fits
 
 from lib.narrowband_extraction import (
-    align_red_plane, compose_frames, measure_plane_offset, red_photosite, split_layers,
+    align_red_plane, compose_frames, interpolate_from_green, measure_plane_offset, red_photosite,
+    split_layers,
 )
 
 COMPONENTS = {"red": "Ha+SII", "blue_green": "OIII"}
@@ -206,8 +207,13 @@ def test_background_neutralization_requires_three_planes() -> None:
 
 
 def _star_field(shape: tuple[int, int], shift: tuple[float, float] = (0.0, 0.0),
-                count: int = 64, seed: int = 3) -> np.ndarray:
-    """Champ d'étoiles gaussiennes (FWHM ~4 px) sur une grille aléatoire, décalé de ``shift``."""
+                count: int = 64, seed: int = 3, sigma: float = 1.7,
+                varied: bool = False, amplitudes: tuple[float, float] = (0.02, 0.3)) -> np.ndarray:
+    """Champ d'étoiles gaussiennes (FWHM 2,3548·sigma, ~4 px par défaut) décalé de ``shift``.
+
+    ``varied`` tire les amplitudes dans ``amplitudes`` (0,02 à 0,3 par défaut)
+    au lieu de 0,2 ; le bruit du fond vaut 1e-4.
+    """
     rng = np.random.default_rng(seed)
     side = int(np.sqrt(count))
     step = (shape[0] - 40) / side
@@ -216,8 +222,9 @@ def _star_field(shape: tuple[int, int], shift: tuple[float, float] = (0.0, 0.0),
              for i in range(side) for j in range(side)]
     y, x = np.mgrid[0:shape[0], 0:shape[1]].astype(float)
     image = np.full(shape, 0.01) + np.random.default_rng(seed + 1).normal(0, 1e-4, shape)
-    for star_y, star_x in stars:
-        image += 0.2 * np.exp(-((y - star_y) ** 2 + (x - star_x) ** 2) / (2 * 1.7 ** 2))
+    peaks = rng.uniform(*amplitudes, len(stars)) if varied else np.full(len(stars), 0.2)
+    for (star_y, star_x), amplitude in zip(stars, peaks):
+        image += amplitude * np.exp(-((y - star_y) ** 2 + (x - star_x) ** 2) / (2 * sigma ** 2))
     return image
 
 
@@ -260,3 +267,113 @@ def test_red_plane_is_kept_when_offset_exceeds_fwhm(tmp_path: Path) -> None:
     report = align_red_plane(stack)
     assert report["applied"] is False and report["reason"] == "offset_exceeds_fwhm"
     assert "RALIGN_Y" not in fits.getheader(stack)
+
+
+@pytest.mark.parametrize("sigma", [1.7, 4.25, 5.95])
+def test_plane_offset_window_follows_star_width(sigma: float) -> None:
+    """FWHM 4, 10 et 14 px : FWHM et décalage mesurés sans fenêtre figée."""
+    shape = (1000, 1000)
+    blue_green = _star_field(shape, count=49, sigma=sigma, varied=True)
+    red = _star_field(shape, (0.4, -0.25), count=49, sigma=sigma, varied=True)
+    report = measure_plane_offset(red, blue_green)
+    assert report["status"] == "measured" and report["stars"] >= 25
+    assert report["fwhm_px"] == pytest.approx(2.3548 * sigma, rel=0.1)
+    assert np.allclose(report["offset_px"], (0.4, -0.25), atol=0.03)
+
+
+def test_plane_offset_keeps_faint_wide_stars() -> None:
+    """Étoiles de 20 à 40 σ et FWHM 10 px : le lissage adapté ne les perd pas.
+
+    Le seuil compense l'atténuation du pic par le lissage, et l'aire à
+    mi-hauteur ne s'emballe pas avec le bruit de la fenêtre.
+    """
+    shape = (1000, 1000)
+    faint = dict(count=49, sigma=4.25, varied=True, amplitudes=(0.002, 0.004))
+    report = measure_plane_offset(_star_field(shape, (0.4, -0.25), **faint),
+                                  _star_field(shape, **faint))
+    assert report["status"] == "measured" and report["stars"] >= 25
+    assert report["fwhm_px"] == pytest.approx(10.0, rel=0.1)
+    assert np.allclose(report["offset_px"], (0.4, -0.25), atol=0.05)
+
+
+def _siril_blue_green(size: int, response: float, seed: int, photosite: tuple[int, int] = (0, 0)) -> tuple[np.ndarray, np.ndarray]:
+    """Sortie OIII simulée comme Siril 1.4.5 (mesurée sur poses synthétiques).
+
+    G : valeur brute ; B : ``(B − méd B) × s_G / s_B + méd G``, dispersions
+    dominées par le bruit, alors que B répond ``response`` fois G au signal ;
+    R : 4 G voisins et 4 B diagonaux pondérés par l'inverse de la distance.
+    Renvoie la sortie et le signal (nébuleuse) vu par les G.
+    """
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:size, 0:size].astype(float)
+    signal = 0.01 * np.exp(-((y - size / 2) ** 2 + (x - size / 2) ** 2) / (2 * (size / 8) ** 2))
+    ry, rx = photosite
+    blue_site = np.zeros((size, size), bool)
+    blue_site[1 - ry::2, 1 - rx::2] = True
+    raw = 0.1 + signal + rng.normal(0, 1e-3, (size, size))
+    raw[blue_site] = (0.08 + response * signal + rng.normal(0, 1.3e-3, (size, size)))[blue_site]
+    green_values = np.concatenate([raw[ry::2, 1 - rx::2].ravel(), raw[1 - ry::2, rx::2].ravel()])
+    blue = raw[blue_site]
+
+    def mad(values: np.ndarray) -> float:
+        return float(np.median(np.abs(values - np.median(values))))
+
+    out = raw.copy()
+    out[blue_site] = (blue - np.median(blue)) * mad(green_values) / mad(blue) + np.median(green_values)
+    padded = np.pad(out, 1, mode="reflect")
+    cross = padded[:-2, 1:-1] + padded[2:, 1:-1] + padded[1:-1, :-2] + padded[1:-1, 2:]
+    diagonal = padded[:-2, :-2] + padded[:-2, 2:] + padded[2:, :-2] + padded[2:, 2:]
+    weight = 1 / (4 * (1 + 1 / np.sqrt(2)))
+    out[ry::2, rx::2] = (weight * cross + weight / np.sqrt(2) * diagonal)[ry::2, rx::2]
+    return out.astype(np.float32), signal
+
+
+def _pattern_slope(image: np.ndarray, signal: np.ndarray) -> np.ndarray:
+    """Pente des composantes de période 2 px (colonnes, lignes, damier) par rapport au signal."""
+    h, w = image.shape
+    r = image.reshape(h // 2, 2, w // 2, 2)
+    a, b, c, d = r[:, 0, :, 0], r[:, 0, :, 1], r[:, 1, :, 0], r[:, 1, :, 1]
+    s = signal.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3)).ravel()
+    return np.array([np.polyfit(s, comp.ravel(), 1)[0]
+                     for comp in ((a - b + c - d) / 4, (a + b - c - d) / 4, (a - b - c + d) / 4)])
+
+
+@pytest.mark.parametrize("roworder", ["TOP-DOWN", "BOTTOM-UP"])
+def test_composition_keeps_only_green_sites(tmp_path: Path, roworder: str) -> None:
+    """Par défaut, B et R sont la moyenne de leurs 4 G : aucun motif lié à la
+    réponse des B, même variable d'une pose à l'autre ; G inchangés."""
+    photosite = red_photosite({"BAYERPAT": "RGGB", "ROWORDER": roworder, "NAXIS2": 512})
+    ry, rx = photosite
+    frames, signals = [], []
+    for index, (number, response) in enumerate((("001", 0.55), ("002", 0.7), ("003", 0.62))):
+        _source(tmp_path / f"stack_{number}.fits", (512, 512), ROWORDER=roworder)
+        frame, signal = _siril_blue_green(512, response, index, photosite)
+        frames.append(frame)
+        signals.append(signal)
+        _write(tmp_path / f"OIII_stack_{number}.fits", frame)
+        _write(tmp_path / f"Ha_stack_{number}.fits", np.full((256, 256), 0.05))
+    raw = np.mean(frames, axis=0)
+    assert np.abs(_pattern_slope(raw, signals[0])).max() > 0.05   # motif de la sortie de Siril
+    outputs = compose_frames(tmp_path, "stack_", COMPONENTS)
+    first = fits.getdata(outputs[0])[1]
+    np.testing.assert_array_equal(first[ry::2, 1 - rx::2], frames[0][ry::2, 1 - rx::2])
+    g = frames[0]
+    expected = (g[ry + 1, rx + 2] + g[ry + 1, rx] + g[ry, rx + 1] + g[ry + 2, rx + 1]) / 4
+    assert first[ry + 1, rx + 1] == pytest.approx(expected, rel=1e-6)
+    composed = np.mean([fits.getdata(path)[1] for path in outputs], axis=0)
+    assert np.abs(_pattern_slope(composed, signals[0])).max() < 0.01
+    assert fits.getheader(outputs[0])["BGSITES"] == "G"
+
+
+def test_interpolated_sites_keep_the_background_level() -> None:
+    """Sur un fond uniforme, les sites interpolés gardent le niveau des G et
+    ont un bruit deux fois plus faible ; les bords sont traités."""
+    rng = np.random.default_rng(5)
+    frame = (0.1 + rng.normal(0, 1e-3, (400, 400))).astype(np.float32)
+    out = interpolate_from_green(frame, (0, 0))
+    np.testing.assert_array_equal(out[0::2, 1::2], frame[0::2, 1::2])
+    np.testing.assert_array_equal(out[1::2, 0::2], frame[1::2, 0::2])
+    for sites in (out[0::2, 0::2], out[1::2, 1::2]):
+        assert np.median(sites) == pytest.approx(0.1, abs=1e-4)
+        assert np.std(sites) == pytest.approx(np.std(frame[0::2, 1::2]) / 2, rel=0.05)
+    assert out[0, 0] == pytest.approx((frame[0, 1] + frame[1, 0]) / 2, rel=1e-6)

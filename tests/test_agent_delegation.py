@@ -22,12 +22,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".agents"))
 
-from agentboard import bench, cli, codex, engine, mcp  # noqa: E402
+from agentboard import bench, cli, codex, engine, mcp, review_codex  # noqa: E402
 from agentboard.delegate import (Context, Delegation, Request, Result, check, edit, extract,  # noqa: E402
                                  facts, report)
 from agentboard.doccheck import section_span  # noqa: E402
 from agentboard.repo import Repo  # noqa: E402
-from agentboard.store import Board, BoardError  # noqa: E402
+from agentboard.store import MAX_BODY, Board, BoardError  # noqa: E402
 from lib import gpu_lease  # noqa: E402
 
 ANSWER = {"answer": "dix", "evidence": [{"file": "lib/core.py", "quote": "LIMIT = 10"}]}
@@ -767,6 +767,9 @@ replies = json.loads((here / "replies.json").read_text())
 reply = replies.pop(0) if replies else {{"findings": []}}
 (here / "replies.json").write_text(json.dumps(replies))
 print(json.dumps({{"type": "thread.started", "thread_id": "x"}}))
+if reply == "lent":
+    import time
+    time.sleep(5)
 if reply == "quota":
     message = "You've hit your usage limit. Try again in 3 days."
     print(json.dumps({{"type": "error", "message": message}}))
@@ -838,7 +841,8 @@ def test_codex_is_opt_in(delegation: Delegation, tmp_path: Path) -> None:
         patch.setattr(codex, "find_binary", lambda: None)
         result = prereview(delegation)
     assert result.status == "remote" and "codex : " in result.text and "introuvable" in result.text
-    for line in ('max_seconds = inf', 'extra = { web_search = "live" }'):
+    for line in ('max_seconds = inf', 'review_seconds = inf', 'review_seconds = 0',
+                 'extra = { web_search = "live" }'):
         (tmp_path / "engine.toml").write_text(f'[codex]\nenabled = true\nbinary = "/x"\n{line}\n')
         with pytest.raises(engine.EngineError):
             codex.load()
@@ -894,6 +898,178 @@ def test_exhausted_codex_falls_back_to_local_then_assistant(
         result = prereview(delegation)
     assert result.status == "remote" and "codex : quota épuisé" in result.text
     assert "GPU" in result.text and len(fake.requests) == 1
+
+
+def process_review(delegation: Delegation) -> int:
+    """Relecture du chapitre Processus : une page nouvelle et un module modifié."""
+    root = delegation.repo.root
+    (root / "docs/process").mkdir(parents=True)
+    (root / "docs/process/README.md").write_text("# Processus\n\nLe bruit est mesuré.\n")
+    (root / "lib/core.py").write_text("LIMIT = 12\n\n\ndef double(x):\n    return 2 * x\n")
+    paths = ["lib/core.py", "docs/process/README.md"]
+    return delegation.board.add("review", "Relecture processus", category="doc", paths=paths,
+                                hashes=delegation.repo.hashes(paths))
+
+
+def test_codex_process_review_records_the_verdict(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path) -> None:
+    """Contexte isolé ; constat invérifiable écarté ; verdict au nom de Codex."""
+    item = process_review(delegation)
+    fake_codex.replies = [{"verdict": "changes", "checks": "Pages lues.", "findings": [
+        {"page": "docs/process/README.md", "line": 3, "reader": "expert",
+         "defect": "Estimateur du bruit non nommé.", "proposal": "Préciser l'écart absolu médian."},
+        {"page": "docs/inventee.md", "line": 1, "reader": "tous", "defect": "x", "proposal": "y"}]}]
+    outcome = review_codex.run(delegation.repo, tmp_path / "data", item, "process-reviewer")
+    assert outcome.status == "ok" and "changes_requested" in outcome.text
+    argv, stdin = fake_codex.calls[0]["argv"], fake_codex.calls[0]["stdin"]
+    assert argv[argv.index("--sandbox") + 1] == "read-only" and "shell_tool" in argv
+    assert Path(argv[argv.index("--cd") + 1]).is_relative_to(delegation.repo.root / codex.WORK_DIR)
+    assert "   3| Le bruit est mesuré." in stdin and "+LIMIT = 12" in stdin
+    assert "=== DOCCHECK ===" in stdin and "# Rôle : process-reviewer" in stdin
+    row = delegation.board.item(item)
+    assert row["status"] == "changes_requested"
+    events = delegation.board.log(item=item)
+    assert events[-1]["actor"] == "codex/process-reviewer"
+    assert "README.md:3 [expert]" in row["evidence"]
+    assert "1 écarté(s) (1 page non transmise)" in row["evidence"]
+    detail = row["evidence"].rsplit("Réponse complète : ", 1)[1]
+    assert json.loads((delegation.repo.root / detail).read_text())["output"]["verdict"] == "changes"
+
+
+def test_codex_process_review_approves_unchanged_files(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path) -> None:
+    """Accord sans constat, base explicite : relecture close ; base inconnue refusée."""
+    item = process_review(delegation)
+    data = tmp_path / "data"
+    with pytest.raises(BoardError, match="base inconnue"):
+        review_codex.run(delegation.repo, data, item, "process-reviewer", "--output=x")
+    fake_codex.replies = [{"verdict": "approve", "checks": "Rien.", "findings": []}]
+    outcome = review_codex.run(delegation.repo, data, item, "process-reviewer", "main")
+    assert outcome.status == "ok" and delegation.board.item(item)["status"] == "done"
+    assert "+LIMIT = 12" in fake_codex.calls[0]["stdin"]
+
+
+@pytest.mark.parametrize("reply, reason", [
+    ("quota", "quota épuisé"),
+    ("{cassé", "réponse de Codex invalide"),
+    ({"verdict": "changes", "checks": "", "findings": []}, "sans constat"),
+    ({"verdict": "approve", "checks": "", "findings": [
+        {"page": "docs/process/autre.md", "line": 1, "reader": "tous",
+         "defect": "Traitement absent.", "proposal": "Le décrire."}]}, "aucun vérifiable"),
+    ({"verdict": "changes", "checks": "", "findings": [
+        {"page": ["docs/process/README.md"], "line": True, "reader": "tous",
+         "defect": 3, "proposal": None}]}, "aucun vérifiable"),
+    ("lent", "délai de 1 s dépassé"),
+    (None, "Codex non activé")])
+def test_codex_process_review_falls_back_to_the_assistant(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path,
+        reply: Any, reason: str) -> None:
+    """Quota épuisé, réponse invalide ou Codex désactivé : l'assistant relit."""
+    item = process_review(delegation)
+    if reply is None:
+        (tmp_path / "engine.toml").write_text("[codex]\nenabled = false\n")
+    else:
+        fake_codex.replies = [reply]
+        config = tmp_path / "engine.toml"
+        config.write_text(config.read_text().replace('model = "m"\n',
+                                                     'model = "m"\nreview_seconds = 1\n'))
+    outcome = review_codex.run(delegation.repo, tmp_path / "data", item, "process-reviewer")
+    assert outcome.status == "remote" and reason in outcome.text
+    assert "process-reviewer avec l'assistant" in outcome.text
+    assert delegation.board.item(item)["status"] == "open"
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda root: (root / "docs/process/README.md").write_text("# P\n\nsk-" + "a" * 40 + "\n"),
+     "secret probable"),
+    (lambda root: (root / "lib/core.py").write_text("X = 1\n" * 80_000), "trop volumineux")])
+def test_codex_process_review_refuses_context_without_calling(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path,
+        change: Any, reason: str) -> None:
+    """Secret apparent ou contexte trop volumineux : l'assistant relit, Codex n'est pas appelé."""
+    item = process_review(delegation)
+    change(delegation.repo.root)
+    paths = json.loads(delegation.board.item(item)["paths"])
+    delegation.board.update(item, status="open", hashes=delegation.repo.hashes(paths))
+    outcome = review_codex.run(delegation.repo, tmp_path / "data", item, "process-reviewer")
+    assert outcome.status == "remote" and reason in outcome.text
+    assert fake_codex.calls == []
+
+
+def test_codex_process_review_keeps_findings_and_refuses_moved_files(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path) -> None:
+    """Accord avec constat retenu : corrections ; fichiers modifiés : refus sans appel."""
+    item = process_review(delegation)
+    data = tmp_path / "data"
+    fake_codex.replies = [{"verdict": "approve", "checks": "x" * 5000, "findings": [
+        {"page": "docs/process/README.md", "line": 3, "reader": "expert",
+         "defect": "Estimateur non nommé.", "proposal": "Le nommer."}]}]
+    outcome = review_codex.run(delegation.repo, data, item, "process-reviewer")
+    assert outcome.status == "ok" and "changes_requested" in outcome.text
+    evidence = delegation.board.item(item)["evidence"]
+    assert "README.md:3" in evidence and "Réponse complète : tmp/codex-review/" in evidence
+    paths = json.loads(delegation.board.item(item)["paths"])
+    delegation.board.update(item, status="open", hashes=delegation.repo.hashes(paths))
+    (delegation.repo.root / "lib/core.py").write_text("LIMIT = 13\n")
+    with pytest.raises(BoardError, match="modifiés depuis la demande"):
+        review_codex.run(delegation.repo, data, item, "process-reviewer")
+    assert len(fake_codex.calls) == 1
+
+
+def test_codex_process_review_context_names_binary_and_deleted_files(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path) -> None:
+    """Binaire non suivi nommé sans contenu ; fichier supprimé transmis par sa différence."""
+    root = delegation.repo.root
+    (root / "docs/process").mkdir(parents=True)
+    (root / "docs/process/README.md").write_text("# Processus\n")
+    (root / "docs/img.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0CONTENU-PNG")
+    (root / "lib/core.py").unlink()
+    paths = ["docs/img.png", "lib/core.py", "docs/process/README.md"]
+    item = delegation.board.add("review", "Relecture", category="doc", paths=paths,
+                                hashes=delegation.repo.hashes(paths))
+    text, _ = review_codex.context(delegation.repo, delegation.board.item(item),
+                                   delegation.repo.base())
+    assert "docs/img.png (contenu non transmis : fichier binaire)" in text
+    assert "CONTENU-PNG" not in text
+    assert "=== DIFF lib/core.py ===" in text and "-def double(x):" in text
+
+
+def test_codex_review_answer_check_and_evidence() -> None:
+    """Champs mal formés écartés par motif ; constat borné sans perdre la réponse complète."""
+    lines = {"a.md": 3}
+    good = {"page": "a.md", "line": 2, "reader": "tous", "defect": "d", "proposal": "p"}
+    approved, kept, dropped = review_codex.check({"verdict": "changes", "findings": [
+        good, {**good, "line": 9}, {**good, "reader": "autre"}, {**good, "defect": " "}, "x"]},
+        lines)
+    assert not approved and kept == [good]
+    assert dropped == {"ligne hors de la page": 1, "lecteur inconnu": 1,
+                       "défaut ou proposition vide": 1, "entrée illisible": 1}
+    many = [{**good, "defect": "d" * 300, "proposal": "p" * 400}] * 12
+    text = review_codex.evidence("m", "abc", {"checks": "c" * 5000}, many, dropped, "f.json")
+    assert len(text) <= MAX_BODY and text.endswith("\nRéponse complète : f.json")
+    assert "constat(s) de plus" in text and "4 écarté(s) (1 ligne hors de la page" in text
+
+
+def test_codex_review_cli_exit_codes(
+        delegation: Delegation, fake_codex: FakeCodex, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codes de sortie : 0 verdict consigné, 3 retour à l'assistant, 2 erreur d'usage."""
+    item = process_review(delegation)
+    monkeypatch.chdir(delegation.repo.root)
+    fake_codex.replies = ["quota"]
+    assert cli.main(["review-codex", str(item)]) == 3
+    fake_codex.replies = [{"verdict": "approve", "checks": "", "findings": []}]
+    assert cli.main(["review-codex", str(item)]) == 0
+    assert cli.main(["review-codex", str(item)]) == 2
+    assert cli.main(["review-codex", str(item), "--base", "inconnue"]) == 2
+
+
+def test_codex_review_is_limited_to_declared_roles(
+        delegation: Delegation, tmp_path: Path) -> None:
+    """Un rôle non déclaré est refusé."""
+    item = process_review(delegation)
+    with pytest.raises(BoardError, match="non confié"):
+        review_codex.run(delegation.repo, tmp_path / "data", item, "code-reviewer")
 
 
 def test_codex_events_are_parsed() -> None:

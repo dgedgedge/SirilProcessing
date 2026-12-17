@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Catalogue des filtres multibandes (SPEC-002, FIL-04). Les caractéristiques viennent des fiches publiées par les fabricants ou reprises par les revendeurs ; null signale une valeur non publiée ou non vérifiée.",
+  "description": "Catalogue des filtres multibandes (SPEC-002, SPEC-FIL-004). Les caractéristiques viennent des fiches publiées par les fabricants ou reprises par les revendeurs ; null signale une valeur non publiée ou non vérifiée.",
   "profiles": {
     "ha-oiii": {
       "label": "Hα/OIII",
@@ -24,7 +24,7 @@
       "enabled": false,
       "components": {"red": "SII", "blue_green": "Hb"},
       "mixed": [],
-      "limitations": "Stratégie non validée : traitement RGB historique tant qu'elle n'est pas activée (SPEC-002, FIL-06)."
+      "limitations": "Stratégie non validée : traitement RGB historique tant qu'elle n'est pas activée (SPEC-002, SPEC-FIL-006)."
     },
     "ha-oiii-hbeta": {
       "label": "Hα/OIII/Hβ",
@@ -66,7 +66,7 @@
         "https://www.highpointscientific.com/optolong-2-inch-l-extreme-dual-band-7nm-ha-oiii-filter-lxt-200",
         "https://agenaastro.com/optolong-l-extreme-dual-bandpass-light-pollution-reduction-imaging-filter-2.html"
       ],
-      "notes": "Aucune transmission entre Hβ et OIII selon le fabricant."
+      "notes": "Aucune transmission entre Hβ et OIII selon le fabricant. Profil ha-oiii validé sur données réelles (mosaïque de quatre panneaux, composition R/GB version 8), décision de l'utilisateur du 17/12/2026."
     },
     {
       "id": "optolong-l-extreme-f2",

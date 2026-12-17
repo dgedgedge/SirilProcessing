@@ -17,7 +17,7 @@ import sqlite3
 
 SCHEMA_VERSION = 1
 BUSY_TIMEOUT_S = 10.0  # attente d'un verrou détenu par une autre session
-MAX_REVIEW_ROUNDS = 2  # au-delà, l'arbitrage revient à l'utilisateur
+MAX_REVIEW_ROUNDS = 6  # au-delà, l'arbitrage revient à l'utilisateur ; une boucle y revient plus tôt (AGENTS.md)
 MAX_TITLE = 160  # caractères ; garde les synthèses courtes pour les agents
 MAX_BODY = 4000  # caractères ; un message renvoie vers les fichiers
 USER = "user"

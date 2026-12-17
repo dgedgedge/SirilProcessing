@@ -1,6 +1,6 @@
 """Catalogue des filtres multibandes et résolution du filtre de chaque session.
 
-Met en œuvre les exigences FIL-01 à FIL-05 et FIL-08 de
+Met en œuvre les exigences SPEC-FIL-001 à SPEC-FIL-005 et SPEC-FIL-008 de
 ``docs/specifications/SPEC-002_FILTRES_MULTIBANDES.md`` :
 
 - le catalogue ``multiband_filters.json`` décrit les filtres (fabricant, nom,
@@ -11,7 +11,7 @@ Met en œuvre les exigences FIL-01 à FIL-05 et FIL-08 de
 - la résolution, faite avant tout calcul, retient la déclaration la plus proche
   de la session et refuse un ``--filter`` qui la contredit ;
 - les sessions sont regroupées par filtre : chaque groupe est empilé et traité
-  séparément, sans jamais mélanger deux filtres dans un même stack (FIL-08).
+  séparément, sans jamais mélanger deux filtres dans un même stack (SPEC-FIL-008).
 
 Sans aucune déclaration, aucun filtre n'est résolu : le traitement historique
 s'applique. Le mot-clé FITS ``FILTER`` n'est pas lu (pas de sélection implicite).
@@ -294,7 +294,7 @@ class ResolvedFilter:
         return self.filter.profile
 
     def summary(self) -> dict[str, object]:
-        """Résumé JSON pour les rapports et les empreintes de cache (FIL-09)."""
+        """Résumé JSON pour les rapports et les empreintes de cache (SPEC-FIL-009)."""
         profile = self.profile
         return {
             "filter": self.filter.id,
@@ -343,12 +343,13 @@ def resolve_filters(
     catalog: FilterCatalog,
     cli_filter: str | None = None,
 ) -> dict[Path, ResolvedFilter | None]:
-    """Résout le filtre de chaque session avant tout calcul (FIL-03, FIL-08).
+    """Résout le filtre de chaque session avant tout calcul (SPEC-FIL-003, SPEC-FIL-008).
 
     Ordre de priorité : ``--filter`` ; ``filter.txt`` de la session ; celui du
     panneau (mosaïque, si distinct de la session) ; celui de l'objet. Une
-    déclaration locale remplace celle des niveaux supérieurs. ``--filter`` ne
-    doit contredire aucune déclaration applicable. Des sessions d'un même
+    déclaration locale remplace celle des niveaux supérieurs, qui sont tout de
+    même lus : un fichier invalide est signalé à tout niveau. ``--filter`` ne
+    doit contredire, pour aucune session, la déclaration retenue. Des sessions d'un même
     panneau peuvent avoir des filtres différents : ``group_sessions`` les
     sépare ensuite.
 
@@ -399,7 +400,10 @@ def resolve_filters(
         levels.append(Path(root))
         for session in sessions:
             chain = [Path(session)] + [level for level in levels if level != Path(session)]
-            local = next(((item, path) for item, path in map(declaration, chain) if item), (None, None))
+            # Tous les niveaux sont lus : un filter.txt invalide reste signalé
+            # même quand une déclaration plus proche l'emporte (SPEC-FIL-003).
+            levels_read = [declaration(directory) for directory in chain]
+            local = next(((item, path) for item, path in levels_read if item), (None, None))
             item, path = local
             if cli_filter is not None:
                 if item is not None and forced is not None and item.id != forced.id:
@@ -442,7 +446,7 @@ class FilterGroup:
 def group_sessions(
     sessions: Sequence[Path], resolved: Mapping[Path, ResolvedFilter | None],
 ) -> list[FilterGroup]:
-    """Regroupe les sessions par filtre résolu (FIL-08).
+    """Regroupe les sessions par filtre résolu (SPEC-FIL-008).
 
     Deux sessions ne partagent un groupe, donc un stack, que si elles ont le
     même filtre, ou aucun. Les groupes suivent l'ordre de leur première
@@ -464,14 +468,18 @@ def group_sessions(
 
 
 STACK_SETTING_KEY = "multiband_filter"
-"""Clé des réglages d'empilement décrivant le filtre du groupe (FIL-09)."""
+"""Clé des réglages d'empilement décrivant le filtre du groupe (SPEC-FIL-009)."""
 
 
-R_GB_COMPOSITION_VERSION = 4
+R_GB_COMPOSITION_VERSION = 8
 """Version de la composition R/GB, à incrémenter quand le recalage des
 composantes change : elle invalide les stacks R/GB en cache (version 4 :
 photosites R recalés comme Siril, puis plan rouge réaligné sur les étoiles
-du plan bleu-vert après l'empilement)."""
+du plan bleu-vert après l'empilement ; version 5 : mesure de ce décalage à
+fenêtres proportionnelles à la FWHM ; version 6 : réponse des photosites B
+ramenée à celle des G dans la composante bleu-verte ; version 7 : bruit des
+sites B égalisé sur celui des G ; version 8 : composante bleu-verte tirée
+des seuls photosites G, sans correction B/G)."""
 
 
 def stack_setting(resolved: ResolvedFilter | None) -> dict[str, object] | None:

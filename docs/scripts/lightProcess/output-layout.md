@@ -11,6 +11,12 @@ ou plusieurs sessions, ou au moins deux panneaux avec `--mosaic` (voir
 [la structure d'entrée](SESSIONS.md)). Le nom de l'objet est celui du
 répertoire fourni, ou la valeur de [`--output-name`](OPTIONS.md#nom-de-sortie).
 
+Si les sessions déclarent des [filtres multibandes](MULTIBAND_FILTERS.md)
+différents, chaque groupe de même filtre est un objet distinct, avec sa propre
+racine : `<output>/<objet>_<filtre>/` ou `<output>/<objet>_sans-filtre/`, et
+de même sous `--work-dir`. Chaque racine reçoit ses masters de niveau, son
+stack et son rendu. Avec un seul filtre, ou aucun, le nom est inchangé.
+
 La racine est `<output>/<objet>/`. Si `--output` désigne déjà un dossier portant
 le nom de l'objet, le nom n'est pas ajouté une seconde fois. Les sept dossiers
 de premier niveau sont fixes, sans préfixe d'objet répété :
@@ -126,7 +132,10 @@ reste de l'objet. Le rapport global `01_calibration/calibration.json` référenc
 uniquement les panneaux de cette exécution, leurs sessions, sorties et
 statistiques WCS.
 
-Chaque panneau produit au plus un stack. Les sessions calibrées restent sous
+Chaque panneau produit au plus un stack. Avec un filtre multibande étroit,
+ce stack est un composite HOO, accompagné de deux couches monochromes
+`stack_combined_<composante>.fits` ; seul le composite est transmis à la
+mosaïque et au post-traitement (voir [l’extraction R/GB](filter/stacking/RGB_EXTRACTION.md#6-produits)). Les sessions calibrées restent sous
 son dossier `01_session/<session>/` ; une session unique porte le nom du
 répertoire qui contient `light/`. Une entrée avec une seule pose peut être
 transmise sans empilement supplémentaire ; elle est néanmoins copiée dans

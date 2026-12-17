@@ -1617,3 +1617,33 @@ def test_stack_is_rebuilt_after_a_calibrated_dir_is_set_aside(tmp_path):
     os.utime(stack, (past, past))
     assert LightProcessor._should_rebuild_stack(stack, [kept], [set_aside])
     assert not LightProcessor._should_rebuild_stack(stack, [kept])
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_single_calibrated_frame_fails_when_r_gb_extraction_is_expected(tmp_path, unreadable):
+    """Avec un profil à extraction R/GB, une pose unique n'est pas un composite.
+
+    Couvre la pose unique d'emblée et celle qui reste après le tri des
+    dispositions FITS : aucun empilement, aucun fichier publié, erreur qualifiée.
+    """
+    import lib.drizzle
+
+    source = tmp_path / "a.fits"
+    _write_fits_frame(source, "Light")
+    files = [source]
+    if unreadable:
+        broken = tmp_path / "b.fits"
+        broken.write_text("not a FITS file")
+        files.append(broken)
+    report: dict[str, object] = {}
+    setting = {"strategy": "r-gb-extraction", "components": {"red": "Ha", "blue_green": "OIII"}}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lib.drizzle, "run_stack", Mock(return_value=True))
+        result = SessionStackingProcessor(siril=Mock()).stack_outputs(
+            files, tmp_path / "out", tmp_path / "work", "M33",
+            {"method": "average", "multiband_filter": setting}, stack_report=report)
+        lib.drizzle.run_stack.assert_not_called()
+    assert result is None
+    assert report["extraction_error"] == "single_exposure"
+    if unreadable:
+        assert report["rejected_unreadable_layout"] == 1

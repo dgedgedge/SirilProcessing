@@ -26,12 +26,15 @@ illisibles sont comptés séparément. Si aucun fichier n’est lisible, ce cont
 ne réduit pas les entrées ; la lecture ultérieure peut alors échouer.
 
 Une seule entrée compatible est retournée directement, sans exécuter les
-étapes de mesure, de filtrage ou d’empilement qui suivent.
+étapes de mesure, de filtrage ou d’empilement qui suivent. Avec un profil à
+[extraction R/GB](../filter/stacking/RGB_EXTRACTION.md), l’empilement échoue
+plutôt, sans rapport de stack : seul le journal le signale.
 
 Si une seule pose reste **après** sélection ou contrôle géométrique ultérieur,
 le traitement saute les étapes de séquence et l'empilement. Il publie cette
 pose au chemin attendu, avec dématriçage individuel si elle est CFA, puis
-tente la résolution finale sur cette copie. Voir le
+tente la résolution finale sur cette copie. En extraction R/GB, l’empilement
+échoue à la place. Voir le
 [parcours d'une pose unique](../filter/stacking/SINGLE_EXPOSURE.md).
 
 ## Répertoires et étapes
@@ -121,6 +124,7 @@ Les titres suivent l’ordre du calcul :
 | Analyse et choix du Drizzle | Après la sélection des poses |
 | Vérification de la compatibilité Drizzle | Si l’analyse sélectionne Drizzle |
 | Dématriçage et réalignement CFA | Branche standard avec sources CFA |
+| Extraction R/GB et composition HOO | Filtre déclaré dont le profil à extraction R/GB est activé, à la place du dématriçage |
 | Réalignement robuste | Branche standard avec réalignement robuste actif |
 | Astrométrie des poses sélectionnées | Si `enable_stack_platesolve` est actif, après les sélections |
 | Image unique, empilement ignoré | Une seule pose retenue, avant toute nouvelle étape de séquence |
@@ -129,6 +133,7 @@ Les titres suivent l’ordre du calcul :
 | Empilement final | Après préparation réussie de la séquence finale |
 | Recadrage à la zone couverte par toutes les poses | Après réussite de l'empilement |
 | Résolution astrométrique du stack final | Après réussite de l'empilement, même si l'essai initial est désactivé |
+| Couches des composantes R/GB | Extraction R/GB, après la résolution du stack final |
 | Résolution astrométrique de l’image unique | Après publication d'une pose unique issue de la sélection |
 
 Les étapes optionnelles ou non atteintes après un échec n’affichent pas de
@@ -168,6 +173,15 @@ réduite aux poses indépendantes retenues avant le dématriçage ; les fichiers
 rejetés ne sont donc pas traités, même si Siril ignore les exclusions lors de
 `calibrate`. Le dématriçage utilise au plus quatre threads pour limiter les
 allocations simultanées. Cette limite est locale au processus de cette étape.
+
+Avec un [filtre multibande](../MULTIBAND_FILTERS.md) dont le profil à extraction R/GB est activé, la
+branche d’[extraction R/GB](../filter/stacking/RGB_EXTRACTION.md) remplace le
+dématriçage, avec ou sans Drizzle : `seqextract_HaOIII`, composition des poses
+`hoo_` puis nouvel alignement contrôlé (`04_rgb_extraction` et
+`04_hoo_registration`). Avec Drizzle, l’échelle vaut alors 2. Après la
+résolution du stack, le plan rouge est réaligné sur le bleu-vert et deux
+couches monochromes sont publiées. Le filtre du groupe entre dans les réglages
+mémorisés du stack.
 
 Le réalignement robuste, actif si le réglage Python `robust_realign` n’est pas
 désactivé, applique un premier alignement puis recalcule les transformations

@@ -30,7 +30,8 @@ flowchart TD
     F -->|Non| H["Conserver l’image reçue<br/>retained_input"]
 ```
 
-1. **Mesure** : rondeur et FWHM médianes, séparément pour le champ, le centre et
+1. **Mesure** : rondeur et FWHM médianes (largeur à mi-hauteur du profil
+   lumineux des étoiles, en pixels), séparément pour le champ, le centre et
    les bords, sur des étoiles non saturées et bien ajustées.
 2. **Déclenchement** : étoiles trop allongées, ou nettement plus larges aux bords
    qu’au centre. Trop peu d’étoiles mesurables ne déclenche pas d’essai.

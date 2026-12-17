@@ -212,8 +212,13 @@ converties dans `process/`. La commande dépend des masters disponibles :
 
 En mode `--drizzle off`, la commande contient aussi `-debayer`. En mode `auto`
 ou `force`, cet argument est omis pour conserver le CFA natif jusqu’à la
-décision de stacking. Une calibration RGB en cache peut donc nécessiter une
-reconstruction si les sources sont CFA et que le mode demande le CFA natif.
+décision de stacking. Il l’est aussi, quel que soit le mode Drizzle, pour un
+[filtre multibande](../MULTIBAND_FILTERS.md) dont le profil à extraction R/GB est activé, dont
+l’[extraction R/GB](../filter/stacking/RGB_EXTRACTION.md) exige le CFA natif.
+Une calibration RGB en cache peut donc nécessiter une reconstruction si les
+sources sont CFA et que le mode ou le filtre demande le CFA natif. Le choix
+des darks et des flats ne dépend pas du filtre ; les flats doivent avoir été
+pris avec le même filtre, ce qui n’est pas contrôlé.
 
 Siril refuse `calibrate` sur une séquence d'une seule image. Un groupe d'une
 seule pose est donc calibré par `calibrate_single <séquence>_00001.fits` sur

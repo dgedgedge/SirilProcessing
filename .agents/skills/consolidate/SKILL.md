@@ -19,8 +19,18 @@ Portée : modifications retenues depuis le dernier commit sans préfixe `wip:`.
    « relecture doc », une `review` par catégorie (`add`, `paths` = ces seuls
    fichiers, `text` = objectif et base). Lancer `code-reviewer` et `doc-reviewer`
    en parallèle. Une prélecture locale ne les remplace pas. Les fichiers déjà approuvés et inchangés ne sont pas relus.
+   Si `lib/`, `bin/`, `docs/process/` ou une page de manuel décrivant un
+   traitement change : une `review` `doc` de plus (`paths` = ces fichiers et
+   les pages de `docs/process/` concernées), confiée en parallèle à
+   `process-reviewer` par `.agents/bin/board review-codex <id>` (Codex), lancé
+   en arrière-plan (jusqu'à 20 minutes). Code 3
+   (Codex désactivé, quota épuisé, connexion perdue, réponse invalide) : lancer
+   le sous-agent `process-reviewer`.
 6. Corrections : `update` `open`, réindexer, seconde relecture limitée aux fichiers
-   corrigés. Après le second refus : présenter le désaccord à l'utilisateur.
+   corrigés. Remarques du `process-reviewer` : les confier à `doc-writer`
+   (numéro de la relecture), puis relancer `board review-codex`. Après le
+   sixième refus, ou dès qu'une remarque déjà traitée revient ou qu'une
+   correction en défait une autre : présenter le désaccord à l'utilisateur.
 7. Réindexer, `verify tests-docs --staged`, et `verify tests-impacted --staged` si du
    code a changé depuis ; puis `.agents/bin/board gate standard --staged`. Dérogation
    (`--waive CONDITION="motif"`) seulement sur décision de l'utilisateur ; elle

@@ -164,7 +164,23 @@ Un échec Siril pendant la compilation des masters de l’objet ou d’un pannea
 arrête la commande (code 1). Pour les masters d’une session, seule cette
 session échoue : elle n’utilise pas à la place un dark d’un autre niveau.
 
-## 4. Nommage des sorties
+<a id="filtre-multibande"></a>
+
+## 4. Filtre multibande
+
+Un fichier `filter.txt`, à une seule valeur, peut déclarer le filtre
+multibande utilisé, au niveau d’une session, d’un panneau ou de l’objet ; la
+déclaration la plus proche de la session l’emporte. `--filter` le déclare pour
+toute la commande, sans pouvoir contredire un `filter.txt`. Ce fichier est
+ignoré par la validation de la structure. Les sessions de filtres différents
+(ou sans filtre) ne sont jamais empilées ensemble : chaque groupe de même
+filtre produit sa propre sortie, `<nom>_<filtre>` ou `<nom>_sans-filtre`, et,
+en mosaïque, doit couvrir au moins deux panneaux. Voir
+[les filtres multibandes](MULTIBAND_FILTERS.md).
+
+<a id="4-nommage-des-sorties"></a>
+
+## 5. Nommage des sorties
 
 La racine des résultats est `<output>/<nom>/`, où `<nom>` est la valeur de
 [`--output-name`](OPTIONS.md#nom-de-sortie), par défaut le nom du répertoire
@@ -178,7 +194,13 @@ ne sont plus utilisés ; `--purge-target` les supprime avec le reste des
 arborescences de sortie et de travail de l’objet. Voir
 [le plan des sorties](output-layout.md).
 
-## 5. Exemples
+Avec des sessions de [filtres différents](MULTIBAND_FILTERS.md#filtres-differents),
+`<nom>` reçoit le suffixe du filtre de chaque groupe ; avec un seul filtre, ou
+aucun, il est inchangé.
+
+<a id="5-exemples"></a>
+
+## 6. Exemples
 
 ```bash
 # Objet à une ou plusieurs sessions
@@ -189,6 +211,12 @@ arborescences de sortie et de travail de l’objet. Voir
 
 # Même mosaïque, résultats sous /resultats/M31_complet/
 ./bin/lightProcess.sh /donnees/M31 --mosaic --output /resultats --output-name M31_complet
+
+# Toutes les sessions prises avec un Optolong L-eXtreme
+./bin/lightProcess.sh /donnees/NGC6960 --filter l-extreme
+
+# Filtres pris en charge
+./bin/lightProcess.sh --list-filters
 ```
 
 `--dry-run` valide la structure et annonce les masters prévus sans rien

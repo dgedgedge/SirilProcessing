@@ -115,6 +115,32 @@ Ces profils ne garantissent pas la qualité de l'étalonnage d'un champ
 particulier ni d'une image déjà étirée. La saturation, un mauvais profil ou un nombre
 insuffisant d’étoiles exploitables peuvent dégrader ou empêcher l’étalonnage.
 
+<a id="composite-rgb-des-filtres-etroits"></a>
+
+## Composite R/GB des filtres étroits
+
+Une image dont le mot-clé `FILTER` vaut `HOO` est un composite produit par
+l’[extraction R/GB](../lightProcess/filter/stacking/RGB_EXTRACTION.md) d’un
+filtre multibande étroit (R = composante rouge, G = B = composante
+bleu-verte). SPCC et PCC supposent des bandes larges et imposeraient une
+balance sans fondement : ils ne sont pas appliqués, et Siril n’est pas lancé.
+Les options de méthode et de profils restent validées comme d’habitude.
+
+À la place, le fond est neutralisé par décalage : le fond de chaque plan est
+la médiane après rejet itératif à 3 écarts-types (cinq passes au plus), puis
+chaque plan est abaissé au fond le plus bas. Aucun gain n’est appliqué : le
+rapport d’intensité des composantes reste celui des photosites, non étalonné.
+L’en-tête est conservé, WCS du stack compris ; il n’y a ni nouvelle
+astrométrie ni retournement.
+
+Le rapport contient `method: neutral_background`,
+`skipped_calibration: spcc/pcc`, `reason`, `components` (valeurs de `COMP_R`,
+`COMP_G`, `COMP_B`), `backgrounds`, `offsets` et `gain_balanced: false`. Le
+journal indique les fonds et les décalages.
+
+Sur un champ entièrement nébuleux, la médiane surestime le fond du plan le
+plus nébuleux : le décalage peut alors retirer du signal faible.
+
 ## Orientation et audit
 
 Le post-traitement refait l’astrométrie et autorise Siril à retourner l’image

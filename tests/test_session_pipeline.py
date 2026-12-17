@@ -997,7 +997,7 @@ def test_list_filters_needs_no_input_directory(monkeypatch, capsys):
 
 
 def test_sessions_of_different_filters_are_stacked_separately(tmp_path, pipeline):
-    """FIL-08 : un stack et une sortie par filtre, sessions jamais mélangées."""
+    """SPEC-FIL-008 : un stack et une sortie par filtre, sessions jamais mélangées."""
     _, run, stack, _, calibrated = pipeline
     root, children = make_session(tmp_path, 'field', 3)
     (children[0] / 'filter.txt').write_text('l-pro', encoding='utf-8')

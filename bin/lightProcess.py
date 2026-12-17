@@ -190,9 +190,13 @@ def main() -> int:
     sans activation en simulation, et est libérée même en cas d’exception.
     """
     if "--list-filters" in sys.argv[1:]:
-        # Option autonome : ni répertoire d'entrée, ni traitement (FIL-05).
-        from lib.multiband_filters import FilterCatalog
-        print(FilterCatalog.load().describe())
+        # Option autonome : ni répertoire d'entrée, ni traitement (SPEC-FIL-005).
+        from lib.multiband_filters import FilterCatalog, FilterCatalogError
+        try:
+            print(FilterCatalog.load().describe())
+        except FilterCatalogError as error:
+            print(f"Catalogue des filtres invalide : {error}", file=sys.stderr)
+            return 1
         return 0
     config = Config.from_command_line()
 
@@ -419,7 +423,7 @@ def _process_sessions(
         args.session_filters = session_filters
         return _process_tree(args, config, mosaic_processor, tree, output_base_dir,
                              work_base_dir)
-    # FIL-08 : un filtre par stack ; chaque groupe est un objet de sortie distinct.
+    # SPEC-FIL-008 : un filtre par stack ; chaque groupe est un objet de sortie distinct.
     logging.info(
         "Sessions de %d filtres différents : empilements et sorties séparés (%s)",
         len(groups), ", ".join(group.suffix for group in groups))

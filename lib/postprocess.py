@@ -1377,7 +1377,7 @@ class PhotometricColorCalibrator(processor):
             "output_image": str(output_image),
             "method": "neutral_background",
             "skipped_calibration": "spcc/pcc",
-            "reason": "composite R/GB de filtre étroit (SPEC-002, FIL-07)",
+            "reason": "composite R/GB de filtre étroit (SPEC-002, SPEC-FIL-007)",
             "components": {channel: header.get(f"COMP_{channel}") for channel in "RGB"},
             "backgrounds": backgrounds,
             "offsets": offsets,

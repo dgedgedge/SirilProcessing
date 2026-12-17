@@ -64,12 +64,16 @@ class CodexConfig:
         l'empreinte des tâches.
     max_seconds : float
         Durée maximale d'un appel (s).
+    review_seconds : float
+        Durée maximale d'une relecture confiée à Codex (s), plus longue qu'une
+        prélecture (:mod:`agentboard.review_codex`).
     """
 
     binary: str
     model: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
     max_seconds: float = 300.0
+    review_seconds: float = 1200.0
 
 
 def find_binary() -> str | None:
@@ -111,9 +115,12 @@ def load() -> CodexConfig | None:
             raise ValueError("exécutable codex introuvable : renseigner [codex] binary")
         config = CodexConfig(binary=binary, model=str(data.get("model", "")),
                              extra=dict(data.get("extra", {})),
-                             max_seconds=float(data.get("max_seconds", 300)))
-        if not (math.isfinite(config.max_seconds) and config.max_seconds > 0):
-            raise ValueError("max_seconds doit être positif et fini")
+                             max_seconds=float(data.get("max_seconds", 300)),
+                             review_seconds=float(data.get("review_seconds", 1200)))
+        for name in ("max_seconds", "review_seconds"):
+            value = getattr(config, name)
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError(f"{name} doit être positif et fini")
         refused = sorted(set(config.extra) - set(EXTRA_KEYS))
         if refused:
             raise ValueError(f"extra n'admet que {', '.join(EXTRA_KEYS)} : {', '.join(refused)}")

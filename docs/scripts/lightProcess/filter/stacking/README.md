@@ -33,6 +33,10 @@ la référence de qualité et la résolution du stack final.
 Le [recadrage à la zone couverte](COVERAGE_CROP.md) retire du stack les bords
 vides laissés par la correction des distorsions, avant sa résolution finale.
 
+L'[extraction R/GB](RGB_EXTRACTION.md) remplace le dématriçage pour un
+filtre multibande étroit : composantes rouge et bleu-verte, composite HOO,
+réalignement du plan rouge et couches monochromes.
+
 Le [parcours d'une pose unique](SINGLE_EXPOSURE.md) explique le passage direct
 aux traitements suivants lorsqu'une seule image survit à la sélection.
 

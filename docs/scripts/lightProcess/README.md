@@ -25,6 +25,7 @@ parcours. lightProcess exécute les étapes
 - [Index HTML des résultats et régénération](html-reports.md).
 - [Critères et audit de la registration Sirilpy](filter/stacking/IMAGE_SELECTION.md#audit-de-la-registration-avec-sirilpy).
 - [Structure d’entrée](SESSIONS.md) : objet, panneaux, sessions et calibration par niveau.
+- [Filtres multibandes](MULTIBAND_FILTERS.md) : déclaration, catalogue et sessions de filtres différents.
 
 <a id="options-et-configuration"></a>
 
@@ -79,8 +80,9 @@ dans cet ordre :
 1. [Découverte, regroupement et calibration](treatments/CALIBRATION.md), avec les master darks compilés à chaque niveau (session, panneau, objet) avant la bibliothèque.
 2. [Filtrage et stacking](filter/stacking/README.md), dont la
    [sélection des images](filter/stacking/IMAGE_SELECTION.md), les
-   [profils stellaires](filter/stacking/STELLAR_PROFILE_FILTER.md) et le
-   [Drizzle](filter/stacking/DRIZZLE_SPECIFICATION.md).
+   [profils stellaires](filter/stacking/STELLAR_PROFILE_FILTER.md), le
+   [Drizzle](filter/stacking/DRIZZLE_SPECIFICATION.md) et
+   l’[extraction R/GB](filter/stacking/RGB_EXTRACTION.md) des filtres étroits.
 3. [Alignement et empilement final](treatments/STACKING.md).
 4. [Sorties, reprise et journaux](treatments/OUTPUTS.md).
 5. [Mosaïque optionnelle](MOSAIC.md).

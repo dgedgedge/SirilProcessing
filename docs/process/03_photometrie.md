@@ -47,6 +47,9 @@ Référence : [astrométrie, SPCC et orientation](../scripts/postProcess/photome
 ## 3. Cas particuliers
 
 - **Image monochrome** : l’étalonnage des couleurs doit être désactivé.
+- **Composite d’un filtre multibande étroit** (`FILTER = HOO`) : SPCC n’est
+  pas appliqué ; le fond des trois plans est seulement égalisé, sans nouvelle
+  astrométrie. Voir [le composite R/GB](../scripts/postProcess/photometry.md#composite-rgb-des-filtres-etroits).
 - **Sous-étape désactivée** : l’image est transmise telle quelle à la suivante.
 - **Échec du gradient, de l’astrométrie ou de l’étalonnage** : le
   post-traitement s’arrête.
