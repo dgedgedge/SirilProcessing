@@ -251,7 +251,7 @@ Les moteurs Siril organisent leur calcul en [phases d’exécution indépendante
 
 Le [rendu final AutoGHS](auto-ghs.md) termine cette séquence par défaut.
 Voir aussi son [moteur et ses histogrammes](auto-ghs-algorithm.md) et le
-[traitement séparé des étoiles](star-rendering.md). Le mode expérimental
+[traitement séparé des étoiles](star-rendering.md). Le mode
 [champ stellaire](star-field.md) rend un amas sans nébulosité sans séparation.
 En mode `auto`, une
 saturation mémoire CUDA dans le moteur GHS autorise une reprise CPU unique,
@@ -851,11 +851,12 @@ modifier les FITS. `--no-restoration-previews` désactive ces exports.
 [Rapports synthétiques et audits détaillés de restauration](restoration-reports.md) :
 organisation du JSON global, accès aux mesures complètes et compatibilité.
 
-Par défaut, l'[arrêt anticipé](restoration.md#restoration-early-stop) de la
+Par défaut, la [recherche réduite](restoration.md#restoration-early-stop) de la
 restauration évalue d'abord GraXpert seul : s'il atteint le score
 `--restoration-early-stop-score` (0,32), seules ses suites de netteté Siril et
-Richardson-Lucy sont essayées ; sinon Cosmic Clarity débruitage seul a la même
-possibilité, puis toutes les chaînes sont évaluées.
+Richardson-Lucy sont essayées. Sinon, les autres débruitages seuls sont évalués
+et seules les suites du meilleur sont essayées, ou les nettetés seules si aucun
+n'est accepté avec un score strictement positif.
 `--no-restoration-early-stop` évalue toujours toutes les chaînes.
 
 [Déconvolution Siril et Richardson-Lucy amorti](deconvolution.md) : PSF des
@@ -865,7 +866,7 @@ contrôles d'acceptation et options `--deconvolution-…`.
 [Apparence des étoiles](stellar-appearance.md) : objectif non bloquant de 30 %
 de candidats visibles, taille apparente, gradient et jupe mesurés sans traitement local.
 
-[Champ stellaire](star-field.md) (expérimental) : amas sans nébulosité rendu
+[Champ stellaire](star-field.md) : amas sans nébulosité rendu
 sans séparation, par un point noir commun et une seule courbe asinh globale ;
 critères de détection, gardes, sorties de `03_star_field/` et limites.
 

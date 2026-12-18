@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, TextIO
 
+from lib.restoration_early_stop import RestorationEarlyStop
+
 
 READ_CHUNK_CHARACTERS = 1024 * 1024
 MAX_READ_CHUNK_CHARACTERS = 16 * READ_CHUNK_CHARACTERS
@@ -319,14 +321,10 @@ def export(rows: list[dict[str, object]], output: Path) -> tuple[Path, Path]:
     early_notices = {}
     for row in rows:
         early = mapping(row.get('early_stop'))
-        if early.get('triggered'):
+        if notice := RestorationEarlyStop.describe(early):
             early_notices[row['rapport']] = (
                 '<p><strong>' + html.escape(display(row['objet']))
-                + ' : arrêt anticipé.</strong> '
-                + html.escape(display(early.get('evaluated_variant_count')))
-                + ' variantes évaluées sur '
-                + html.escape(display(early.get('planned_variant_count')))
-                + ' ; les autres variantes n’ont pas été exécutées.</p>'
+                + ' : arrêt anticipé.</strong> ' + html.escape(notice) + '</p>'
             )
     parts = ['<!doctype html><html lang="fr"><meta charset="utf-8">',
              '<title>Comparatif des restaurations</title><style>',

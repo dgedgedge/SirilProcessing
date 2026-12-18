@@ -65,7 +65,9 @@ Référence : [annotation finale](../scripts/postProcess/annotations.md).
 `postprocess.json` réunit les résultats de toutes les étapes exécutées et
 `postprocess_resume.json` ce qui permet de vérifier une reprise. Avec
 `--color-only`, le traitement recommence à la couleur à partir des couches
-existantes de 06.
+existantes de 06. Après un rendu champ stellaire, sans couches, cette reprise
+s’arrête avant tout calcul : relancer sans `--color-only`
+([détail](../scripts/postProcess/star-field.md#7-absence-de-couleur-finale)).
 
 Références : [pipeline commun](../scripts/postProcess/pipeline.md),
 [durées des traitements](../scripts/postProcess/timings.md).

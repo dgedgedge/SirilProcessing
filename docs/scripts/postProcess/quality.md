@@ -28,7 +28,7 @@ Les méthodes et fonctions historiques délèguent maintenant à ces processeurs
 - `lib/restoration_chains.py` : `RestorationChainProcessor`, compétition finale
   des chaînes, active par défaut, avec conservation de l’identité et cache par appel.
 - `lib/restoration_early_stop.py` : `RestorationEarlyStop`, ordre du plan et
-  [arrêt anticipé](restoration.md#restoration-early-stop).
+  [recherche réduite](restoration.md#restoration-early-stop).
 
 Le gradient interne reste RBF par défaut, avec ses options historiques ; le
 polynomial conserve son critère R² / nombre de coefficients. Il n’y a pas de
@@ -327,9 +327,10 @@ débruitages seuls, trois nettetés seules et neuf associations.
 Sans Richardson-Lucy (`--no-deconvolution-rl`), on retrouve 12 et 18 chaînes.
 Les activations `--disable-denoise` / `--disable-deconvolution` sont respectées.
 Il n’existe pas de plafond de candidats ni de classement préalable top-N.
-Par défaut, l'[arrêt anticipé](restoration.md#restoration-early-stop) peut
-toutefois interrompre la recherche après GraXpert seul, à défaut Cosmic Clarity
-seul, et leurs suites de netteté.
+Par défaut, la [recherche réduite](restoration.md#restoration-early-stop) limite
+toutefois l'évaluation : suites de GraXpert seul s'il atteint le seuil, sinon
+autres débruitages seuls puis suites du meilleur d'entre eux (nettetés seules si
+aucun n'est accepté avec un score strictement positif).
 
 Chaque opération passe ses contrôles locaux. Chaque chaîne admissible est
 ensuite réévaluée contre l’image commune : les gains stellaires et de bruit ne

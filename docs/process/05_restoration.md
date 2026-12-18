@@ -62,11 +62,12 @@ débruitage suivi d’une netteté. L’ordre inverse est une option. Un résult
 commun à plusieurs chaînes n’est calculé qu’une fois. Un moteur absent est
 signalé et les autres continuent.
 
-Par défaut, la recherche commence par GraXpert seul. S'il obtient un score
-suffisant, seules ses suites de netteté Siril et Richardson-Lucy sont encore
-essayées ; sinon Cosmic Clarity débruitage seul a la même possibilité, puis
-toutes les chaînes sont essayées. Voir
-[l'arrêt anticipé](../scripts/postProcess/restoration.md#restoration-early-stop).
+Par défaut, la recherche commence par les débruitages seuls, GraXpert en tête.
+Si GraXpert seul obtient un score suffisant, seules ses suites de netteté
+Siril et Richardson-Lucy sont encore essayées. Sinon, seules les suites du
+meilleur débruitage seul sont essayées, ou les nettetés seules si aucun
+débruitage seul n'est accepté avec un score strictement positif. Voir
+[la recherche réduite](../scripts/postProcess/restoration.md#restoration-early-stop).
 
 ### 3.3. Contrôles
 

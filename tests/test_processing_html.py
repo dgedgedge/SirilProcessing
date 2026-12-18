@@ -843,3 +843,17 @@ def test_restoration_child_tables_share_style_without_changing_other_stages(resu
     assert 'quality-criteria.html#noise' in local
     assert 'class="quality-legend"' in local
     assert child.read_text() == other.read_text() == data
+
+
+def test_restoration_early_stop_notice_gives_the_reason() -> None:
+    """L'index de restauration annonce le motif d'une recherche réduite."""
+    early = dict(triggered=True, reason='no_denoiser_accepted', preferred_denoiser=None,
+                 assessments=[dict(preferred='denoise:graxpert', preferred_score=None)],
+                 evaluated_variant_count=7, planned_variant_count=16,
+                 skipped_variant_count=9)
+    payload = {'variants': [{'chain': [], 'status': 'reference'}], 'early_stop': early}
+    html = ProcessingHtmlReport._restoration_view(payload)
+    assert 'Arrêt anticipé :' in html and 'aucun débruitage seul accepté' in html
+    assert '9 variantes non exécutées' in html
+    early['triggered'] = False
+    assert 'Arrêt anticipé' not in ProcessingHtmlReport._restoration_view(payload)

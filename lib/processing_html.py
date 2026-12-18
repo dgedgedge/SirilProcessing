@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
+from lib.restoration_early_stop import RestorationEarlyStop
+
 
 class ProcessingHtmlReport:
     """Publie une navigation hiérarchique hors ligne sur des résultats existants.
@@ -879,13 +881,9 @@ class ProcessingHtmlReport:
             fields_by_criterion[name] = ['value', 'threshold', *(['blocking'] if blocking else []), 'status']
         early = payload.get('early_stop')
         early = early if isinstance(early, dict) else {}
-        early_notice = ''
-        if early.get('triggered'):
-            early_notice = ('<p><strong>Arrêt anticipé : qualité suffisante.</strong> '
-                            + escape(str(early.get('evaluated_variant_count')))
-                            + ' variantes évaluées sur '
-                            + escape(str(early.get('planned_variant_count')))
-                            + ' ; les autres variantes n’ont pas été exécutées.</p>')
+        notice = RestorationEarlyStop.describe(early)
+        early_notice = ('<p><strong>Arrêt anticipé :</strong> ' + escape(notice) + '</p>'
+                        if notice else '')
         parts = ['<section><h3>Choix de la chaîne</h3><p>' + escape(label) + '</p>',
                  early_notice,
                  cls._ranking_view(payload), '<h4>Décision et contrôles par combinaison</h4>',

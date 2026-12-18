@@ -108,7 +108,7 @@ def test_all_chains_are_evaluated_and_intermediates_cached(
 
     monkeypatch.setattr(RestorationComparisonProcessor, "engines", classmethod(engines))
     monkeypatch.setattr(RestorationChainProcessor, "_final_evaluation", final)
-    args = argparse.Namespace(restoration_reverse_order=reverse)
+    args = argparse.Namespace(restoration_reverse_order=reverse, restoration_early_stop=False)
     result = RestorationChainProcessor().post_process(
         source, report, args
     )
@@ -315,7 +315,8 @@ def test_identity_remains_selectable(
     monkeypatch.setattr(
         RestorationComparisonProcessor, "engines", classmethod(lambda cls, args: [])
     )
-    result = RestorationChainProcessor().post_process(source, tmp_path / "report.json")
+    result = RestorationChainProcessor().post_process(
+        source, tmp_path / "report.json", argparse.Namespace(restoration_early_stop=False))
     assert result["output_image"] == str(source)
     assert result["selected_chain"] == []
     assert result["operation_count"] == 0
@@ -323,7 +324,8 @@ def test_identity_remains_selectable(
     legacy = work / "001"
     legacy.mkdir()
     (legacy / "obsolete.fits").write_bytes(b"obsolete")
-    result = RestorationChainProcessor().post_process(source, tmp_path / "report.json")
+    result = RestorationChainProcessor().post_process(
+        source, tmp_path / "report.json", argparse.Namespace(restoration_early_stop=False))
     assert not legacy.exists()
     assert Path(result["quality_preview_path"]).parent == work / "00_mask_origine"
     assert source.is_file()
@@ -494,7 +496,8 @@ def test_local_and_global_exclusions_keep_child_audit_and_summary(
             criteria={"rings": dict(status="FAIL", value=0.12, threshold=0.1)},
         ),
     )
-    result = RestorationChainProcessor().post_process(source, tmp_path / "report.json")
+    result = RestorationChainProcessor().post_process(
+        source, tmp_path / "report.json", argparse.Namespace(restoration_early_stop=False))
     assert len(result["variants"]) == 6 and result["operation_count"] == len(calls) == 3
     assert result["selected_chain"] == []
     assert result["operations"][1]["criteria"]["roundness"]["value"] == 0.03

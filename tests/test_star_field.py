@@ -1,4 +1,4 @@
-"""Mode expérimental champ stellaire : détection d'un amas seul et courbe globale unique."""
+"""Mode champ stellaire : détection d'un amas seul et courbe globale unique."""
 
 import argparse
 import json
