@@ -239,35 +239,51 @@ référencés par `audit_path` : voir
 
 <a id="restoration-early-stop"></a>
 
-## Arrêt anticipé après un débruitage seul
+## Recherche réduite guidée par les débruitages seuls
 
 `RestorationEarlyStop` (`lib/restoration_early_stop.py`) réordonne le plan
-des chaînes et peut l'interrompre. Il est actif par défaut ;
+des chaînes et le réduit après deux décisions. Il est actif par défaut ;
 `--no-restoration-early-stop` évalue toutes les chaînes prévues.
 
-Deux débruitages peuvent déclencher l'arrêt, dans cet ordre : GraXpert, puis
-Cosmic Clarity. Le déroulement est le suivant :
+Le plan commence par la référence inchangée, puis les débruitages seuls,
+GraXpert en tête, les autres dans l'ordre du plan (Cosmic Clarity, Siril).
+Le déroulement est le suivant :
 
-1. La référence inchangée est évaluée, puis **GraXpert seul**.
-2. Si GraXpert seul est accepté par ses contrôles locaux et finaux avec un
-   `selection_score` au moins égal à `--restoration-early-stop-score`
-   (0,32 par défaut), ses suites débruitage → netteté sont évaluées :
-   netteté Siril d'abord, puis les autres nettetés dans l'ordre du plan
-   (Richardson-Lucy). La recherche s'arrête ensuite, même si ces suites sont
-   rejetées. Sans netteté disponible, elle s'arrête aussitôt.
-3. Sinon (rejet, erreur, score absent ou sous le seuil), les variantes
-   restantes sont réordonnées pour **Cosmic Clarity débruitage seul**, qui
-   suit la même règle avec ses propres suites.
-4. Si aucun des deux n'atteint le seuil, toutes les variantes restantes sont
-   évaluées : autres débruitages, nettetés seules et toutes les associations,
-   y compris celles de GraXpert et de Cosmic Clarity.
+1. **Raccourci GraXpert.** Si GraXpert seul est accepté par ses contrôles
+   locaux et finaux avec un `selection_score` au moins égal à
+   `--restoration-early-stop-score` (0,32 par défaut), seules ses suites
+   débruitage → netteté sont évaluées : netteté Siril d'abord, puis les autres
+   nettetés dans l'ordre du plan (Richardson-Lucy). La recherche s'arrête
+   ensuite, même si ces suites sont rejetées. Sans netteté disponible, elle
+   s'arrête aussitôt. Les autres débruitages seuls ne sont pas évalués.
+2. **Sélection du meilleur débruitage seul.** Sinon (rejet, erreur, score
+   absent ou sous le seuil), les autres débruitages seuls sont évalués. Le
+   meilleur d'entre eux, GraXpert compris, est celui qui est accepté avec le
+   `selection_score` le plus élevé, strictement positif ; à égalité, GraXpert
+   est gardé. Seules ses suites sont ensuite évaluées :
+   - ce débruitage suivi de chaque netteté, Siril d'abord, netteté Cosmic
+     Clarity comprise ;
+   - avec `--restoration-reverse-order`, chaque netteté suivie de ce débruitage.
 
-La netteté Cosmic Clarity n'est jamais une suite du raccourci : son gain de
-FWHM peut retirer une part notable du flux stellaire. Elle
-reste essayée dans la recherche complète, où le critère
+   Les associations des autres débruitages et les nettetés seules ne sont pas
+   exécutées.
+3. **Aucun débruitage seul accepté.** Seules les nettetés seules sont
+   évaluées, puis la recherche s'arrête.
+
+La netteté Cosmic Clarity n'est pas une suite du raccourci : son gain de FWHM
+peut retirer une part notable du flux stellaire. Elle est essayée après la
+sélection, où le critère
 [`stellar_flux_loss`](deconvolution.md#contrôles-dacceptation) la juge.
 Un débruiteur absent du plan (GraXpert sans poids locaux, moteur désactivé)
-est sauté ; sans aucun des deux, le plan n'est pas modifié.
+est sauté ; sans GraXpert, la recherche commence directement par la
+sélection. Sans aucun débruitage seul dans le plan, celui-ci n'est pas modifié.
+
+Exemple, avec trois débruitages et trois nettetés (16 variantes) : GraXpert
+seul obtient 0,25, sous le seuil ; Cosmic Clarity seul est rejeté par ses
+contrôles locaux et Siril seul obtient 0,20. GraXpert reste le meilleur
+débruitage seul : seules les chaînes GraXpert → Siril, GraXpert → Cosmic
+Clarity et GraXpert → Richardson-Lucy sont encore évaluées, soit 7 variantes
+sur 16 avec la référence et les trois débruitages seuls.
 
 Le choix final reste le meilleur score strictement positif parmi les
 variantes **évaluées** ; les variantes non exécutées ne sont pas des rejets et
@@ -281,10 +297,16 @@ intégration longue, peu bruitée, l'abaisse sans qu'une autre chaîne fasse
 mieux, d'où un seuil proche de cette borne. Il n'est pas validé au-delà ; une image où une autre chaîne
 dépasserait nettement GraXpert seul peut être tranchée sans l'avoir essayée.
 
+La sélection suppose qu'une netteté gagne surtout après le débruitage seul le
+mieux noté. Cette hypothèse n'est pas validée : une association d'un
+débruitage moins bien noté, ou une netteté seule, pourrait dépasser les
+chaînes évaluées sans avoir été essayée. La recherche complète
+(`--no-restoration-early-stop`) reste la référence pour le vérifier.
+
 | Option | Défaut | Rôle |
 |---|---|---|
-| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Raccourci ci-dessus, ou recherche complète |
-| `--restoration-early-stop-score` | `0.32` | Score minimal du débruitage seul, nombre fini strictement positif |
+| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Recherche réduite ci-dessus, ou recherche complète |
+| `--restoration-early-stop-score` | `0.32` | Score minimal de GraXpert seul pour le raccourci, nombre fini strictement positif |
 
 Les anciens seuils de gain FWHM et de gain de bruit de l'arrêt anticipé
 n'existent plus ; leurs clés mémorisées (`restoration_early_stop_fwhm_gain`,
@@ -294,22 +316,29 @@ Le rapport global contient le champ `early_stop` :
 
 | Champ | Contenu |
 |---|---|
-| `enabled`, `triggered` | Raccourci actif ; recherche effectivement interrompue |
-| `preferred_denoiser` | Débruitage seul en cours d'évaluation ou retenu (`denoise:graxpert`, `denoise:cosmic_clarity`), `null` sans candidat |
-| `minimum_score` | Seuil appliqué |
-| `follow_up_chains` | Suites prévues de ce débruitage, par exemple `["denoise:graxpert", "sharpen:siril"]` |
-| `assessments` | Un verdict par débruitage seul évalué : `preferred`, `preferred_score` (`null` si rejet, erreur ou score non fini), `minimum_score`, `eligible` ; `assessment` reprend le dernier |
+| `enabled`, `triggered` | Recherche réduite active ; variantes effectivement non exécutées |
+| `preferred_denoiser` | `denoise:graxpert` pendant le raccourci, puis débruitage seul retenu (`denoise:<moteur>`) ; `null` sans GraXpert avant la sélection ou si aucun débruitage seul n'est accepté |
+| `minimum_score` | Seuil appliqué au raccourci |
+| `follow_up_chains` | Suites prévues du raccourci, puis variantes retenues après la décision, par exemple `["denoise:graxpert", "sharpen:siril"]` |
+| `assessments` | Un verdict par débruitage seul évalué : `preferred`, `preferred_score` (`null` si rejet, erreur ou score non fini) ; `minimum_score` et `eligible` pour GraXpert dans le raccourci, `null` pour les autres ; `assessment` reprend le dernier |
 | `planned_variant_count`, `evaluated_variant_count`, `skipped_variant_count` | Variantes prévues, évaluées et non exécutées |
-| `reason` | `graxpert_score_reached`, `cosmic_clarity_score_reached`, `full_search_required`, `preferred_chain_unavailable` ou `disabled` ; `pending` dans le rapport écrit pendant l’exécution, avant la décision |
+| `reason` | `graxpert_score_reached`, `best_denoiser_selected`, `no_denoiser_accepted`, `preferred_chain_unavailable` (aucun débruitage seul dans le plan) ou `disabled` ; `pending` dans le rapport écrit pendant l'exécution, avant la décision |
 
-Le journal annonce le score de chaque débruitage seul face au seuil, le
-passage au débruitage suivant et le nombre de variantes non exécutées. La
+Les rapports antérieurs peuvent contenir les motifs `cosmic_clarity_score_reached`
+(raccourci Cosmic Clarity) et `full_search_required` (recherche complète après
+échec des raccourcis), qui ne sont plus produits.
+
+Le journal annonce le score de chaque débruitage seul, face au seuil pour
+GraXpert, le débruitage retenu et le nombre de variantes non exécutées. La
 synthèse texte, l'index HTML et le
-[comparateur](../compareRestoration/README.md) signalent un classement partiel.
+[comparateur](../compareRestoration/README.md) en donnent le motif et
+signalent un classement partiel.
 
 Aberration Remover ne fait plus partie de ce raccourci : il possède sa
 [propre étape conditionnelle](aberration-stage.md), avant la restauration.
 
 Vérification : `tests/test_restoration_early_stop.py` couvre le plan, les
-suites, le passage à Cosmic Clarity, la validation du seuil et la priorité
-CLI/JSON, avec des moteurs simulés. Le seuil n'est pas validé par ces tests.
+suites du raccourci, la sélection du meilleur débruitage seul (égalité, rejet,
+score nul), le cas sans débruitage accepté, la validation du seuil et la
+priorité CLI/JSON, avec des moteurs simulés. Ni le seuil ni l'hypothèse de
+sélection ne sont validés par ces tests.

@@ -96,5 +96,6 @@ Les détails bruts restent dans les rapports sources.
 [Chaînes de restauration](../postProcess/restoration.md)
 
 Les rapports issus d'un arrêt anticipé de restauration sont signalés dans le
-HTML, avec le nombre de variantes évaluées et prévues. Seuls les essais
+HTML, avec le motif de l'arrêt et le nombre de variantes évaluées, prévues et
+non exécutées. Seuls les essais
 réellement exécutés ont des lignes : les autres ne sont pas des rejets.

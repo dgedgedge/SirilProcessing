@@ -851,11 +851,12 @@ modifier les FITS. `--no-restoration-previews` désactive ces exports.
 [Rapports synthétiques et audits détaillés de restauration](restoration-reports.md) :
 organisation du JSON global, accès aux mesures complètes et compatibilité.
 
-Par défaut, l'[arrêt anticipé](restoration.md#restoration-early-stop) de la
+Par défaut, la [recherche réduite](restoration.md#restoration-early-stop) de la
 restauration évalue d'abord GraXpert seul : s'il atteint le score
 `--restoration-early-stop-score` (0,32), seules ses suites de netteté Siril et
-Richardson-Lucy sont essayées ; sinon Cosmic Clarity débruitage seul a la même
-possibilité, puis toutes les chaînes sont évaluées.
+Richardson-Lucy sont essayées. Sinon, les autres débruitages seuls sont évalués
+et seules les suites du meilleur sont essayées, ou les nettetés seules si aucun
+n'est accepté.
 `--no-restoration-early-stop` évalue toujours toutes les chaînes.
 
 [Déconvolution Siril et Richardson-Lucy amorti](deconvolution.md) : PSF des

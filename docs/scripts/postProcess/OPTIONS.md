@@ -257,8 +257,8 @@ Voir [sélection et limites de mesure](stellar-appearance.md).
 
 | Option | Défaut | Rôle |
 |---|---|---|
-| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Arrêt après GraXpert seul, à défaut Cosmic Clarity seul, s'il atteint le seuil, après ses suites de netteté ; [politique](restoration.md#restoration-early-stop) |
-| `--restoration-early-stop-score` | `0.32` | Score de sélection du débruitage seul à atteindre, nombre fini > 0 |
+| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Recherche réduite : suites de GraXpert seul s'il atteint le seuil, sinon du meilleur débruitage seul, ou nettetés seules si aucun n'est accepté ; [politique](restoration.md#restoration-early-stop) |
+| `--restoration-early-stop-score` | `0.32` | Score de sélection de GraXpert seul à atteindre pour le raccourci, nombre fini > 0 |
 
 Les anciens seuils de gain FWHM et de gain de bruit de l'arrêt anticipé
 n'existent plus ; leurs clés mémorisées (`restoration_early_stop_fwhm_gain`,

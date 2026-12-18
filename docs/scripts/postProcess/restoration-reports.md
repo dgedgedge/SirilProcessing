@@ -85,13 +85,14 @@ du mode de comparaison séparée par étape. Pour obtenir des rapports compacts,
 il faut relancer la restauration avec la nouvelle version ; une reprise limitée
 à AutoGHS conserve le rapport de restauration existant.
 
-Le champ `early_stop` décrit l'[arrêt anticipé](restoration.md#restoration-early-stop) :
-débruitage seul évalué (`preferred_denoiser`), seuil (`minimum_score`), suites
-prévues (`follow_up_chains`), verdict de chaque débruitage seul
+Le champ `early_stop` décrit la [recherche réduite](restoration.md#restoration-early-stop) :
+débruitage seul du raccourci ou retenu (`preferred_denoiser`), seuil du raccourci
+(`minimum_score`), suites prévues puis retenues (`follow_up_chains`), verdict de chaque débruitage seul
 (`assessments`), motif (`reason`) et nombres de variantes prévues, évaluées et
 non exécutées. Seules les variantes exécutées sont publiées. La synthèse texte
-(« ARRÊT ANTICIPÉ : GraXpert seul atteint le seuil de score… ») et l'index
-précisent ce caractère partiel du classement.
+(« ARRÊT ANTICIPÉ : GraXpert seul atteint le seuil de score… » ou « ARRÊT
+ANTICIPÉ : raccourci GraXpert non atteint ; meilleur débruitage seul… ») et
+l'index en donnent le motif et précisent ce caractère partiel du classement.
 
 Les critères locaux et finaux d'une netteté exposent `stellar_flux_loss`
 (PASS, FAIL ou UNKNOWN, variation médiane la plus basse des canaux et perte
