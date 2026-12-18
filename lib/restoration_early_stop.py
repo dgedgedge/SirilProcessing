@@ -50,6 +50,7 @@ class RestorationEarlyStop(ParameterizedComponent):
     # Nettetés exclues des suites du raccourci (essayées après sélection).
     SHORTCUT_SKIPPED_SHARPENERS = ('sharpen:cosmic_clarity',)
     DEFAULT_SCORE = 0.32
+    # Noms lisibles des moteurs, aussi utilisés par le journal des chaînes.
     LABELS = {'graxpert': 'GraXpert', 'cosmic_clarity': 'Cosmic Clarity', 'siril': 'Siril',
               'richardson_lucy': 'Richardson-Lucy', 'aberration_remover': 'Aberration Remover'}
 
@@ -192,20 +193,30 @@ class RestorationEarlyStop(ParameterizedComponent):
 
     @classmethod
     def describe(cls, early: Mapping[str, JSONValue]) -> str | None:
-        """Phrase française décrivant une recherche interrompue, None sinon."""
+        """Phrase française décrivant une recherche interrompue, None sinon.
+
+        La sélection est précédée de « raccourci GraXpert non atteint » si
+        GraXpert seul a été évalué (``assessments``), de « sans GraXpert seul »
+        sinon. Les anciens motifs de raccourci (cosmic_clarity_score_reached)
+        sont décrits comme un seuil atteint.
+        """
         if not early.get('triggered'):
             return None
         reason = str(early.get('reason') or '')
         denoiser = early.get('preferred_denoiser')
         label = cls.label(denoiser if isinstance(denoiser, str) else cls.SHORTCUT_DENOISER)
+        assessments = early.get('assessments')
+        shortcut_tried = isinstance(assessments, list) and any(
+            isinstance(item, Mapping) and item.get('preferred') == cls.SHORTCUT_DENOISER
+            for item in assessments)
+        prefix = 'raccourci GraXpert non atteint' if shortcut_tried else 'sans GraXpert seul'
         if reason == 'best_denoiser_selected':
-            text = (f'raccourci GraXpert non atteint ; meilleur débruitage seul : {label}, '
+            text = (f'{prefix} ; meilleur débruitage seul : {label}, '
                     'seules ses suites sont évaluées')
         elif reason == 'no_denoiser_accepted':
-            text = ('raccourci GraXpert non atteint, aucun débruitage seul accepté ; '
+            text = (f'{prefix}, aucun débruitage seul accepté avec un score positif ; '
                     'seules les nettetés seules sont évaluées')
         else:
-            # Raccourci, y compris l'ancien motif cosmic_clarity_score_reached.
             text = f'{label} seul atteint le seuil de score'
         return (f"{text} ; {early.get('evaluated_variant_count')} variantes évaluées sur "
                 f"{early.get('planned_variant_count')} ; "

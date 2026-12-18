@@ -236,7 +236,7 @@ class AutoGHSFinalRenderer(processor):
         header: fits.Header, background: np.ndarray, positive: np.ndarray,
         args: argparse.Namespace,
     ) -> JSONReport:
-        """Décide du rendu champ stellaire selon --star-field (expérimental).
+        """Décide du rendu champ stellaire selon --star-field.
 
         off : jamais ; force : toujours, détection publiée pour information ;
         auto : si detect_star_field retient le champ. En mode auto, une mesure
@@ -441,7 +441,7 @@ class AutoGHSFinalRenderer(processor):
                     "status": status, "render_mode": "star_field",
                     "targets_achieved": render["limit_met"],
                     "unmet_targets": [] if render["limit_met"] else ["star_field_guards"],
-                    "algorithm": "AutoGHS v1; experimental star-field global asinh",
+                    "algorithm": "AutoGHS v1; star-field global asinh",
                     "image_path": str(source), "source_sha256": self.sha256(source),
                     "input_preparation": input_preparation,
                     "input_linear": True, "output_linear": False,

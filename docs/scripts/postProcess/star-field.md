@@ -1,11 +1,11 @@
-# Champ stellaire (expérimental)
+# Champ stellaire
 
 [postProcess](README.md) › [AutoGHS](auto-ghs.md) › Champ stellaire
 
-**Mode expérimental.** Ses seuils proviennent d’un seul lot de neuf cibles et
-son rendu n’a été contrôlé que sur un amas globulaire (voir
-[validité et limites](#validite-et-limites)). Il ne doit pas être considéré
-comme validé au-delà de ce cas.
+Ses seuils proviennent d’un seul lot de neuf cibles. Son rendu a été jugé
+stable et correct sur l’amas globulaire de ce lot, au fil de plusieurs
+versions et relances ; il n’a pas été éprouvé sur d’autres amas (voir
+[validité et limites](#validite-et-limites)).
 
 ## 1. Rôle
 
@@ -244,9 +244,11 @@ précédent en couches.
 ## 8. Validité et limites
 
 - Les seuils par défaut ont été réglés empiriquement sur un petit nombre
-  d’images, dont un seul amas globulaire. Le critère des amas ouverts n’a pas
-  été éprouvé sur des données réelles, et les gardes du rendu ne sont pas
-  confirmées au-delà.
+  d’images, dont un seul amas globulaire. Sur cet amas, la détection et le
+  rendu sont restés stables et jugés corrects par l’utilisateur au fil de
+  plusieurs versions et relances de la chaîne. Le critère des amas ouverts n’a
+  pas été éprouvé sur des données réelles, et les gardes du rendu ne sont pas
+  confirmées sur d’autres amas.
 - La détection dépend d’un WCS valide et du catalogue OpenNGC livré. Une
   nébulosité ou une galaxie absente du catalogue n’est repérée que par la queue
   du fond.

@@ -328,8 +328,9 @@ Sans Richardson-Lucy (`--no-deconvolution-rl`), on retrouve 12 et 18 chaînes.
 Les activations `--disable-denoise` / `--disable-deconvolution` sont respectées.
 Il n’existe pas de plafond de candidats ni de classement préalable top-N.
 Par défaut, la [recherche réduite](restoration.md#restoration-early-stop) limite
-toutefois l'évaluation aux débruitages seuls puis aux suites de GraXpert seul
-ou du meilleur débruitage seul (nettetés seules si aucun n'est accepté).
+toutefois l'évaluation : suites de GraXpert seul s'il atteint le seuil, sinon
+autres débruitages seuls puis suites du meilleur d'entre eux (nettetés seules si
+aucun n'est accepté avec un score strictement positif).
 
 Chaque opération passe ses contrôles locaux. Chaque chaîne admissible est
 ensuite réévaluée contre l’image commune : les gains stellaires et de bruit ne

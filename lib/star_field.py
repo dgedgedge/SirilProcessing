@@ -1,4 +1,4 @@
-"""Mode expérimental « champ stellaire » : amas sans nébulosité, rendu sans séparation.
+"""Mode « champ stellaire » : amas sans nébulosité, rendu sans séparation.
 
 Un amas stellaire sans nébuleuse ni grande galaxie dans le champ n'a pas de
 fond diffus à traiter séparément : la séparation StarNet laisse le cœur non
@@ -291,7 +291,7 @@ class StarFieldRenderer(ParameterizedComponent):
 
     @classmethod
     def get_prefix(cls) -> str:
-        """Identifie le rendu expérimental des champs stellaires."""
+        """Identifie le rendu des champs stellaires."""
         return 'star_field'
 
     @classmethod
@@ -299,7 +299,7 @@ class StarFieldRenderer(ParameterizedComponent):
         """Déclare le mode, les seuils de détection et les gardes du rendu."""
         parser.add_argument(
             '--star-field', choices=('auto', 'off', 'force'), default=cls.default_mode,
-            help=('Expérimental. auto : amas sans nébulosité rendu sans séparation '
+            help=('auto : amas sans nébulosité rendu sans séparation '
                   'par une courbe globale ; off : toujours en couches ; force : '
                   'toujours sans séparation (défaut auto)'))
         parser.add_argument(

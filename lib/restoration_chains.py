@@ -461,10 +461,7 @@ class RestorationChainProcessor(processor):
             ),
         )
         operation_labels = {"denoise": "Débruitage", "sharpen": "Netteté"}
-        engine_labels = {
-            "siril": "Siril", "cosmic_clarity": "Cosmic Clarity", "graxpert": "GraXpert",
-            "aberration_remover": "Aberration Remover", "richardson_lucy": "Richardson-Lucy",
-        }
+        engine_labels = RestorationEarlyStop.LABELS
         logging.info(
             "Comparaison des chaînes complètes : %d variantes ; contrôles locaux puis finaux sur %s ; ordre inverse=%s",
             len(variants),
@@ -749,9 +746,10 @@ class RestorationChainProcessor(processor):
                     )
                 elif shortcut:
                     logging.info(
-                        "Restauration — %s seul (%s) sous le seuil %.4f ; "
-                        "évaluation des autres débruitages seuls",
+                        "Restauration — %s seul (%s) sous le seuil %.4f ; %s",
                         label, score_text, verdict['minimum_score'],
+                        "évaluation des autres débruitages seuls"
+                        if index < selection_index else "sélection du débruitage",
                     )
                 else:
                     logging.info("Restauration — %s seul : score %s", label, score_text)

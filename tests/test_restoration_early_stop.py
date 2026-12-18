@@ -250,3 +250,32 @@ def test_search_reduced_by_denoisers_alone(
         assert not early['triggered'] and early['skipped_variant_count'] == 0
         assert len(evaluated) == early['planned_variant_count']
         assert early['reason'] == 'disabled' and output == 27
+
+
+@pytest.mark.parametrize(('early', 'expected'), [
+    (dict(triggered=False, reason='disabled'), None),
+    (dict(triggered=True, reason='graxpert_score_reached',
+          preferred_denoiser='denoise:graxpert'), 'GraXpert seul atteint le seuil'),
+    # Rapports antérieurs : ancien raccourci Cosmic Clarity, puis sans débruitage nommé.
+    (dict(triggered=True, reason='cosmic_clarity_score_reached',
+          preferred_denoiser='denoise:cosmic_clarity'), 'Cosmic Clarity seul atteint le seuil'),
+    (dict(triggered=True), 'GraXpert seul atteint le seuil'),
+    (dict(triggered=True, reason='best_denoiser_selected', preferred_denoiser='denoise:siril',
+          assessments=[dict(preferred='denoise:graxpert'), dict(preferred='denoise:siril')]),
+     'raccourci GraXpert non atteint ; meilleur débruitage seul : Siril'),
+    (dict(triggered=True, reason='best_denoiser_selected', preferred_denoiser='denoise:siril',
+          assessments=[dict(preferred='denoise:siril')]),
+     'sans GraXpert seul ; meilleur débruitage seul : Siril'),
+    (dict(triggered=True, reason='no_denoiser_accepted', preferred_denoiser=None,
+          assessments=[dict(preferred='denoise:graxpert')]),
+     'raccourci GraXpert non atteint, aucun débruitage seul accepté avec un score positif'),
+])
+def test_describe_names_the_reason(early: JSONReport, expected: str | None) -> None:
+    """Le motif de l'arrêt est décrit, y compris sans GraXpert et pour les anciens rapports."""
+    early = dict(early, evaluated_variant_count=4, planned_variant_count=16,
+                 skipped_variant_count=12)
+    text = Policy.describe(early)
+    if expected is None:
+        assert text is None
+    else:
+        assert text.startswith(expected) and '12 variantes non exécutées' in text

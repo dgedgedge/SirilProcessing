@@ -226,7 +226,7 @@ Voir la [méthode et ses limites](star-rendering.md#pre-etirement-adapte-a-limag
 
 <a id="champ-stellaire"></a>
 
-## Champ stellaire (expérimental)
+## Champ stellaire
 
 `--star-field auto` (défaut) rend un amas sans nébulosité sans séparation, par
 un point noir commun et une seule courbe asinh globale, si la détection le
@@ -238,7 +238,7 @@ plus haute qui garde la médiane du ciel rendu ≤ `--star-field-sky-level`
 (0,10), le contraste du cœur ≥ `--star-field-core-contrast` (0,5) fois celui de
 l’entrée et sa fraction saturée ≤ `--star-field-core-saturation` (0,05), en plus
 des gardes d’élargissement de la couche étoiles. Aucune couleur finale n’est
-appliquée à ce rendu. Ces seuils viennent d’un seul lot de cibles ; voir
+appliquée à ce rendu. Ces seuils ont été réglés sur un seul lot de cibles ; voir
 [le champ stellaire](star-field.md), ses critères, ses sorties et ses limites.
 
 ## Objectif de visibilité des étoiles
@@ -257,7 +257,7 @@ Voir [sélection et limites de mesure](stellar-appearance.md).
 
 | Option | Défaut | Rôle |
 |---|---|---|
-| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Recherche réduite : suites de GraXpert seul s'il atteint le seuil, sinon du meilleur débruitage seul, ou nettetés seules si aucun n'est accepté ; [politique](restoration.md#restoration-early-stop) |
+| `--restoration-early-stop` / `--no-restoration-early-stop` | activé | Recherche réduite : suites de GraXpert seul s'il atteint le seuil, sinon du meilleur débruitage seul, ou nettetés seules si aucun n'est accepté avec un score > 0 ; [politique](restoration.md#restoration-early-stop) |
 | `--restoration-early-stop-score` | `0.32` | Score de sélection de GraXpert seul à atteindre pour le raccourci, nombre fini > 0 |
 
 Les anciens seuils de gain FWHM et de gain de bruit de l'arrêt anticipé

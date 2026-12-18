@@ -267,8 +267,8 @@ Le déroulement est le suivant :
 
    Les associations des autres débruitages et les nettetés seules ne sont pas
    exécutées.
-3. **Aucun débruitage seul accepté.** Seules les nettetés seules sont
-   évaluées, puis la recherche s'arrête.
+3. **Aucun débruitage seul accepté avec un score strictement positif.**
+   Seules les nettetés seules sont évaluées, puis la recherche s'arrête.
 
 La netteté Cosmic Clarity n'est pas une suite du raccourci : son gain de FWHM
 peut retirer une part notable du flux stellaire. Elle est essayée après la
@@ -317,7 +317,7 @@ Le rapport global contient le champ `early_stop` :
 | Champ | Contenu |
 |---|---|
 | `enabled`, `triggered` | Recherche réduite active ; variantes effectivement non exécutées |
-| `preferred_denoiser` | `denoise:graxpert` pendant le raccourci, puis débruitage seul retenu (`denoise:<moteur>`) ; `null` sans GraXpert avant la sélection ou si aucun débruitage seul n'est accepté |
+| `preferred_denoiser` | `denoise:graxpert` pendant le raccourci, puis débruitage seul retenu (`denoise:<moteur>`) ; `null` sans GraXpert avant la sélection ou si aucun débruitage seul n'est accepté avec un score strictement positif |
 | `minimum_score` | Seuil appliqué au raccourci |
 | `follow_up_chains` | Suites prévues du raccourci, puis variantes retenues après la décision, par exemple `["denoise:graxpert", "sharpen:siril"]` |
 | `assessments` | Un verdict par débruitage seul évalué : `preferred`, `preferred_score` (`null` si rejet, erreur ou score non fini) ; `minimum_score` et `eligible` pour GraXpert dans le raccourci, `null` pour les autres ; `assessment` reprend le dernier |
