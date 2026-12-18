@@ -107,14 +107,17 @@ retenue ; si aucune ne l’est, l’image reçue est conservée :
 
 L’image est séparée en un fond sans étoiles et une couche d’étoiles. Chacune
 reçoit son propre étirement. Les deux sont ensuite réunies :
-[détail](06_autoghs.md).
+[détail](06_autoghs.md). Exception : un
+[champ stellaire](06_autoghs.md#25-03_star_field-champ-stellaire), amas sans
+fond diffus, est rendu entier par une seule courbe, sans séparation.
 
 ### 2.7. 07_color — couleur, publication et annotation
 
 La couleur du fond étiré est renforcée, puis le fond est réuni aux mêmes
 étoiles. Le résultat est publié à la racine de l’objet, avec une copie annotée.
 Le répertoire conserve aussi le bilan de tout le post-traitement :
-[détail](07_color.md).
+[détail](07_color.md). Après un rendu champ stellaire, aucune couleur n’est
+appliquée : ce rendu est publié et annoté tel quel.
 
 <a id="principes"></a>
 
@@ -122,7 +125,8 @@ Le répertoire conserve aussi le bilan de tout le post-traitement :
 
 - **Une image transmise à la fois.** De l’étape 03 à l’étape 05, chaque
   traitement reçoit l’image retenue par le précédent. L’étape 06 transmet à
-  la couleur deux couches, le fond et les étoiles.
+  la couleur deux couches, le fond et les étoiles, ou une seule image rendue
+  pour un [champ stellaire](06_autoghs.md#25-03_star_field-champ-stellaire).
 - **Conserver plutôt que dégrader.** Les étapes 04 et 05 produisent des
   candidats, puis les contrôlent. Un candidat rejeté n’est pas transmis : l’image
   reçue continue. Une mesure impossible n’est pas considérée comme réussie.

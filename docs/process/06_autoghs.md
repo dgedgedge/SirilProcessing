@@ -105,7 +105,9 @@ l’impose, l’image entière est rendue **sans séparation** : un point noir c
 aux trois couleurs, puis une seule courbe appliquée à tous les pixels. StarNet
 sert alors seulement à la détection ; `03_ghs_stars`, `03_ghs_starless` et
 `04_recomposition` ne sont pas produits et l’étape 07 n’applique pas de
-couleur. Ses seuils ont été réglés sur un seul lot de cibles.
+couleur. Ses seuils ont été réglés sur un seul lot de cibles, dont un seul amas
+globulaire, sur lequel le rendu est resté stable ; les amas ouverts n’ont pas
+été éprouvés sur des données réelles.
 
 Référence : [champ stellaire](../scripts/postProcess/star-field.md).
 
