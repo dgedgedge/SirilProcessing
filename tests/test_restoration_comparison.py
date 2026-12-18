@@ -177,5 +177,5 @@ def test_early_stop_notice_without_fake_rejections(report: Path, tmp_path: Path)
     text = page.read_text()
     assert text.count(' : arrêt anticipé.') == 1
     assert '2 variantes évaluées sur 16' in text
-    assert 'les autres variantes n’ont pas été exécutées' in text
+    assert '14 variantes non exécutées' in text
     assert len(rows) == 3

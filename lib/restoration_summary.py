@@ -8,6 +8,7 @@ import logging
 import math
 from pathlib import Path
 
+from lib.restoration_early_stop import RestorationEarlyStop
 from lib.type_defs import JSONReport, JSONValue
 
 
@@ -537,17 +538,8 @@ class RestorationSummary:
                 "Pas de classement global des chaînes. Activer --restoration-compare-chains pour les comparer."
             )
         early = cls._mapping(result.get('early_stop'))
-        if early.get('triggered'):
-            denoiser = str(early.get('preferred_denoiser') or 'denoise:graxpert')
-            label = {'denoise:graxpert': 'GraXpert',
-                     'denoise:cosmic_clarity': 'Cosmic Clarity'}.get(denoiser, denoiser)
-            lines.append(
-                f"ARRÊT ANTICIPÉ : {label} seul atteint le seuil de score ; "
-                f"{early.get('evaluated_variant_count')} variantes évaluées sur "
-                f"{early.get('planned_variant_count')} ; "
-                f"{early.get('skipped_variant_count')} variantes non exécutées. "
-                "Le meilleur résultat des variantes non exécutées est inconnu."
-            )
+        if notice := RestorationEarlyStop.describe(early):
+            lines.append(f"ARRÊT ANTICIPÉ : {notice}")
         lines.append(
             "Paramètres configurés (les critères des moteurs indiquent leurs seuils effectifs) :"
         )

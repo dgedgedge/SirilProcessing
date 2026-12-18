@@ -81,8 +81,8 @@ class RestorationChainProcessor(processor):
         précéder un débruitage, mais jamais être associé à une autre netteté.
         L'ordre inverse concerne uniquement les autres moteurs de netteté.
         Les moteurs seuls et l'identité sont planifiés sur la même référence.
-        post_process peut réordonner puis interrompre ce plan après
-        GraXpert seul (RestorationEarlyStop).
+        post_process peut réordonner puis réduire ce plan après les
+        débruitages seuls (RestorationEarlyStop).
         """
         from lib.denoising import NoiseReductionProcessor
         from lib.deconvolution import DeconvolutionProcessor
@@ -357,11 +357,10 @@ class RestorationChainProcessor(processor):
         échecs et moteurs indisponibles ne produisent aucun résultat artificiel.
         Les moteurs n’ajoutent aucun niveau 001.
 
-        Par défaut AR → GraXpert est essayé avant les autres chaînes. Si tous
-        ses critères finaux sont PASS, avec un gain médian de FWHM > 30 % et
-        de bruit utile > 35 %, les autres essais ne sont pas lancés. Sinon le
-        plan complet continue avec le même cache. Les variantes non exécutées
-        sont comptées dans early_stop, jamais présentées comme rejetées.
+        Par défaut, RestorationEarlyStop évalue d’abord les débruitages seuls
+        puis seulement les suites retenues (raccourci GraXpert ou meilleur
+        débruitage seul). Les variantes non exécutées sont comptées dans
+        early_stop, jamais présentées comme rejetées.
 
         Les contrôles finaux sont sous verification_finale dans le dossier
         producteur, avec comptes rendus texte locaux et finaux. La synthèse
@@ -443,20 +442,21 @@ class RestorationChainProcessor(processor):
         best = 0.0
         variants = self.variants(args)
         early_enabled = getattr(args, "restoration_early_stop", True)
-        decision_index = follow_index = stop_index = denoiser = None
+        shortcut_index = selection_index = stop_index = None
+        shortcut_denoiser = RestorationEarlyStop.SHORTCUT_DENOISER
         if early_enabled:
-            variants, decision_index, follow_index, denoiser = RestorationEarlyStop.plan(variants)
+            variants, shortcut_index, selection_index = RestorationEarlyStop.plan(variants)
         result['early_stop'] = dict(
             enabled=early_enabled, triggered=False,
-            preferred_denoiser=denoiser,
+            preferred_denoiser=shortcut_denoiser if shortcut_index is not None else None,
             minimum_score=RestorationEarlyStop.threshold(args),
             follow_up_chains=[list(RestorationEarlyStop.names(chain)) for chain in
-                              RestorationEarlyStop.follow_ups(variants, denoiser)]
-            if decision_index is not None else [],
+                              RestorationEarlyStop.follow_ups(variants, shortcut_denoiser)]
+            if shortcut_index is not None else [],
             assessments=[],
             planned_variant_count=len(variants), evaluated_variant_count=0,
             skipped_variant_count=0,
-            reason='pending' if decision_index is not None else (
+            reason='pending' if selection_index is not None else (
                 'preferred_chain_unavailable' if early_enabled else 'disabled'
             ),
         )
@@ -472,8 +472,8 @@ class RestorationChainProcessor(processor):
             getattr(args, "restoration_reverse_order", False),
         )
         index = -1
-        # Boucle sur index : un échec du débruitage prioritaire réordonne les
-        # variantes restantes pour le débruitage suivant (RestorationEarlyStop).
+        # Boucle sur index : après GraXpert seul ou le dernier débruitage seul,
+        # RestorationEarlyStop choisit les variantes restantes à évaluer.
         while (index := index + 1) < len(variants):
             chain = variants[index]
             current, steps, rejected = source, [], None
@@ -724,52 +724,64 @@ class RestorationChainProcessor(processor):
             result["variants"].append(RestorationReportStorage.summary(variant))
             early_stop = result['early_stop']
             early_stop['evaluated_variant_count'] = len(result['variants'])
-            if index == decision_index:
-                verdict = RestorationEarlyStop.assess(variant, denoiser, args)
+            evaluated_denoiser = (
+                RestorationEarlyStop.denoiser_alone(chain)
+                if selection_index is not None and index <= selection_index else None
+            )
+            if evaluated_denoiser:
+                shortcut = index == shortcut_index
+                verdict = RestorationEarlyStop.assess(
+                    variant, evaluated_denoiser, args, shortcut=shortcut)
                 early_stop['assessment'] = verdict
                 early_stop['assessments'].append(verdict)
                 score = verdict['preferred_score']
                 score_text = 'non mesuré' if score is None else f'{score:.4f}'
-                label = engine_labels.get(denoiser.split(':', 1)[1], denoiser)
-                if verdict['eligible']:
-                    stop_index = follow_index if follow_index is not None else index
-                    early_stop['reason'] = f"{denoiser.split(':', 1)[1]}_score_reached"
+                label = RestorationEarlyStop.label(evaluated_denoiser)
+                chosen = None
+                if shortcut and verdict['eligible']:
+                    chosen = RestorationEarlyStop.follow_ups(
+                        variants[index + 1:], shortcut_denoiser)
+                    early_stop['reason'] = 'graxpert_score_reached'
                     logging.info(
                         "Restauration — %s seul atteint le seuil (%s ≥ %.4f) ; %s",
                         label, score_text, verdict['minimum_score'],
-                        "essais débruitage → netteté puis arrêt"
-                        if follow_index is not None else "arrêt",
+                        "essais débruitage → netteté puis arrêt" if chosen else "arrêt",
+                    )
+                elif shortcut:
+                    logging.info(
+                        "Restauration — %s seul (%s) sous le seuil %.4f ; "
+                        "évaluation des autres débruitages seuls",
+                        label, score_text, verdict['minimum_score'],
                     )
                 else:
-                    remaining, decision, follow, following = RestorationEarlyStop.plan(
-                        variants[index + 1:], after=denoiser)
-                    if decision is None:
-                        early_stop['reason'] = 'full_search_required'
-                        logging.info(
-                            "Restauration — poursuite de tous les essais : %s seul "
-                            "(%s) sous le seuil %.4f", label, score_text,
-                            verdict['minimum_score'],
-                        )
-                    else:
-                        variants = variants[:index + 1] + remaining
-                        decision_index = index + 1 + decision
-                        follow_index = None if follow is None else index + 1 + follow
-                        denoiser = following
-                        early_stop.update(
-                            preferred_denoiser=denoiser,
-                            follow_up_chains=[
-                                list(RestorationEarlyStop.names(item)) for item in
-                                RestorationEarlyStop.follow_ups(remaining, denoiser)],
-                        )
-                        logging.info(
-                            "Restauration — %s seul (%s) sous le seuil %.4f ; essai de %s",
-                            label, score_text, verdict['minimum_score'],
-                            engine_labels.get(denoiser.split(':', 1)[1], denoiser),
-                        )
+                    logging.info("Restauration — %s seul : score %s", label, score_text)
+                if chosen is None and index == selection_index:
+                    best_denoiser = RestorationEarlyStop.best(early_stop['assessments'])
+                    chosen = RestorationEarlyStop.selection(
+                        variants[index + 1:], best_denoiser)
+                    early_stop.update(
+                        preferred_denoiser=best_denoiser,
+                        reason='best_denoiser_selected' if best_denoiser
+                        else 'no_denoiser_accepted',
+                    )
+                    logging.info(
+                        "Restauration — %s ; %d variantes retenues puis arrêt",
+                        f"meilleur débruitage seul : "
+                        f"{RestorationEarlyStop.label(best_denoiser)}, essai de ses suites"
+                        if best_denoiser else
+                        "aucun débruitage seul accepté, essai des nettetés seules",
+                        len(chosen),
+                    )
+                if chosen is not None:
+                    variants = variants[:index + 1] + RestorationEarlyStop.reorder(
+                        variants[index + 1:], chosen)
+                    stop_index, selection_index = index + len(chosen), None
+                    early_stop['follow_up_chains'] = [
+                        list(RestorationEarlyStop.names(item)) for item in chosen]
             stop_now = index == stop_index
             if stop_now:
-                early_stop['triggered'] = True
                 early_stop['skipped_variant_count'] = len(variants) - len(result['variants'])
+                early_stop['triggered'] = early_stop['skipped_variant_count'] > 0
                 logging.info(
                     "Restauration — arrêt anticipé : %d variantes non exécutées",
                     early_stop['skipped_variant_count'],
