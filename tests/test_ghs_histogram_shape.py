@@ -842,3 +842,226 @@ def test_brightest_channel_level_replaces_luminance_without_losing_it() -> None:
     with pytest.raises(ValueError, match='saturée'):
         with_brightest_channel_level(profile, curved_counts(), 2., reference_bins=4096,
                                      minimum_count=10.)
+
+
+def run_object_floor_search(
+    monkeypatch: pytest.MonkeyPatch, minimum: float, progress: tuple[float, ...] = (.1, .3, .6, .8),
+) -> tuple[np.ndarray, np.ndarray, JSONReport]:
+    """Simule quatre rendus : le meilleur score à l'état 1, la visibilité croissante.
+
+    Chaque essai GHS éclaire l'image de 0,02 ; l'état se lit sur la moyenne.
+    Le score de qualité culmine à l'état 1 puis décroît : la recherche de
+    qualité s'y arrête. progress fixe la visibilité de l'objet de chaque état.
+    """
+    from copy import deepcopy
+    import lib.ghs_quartiles as module
+
+    light = np.random.default_rng(3).uniform(.05, .4, (32, 32)).astype('f4')
+    source = np.repeat(light[None], 3, axis=0)
+    mean = float(light.mean())
+    base = piecewise_histogram_profile(curved_counts())
+
+    def stage_of_mean(value: float) -> int:
+        """Retrouve l'état simulé, borné aux quatre états définis."""
+        return min(3, max(0, int(round((value-mean)/.02))))
+
+    def profiles(counts: np.ndarray, *args: object) -> JSONReport:
+        """Garde la forme de référence et note l'état du rendu."""
+        center = float(np.dot(counts, (np.arange(128)+.5)/128)/counts.sum())
+        return dict(deepcopy(base), test_stage=stage_of_mean(center))
+
+    def keep_level(profile: JSONReport, *args: object, **kwargs: object) -> JSONReport:
+        """Conserve le profil simulé, sans mesure du canal le plus lumineux."""
+        return profile
+
+    def parameters(*args: object) -> list[dict[str, float]]:
+        """Une seule courbe : chaque profondeur avance d'un état."""
+        return [dict(D=1., B=5., SP=0., LP=0., HP=1.)]
+
+    def transform(
+        image: np.ndarray, curve: dict[str, float], *args: object, **kwargs: object,
+    ) -> np.ndarray:
+        """Éclaire uniformément jusqu'au dernier état simulé."""
+        return image+np.float32(.02 if stage_of_mean(float(image.mean())) < 3 else 0.)
+
+    real_attach = module.HistogramRenderQuality.attach
+
+    def controlled_grade(*args: object, **kwargs: object) -> JSONReport:
+        """Fixe score et visibilité de l'objet de chaque état simulé."""
+        measured = real_attach(*args, **kwargs)
+        stage = measured['test_stage']
+        quality = measured['render_quality']
+        quality['score'] = [0., 1., .9, .8][stage]
+        quality['object_visibility'] = dict(available=True, progress=progress[stage],
+                                            separation=.1*progress[stage])
+        return measured
+
+    monkeypatch.setattr(module.HistogramRenderQuality, 'attach', staticmethod(controlled_grade))
+    monkeypatch.setattr(module, 'piecewise_histogram_profile', profiles)
+    monkeypatch.setattr(module, 'with_brightest_channel_level', keep_level)
+    monkeypatch.setattr(ShapeGHSProcessor, 'candidate_parameters', staticmethod(parameters))
+    monkeypatch.setattr(ShapeGHSProcessor, 'transform_candidate', staticmethod(transform))
+    monkeypatch.setattr(ShapeGHSProcessor, 'peak_gap_parameters', staticmethod(lambda records: []))
+    monkeypatch.setattr(ShapeGHSProcessor, 'population_sampling', False)
+    args = GHSOptimizer.options(argparse.Namespace(
+        ghs_post_blackpoint='off', ghs_quartile_iterations=6, ghs_quartile_validations=2,
+        ghs_tail_height=0., ghs_shape_branches=1, ghs_quality_object_minimum=minimum,
+    ))
+    output, report = ShapeGHSProcessor().search(source, HistogramAnalyzer(), ComputeBackend('cpu'), args)
+    return source, output, report
+
+
+def test_object_floor_continues_a_dark_render_until_the_minimum_visibility(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sous la visibilité minimale, l'arrêt de qualité est suspendu jusqu'à la cible."""
+    source, output, report = run_object_floor_search(monkeypatch, .75)
+    audit = report['object_visibility_floor']
+    assert audit['status'] == 'target reached'
+    assert audit['achieved'] is True
+    assert audit['initial_progress'] == pytest.approx(.3)
+    assert audit['final_progress'] == pytest.approx(.8)
+    assert audit['depths'] == 2
+    np.testing.assert_allclose(output, source+.06, atol=1e-6)
+    phase = [entry for entry in report['iterations'] if entry.get('objective') == 'object_visibility']
+    assert len(phase) == 2 and all(entry['accepted'] is not None for entry in phase)
+    assert [item['objective'] for item in report['branch_generations'][-2:]] == ['object_visibility']*2
+    assert report['selected_path'][-1]['branch_id'].startswith('v')
+    json.dumps(report, allow_nan=False)
+
+
+def test_object_floor_leaves_renders_already_visible_or_disabled_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Une visibilité déjà suffisante, ou l'exigence à 0, garde le rendu de qualité."""
+    source, output, report = run_object_floor_search(monkeypatch, .25)
+    assert report['object_visibility_floor']['status'] == 'not needed'
+    assert report['object_visibility_floor']['achieved'] is True
+    np.testing.assert_allclose(output, source+.02, atol=1e-6)
+    assert not any(entry.get('objective') for entry in report['iterations'])
+    source, disabled, report = run_object_floor_search(monkeypatch, 0.)
+    assert report['object_visibility_floor']['status'] == 'disabled'
+    np.testing.assert_array_equal(disabled, output)
+
+
+def test_object_floor_reports_an_unmet_minimum_when_visibility_stops_rising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sans gain de visibilité admissible, la phase s'arrête et le signale."""
+    source, output, report = run_object_floor_search(monkeypatch, .75, progress=(.1, .3, .5, .5))
+    audit = report['object_visibility_floor']
+    assert audit['status'] == 'no admissible object visibility gain'
+    assert audit['achieved'] is False
+    assert audit['final_progress'] == pytest.approx(.5)
+    np.testing.assert_allclose(output, source+.04, atol=1e-6)
+    last = report['iterations'][-1]
+    assert last['objective'] == 'object_visibility'
+    assert last['accepted'] is None and last['candidate_count'] == 0
+
+
+@pytest.mark.parametrize('generations,exhausted,status', [
+    (6, False, 'iteration limit'),
+    (2, True, 'full-resolution validation budget exhausted'),
+])
+def test_object_floor_stops_without_depth_left_or_validation_budget(
+    generations: int, exhausted: bool, status: str,
+) -> None:
+    """Sans profondeur restante ou à budget épuisé, le rendu de qualité reste inchangé."""
+    winner = dict(branch_id='b1', steps=[dict(branch_id='b1')], full_profile=dict(
+        render_quality=dict(object_visibility=dict(available=True, progress=.2))))
+    report: JSONReport = dict(iterations=[], branch_generations=[{}]*generations)
+    explored = []
+
+    def explore(*args: object, **kwargs: object) -> tuple[JSONReport, list[JSONReport]]:
+        """Aucun candidat retenu ; le budget de validations est épuisé ou non."""
+        explored.append(kwargs['object_minimum'])
+        return dict(accepted=None, validations=[{}, {}], validation_budget_exhausted=exhausted), []
+
+    args = argparse.Namespace(ghs_quartile_iterations=6, ghs_quartile_validations=2)
+    final, audit = QuartileGHSProcessor.reach_object_minimum(
+        winner, explore, lambda steps: np.zeros((3, 2, 2), 'f4'), report, args, .75)
+    assert final is winner
+    assert audit['status'] == status
+    assert audit['achieved'] is False and audit['depths'] == 0
+    assert audit['final_progress'] == pytest.approx(.2)
+    assert explored == ([] if generations == 6 else [.75])
+    assert len(report['branch_generations']) == (6 if generations == 6 else 3)
+
+
+def test_object_floor_rank_prefers_reached_renders_then_quality() -> None:
+    """Atteindre le minimum prime ; sinon la visibilité, et un rendu non sûr est dernier."""
+    from lib.ghs_render_quality import HistogramRenderQuality
+
+    def graded(progress: float | None, score: float, safe: bool = True) -> JSONReport:
+        """Construit un profil noté minimal pour histogram_selection_key."""
+        visibility = (dict(available=True, progress=progress) if progress is not None
+                      else dict(available=False))
+        return dict(measurable=True, peak=.1 if safe else .5,
+                    shape_preservation=dict(measurable=True, achieved=True),
+                    render_quality=dict(available=True, score=score, object_visibility=visibility))
+
+    rank = HistogramRenderQuality.object_floor_rank
+    assert rank(graded(.8, 1.), .75) > rank(graded(.9, .5), .75)
+    assert rank(graded(.76, .1), .75) > rank(graded(.7, 3.), .75)
+    assert rank(graded(.6, .1), .75) > rank(graded(.4, 3.), .75)
+    assert rank(graded(.1, 0.), .75) > rank(graded(None, 3.), .75)
+    assert rank(graded(.1, 0.), .75) > rank(graded(.9, 3., safe=False), .75)
+    assert HistogramRenderQuality.object_progress(graded(None, 1.)) is None
+    assert HistogramRenderQuality.object_progress(graded(.4, 1.)) == pytest.approx(.4)
+
+
+@pytest.mark.parametrize('extended,candidate_progress,selected,unmet', [
+    (False, .8, 'unchanged', False),
+    (True, .8, 'shape', False),
+    (True, .5, 'shape', True),
+])
+def test_selector_prefers_a_render_prolonged_for_object_visibility(
+    monkeypatch: pytest.MonkeyPatch, extended: bool, candidate_progress: float,
+    selected: str, unmet: bool,
+) -> None:
+    """Après la phase de visibilité, la visibilité prime sur le score de l'entrée."""
+    from lib.ghs_render_quality import HistogramRenderQuality
+
+    source = np.full((3, 32, 32), .1, dtype='f4')
+    candidate_image = np.full_like(source, .2)
+    profile = piecewise_histogram_profile(curved_counts())
+
+    def search(self: ShapeGHSProcessor, *args: object, **kwargs: object) -> tuple[np.ndarray, JSONReport]:
+        """Retourne un rendu prolongé ou non par la phase de visibilité."""
+        floor = dict(depths=1 if extended else 0)
+        return candidate_image, dict(status='applied', iterations=[], object_visibility_floor=floor)
+
+    def evaluate(image: np.ndarray, *args: object) -> JSONReport:
+        """Marque chaque profil pour la notation simulée."""
+        marked = dict(profile, test_name='source' if image is source else 'candidate',
+                      regression_floor={'achieved': True}, tail={'achieved': True})
+        return dict(profile=marked, longest_line=profile, targets_achieved=True,
+                    met_count=4, unmet_targets=[])
+
+    def attach(measured: JSONReport, *args: object, **kwargs: object) -> JSONReport:
+        """Entrée mieux notée mais peu visible ; candidat moins bien noté."""
+        name = measured['test_name']
+        progress = .1 if name == 'source' else candidate_progress
+        return dict(measured, low_light_mode_guard=dict(rejections=[]), render_quality=dict(
+            available=True, score=1. if name == 'source' else .5,
+            object_visibility=dict(available=True, progress=progress)))
+
+    monkeypatch.setattr(ShapeGHSProcessor, 'search', search)
+    monkeypatch.setattr(LogHistogramRenderer, 'assess', staticmethod(evaluate))
+    monkeypatch.setattr(HistogramRenderQuality, 'attach', staticmethod(attach))
+    monkeypatch.setattr(QuartileGHSProcessor, 'diffuse_rejections',
+                        staticmethod(lambda *args, **kwargs: []))
+    options = GHSOptimizer.options(argparse.Namespace(ghs_histogram_model='piecewise'))
+    output, report = LogHistogramRenderer().search(
+        source, HistogramAnalyzer(), ComputeBackend('cpu'), options,
+    )
+    assert report['selected_search'] == selected
+    np.testing.assert_array_equal(output, candidate_image if selected == 'shape' else source)
+    assessment = report['searches']['shape']['assessment']
+    assert ('object_visibility' in assessment['unmet_targets']) is unmet
+    if selected == 'shape':
+        assert report['targets_achieved'] is not unmet
+    else:
+        # L'entrée conservée (visibilité 0,1) répond au même minimum.
+        assert report['unmet_targets'] == ['object_visibility']
+        assert report['targets_achieved'] is False

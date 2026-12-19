@@ -15,6 +15,7 @@ séparés, car ils ne supportent pas le même étirement, puis réunis.
 | | `03_ghs_stars/…_stars_render.fits` : étoiles étirées |
 | | `autoghs.json`, `autoghs.txt` : paramètres, essais et contrôles |
 | | `03_star_field/` : rendu sans séparation d’un amas, à la place de 03 et 04 |
+| | `00_normalisation/` : copie de rendu normalisée, si elle est nécessaire, et son compte rendu |
 
 Quand la couleur finale est active, `render.fits` et `render.jpg` conservent à la
 racine de l’étape le rendu obtenu avant le renforcement des couleurs. Ils
@@ -24,7 +25,8 @@ reprennent aussi le rendu champ stellaire, qui ne reçoit pas de couleur finale.
 
 ```mermaid
 flowchart TD
-    A["Image linéaire avec étoiles"] --> B["01_separation<br/>StarNet"]
+    A["Image linéaire avec étoiles"] --> N["00_normalisation<br/>Échelle commune"]
+    N --> B["01_separation<br/>StarNet"]
     B --> C["Étoiles linéaires"]
     B --> D["Fond linéaire sans étoiles"]
     C --> E["03_ghs_stars<br/>Une courbe globale"]
@@ -38,17 +40,40 @@ Les deux couches portent le même numéro `03` : chacune est étirée à partir 
 sa propre image, sans influencer l’autre. Il n’existe pas de répertoire `02` dans
 l’organisation actuelle.
 
-### 2.1. 01_separation — fond et étoiles
+### 2.1. 00_normalisation — échelle commune du rendu
 
-Si des valeurs sortent de l’intervalle [0, 1], une copie de rendu est ramenée
-dans cet intervalle, avec la même transformation pour les trois couleurs. StarNet
-produit ensuite le fond sans étoiles ; la différence donne les étoiles. Là où
+Avant la séparation, l’image complète, étoiles comprises, est ramenée à une
+échelle fixe : sa plus petite valeur, toutes couleurs confondues, est soustraite,
+puis le résultat est divisé par l’écart entre la plus grande et la plus petite.
+La valeur la plus basse devient 0, la plus haute 1, sans écrêtage. Le décalage et
+le gain sont les mêmes pour les trois couleurs : le gain conserve les rapports
+entre couleurs, le décalage déplace le zéro du fond et modifie un peu ceux des
+signaux faibles.
+
+Cette étape s’applique toujours, y compris à une image déjà comprise dans
+[0, 1] : les étapes suivantes partent ainsi de la même plage, quelle que soit
+celle laissée par la restauration. Seule une image constante, ou dont les
+extrêmes valent déjà 0 et 1, est transmise telle quelle, sans copie. La copie
+normalisée sert au rendu, champ stellaire compris ; le FITS retenu par 05 n’est
+pas modifié. Le décalage, le gain et la position des points noir et blanc sont
+consignés dans le répertoire.
+
+Référence : [normalisation de l’entrée](../scripts/postProcess/auto-ghs.md#prérequis-et-entrée).
+
+<a id="21-01_separation-fond-et-étoiles"></a>
+
+### 2.2. 01_separation — fond et étoiles
+
+StarNet reçoit l’image normalisée et produit le fond sans étoiles ; la
+différence donne les étoiles. Là où
 StarNet a rendu le fond plus lumineux que l’original, le fond est ramené à
 l’original. La somme des deux couches redonne ainsi l’image séparée.
 
 Référence : [séparation](../scripts/postProcess/star-rendering.md).
 
-### 2.2. 03_ghs_stars — étirement des étoiles
+<a id="22-03_ghs_stars-étirement-des-étoiles"></a>
+
+### 2.3. 03_ghs_stars — étirement des étoiles
 
 Une **seule courbe** s’applique à toute la couche : deux pixels de même couleur
 donnent le même résultat, où qu’ils soient. Aucun traitement local, débruitage ou
@@ -60,8 +85,9 @@ Références : [courbe stellaire](../scripts/postProcess/stellar-selection.md),
 [visibilité](../scripts/postProcess/stellar-appearance.md).
 
 <a id="fond"></a>
+<a id="23-03_ghs_starless-étirement-du-fond"></a>
 
-### 2.3. 03_ghs_starless — étirement du fond
+### 2.4. 03_ghs_starless — étirement du fond
 
 Le fond est étiré par une succession de transformations appliquées à toute
 l’image, dans cet ordre :
@@ -78,8 +104,17 @@ l’image, dans cet ordre :
 Un recalage du point noir accompagne les courbes. Les essais sont classés selon
 le contraste du signal faible, le bruit, la forme de l’histogramme et la
 protection des zones brillantes. La référence de forme est fixée après la
-phase 1. Si les objectifs ne sont pas tous atteints, le meilleur essai
-admissible est conservé avec le statut `TARGETS_NOT_REACHED`.
+phase 1. Dans ce classement, la visibilité de l’objet n’est qu’un bonus, et
+deux rendus, l’un clair, l’autre sombre, peuvent obtenir des scores presque
+égaux. Dans le mode par morceaux, utilisé par défaut, la phase 6 vise donc
+une visibilité minimale de l’objet détecté (0,75 sur une échelle de 0 à 1).
+Si le meilleur essai reste en dessous, la recherche continue depuis cet essai,
+sous les mêmes protections, en ne retenant que les courbes qui rendent l’objet
+plus visible
+([visibilité minimale](../scripts/postProcess/ghs-histogram-shape.md#visibilite-minimale)).
+Le mode droite historique ne poursuit pas la recherche sur cet objectif.
+Si les objectifs ne sont pas tous atteints, le meilleur essai admissible est
+conservé avec le statut `TARGETS_NOT_REACHED`.
 
 `histogram_trials/` contient les histogrammes des essais et leur galerie ;
 `starless_zones.png` montre les zones de mesure.
@@ -89,7 +124,9 @@ Références : [moteur GHS](../scripts/postProcess/auto-ghs-algorithm.md),
 [point noir](../scripts/postProcess/ghs-blackpoint.md),
 [structures faibles](../scripts/postProcess/ghs-weak-structures.md).
 
-### 2.4. 04_recomposition — réunion des couches
+<a id="24-04_recomposition-réunion-des-couches"></a>
+
+### 2.5. 04_recomposition — réunion des couches
 
 Les étoiles sont ajoutées au fond par une fusion « screen », qui garde le résultat
 dans [0, 1]. Une petite marge est réservée sur le fond. La couleur et la largeur
@@ -97,7 +134,9 @@ des étoiles sont contrôlées après la fusion.
 
 Référence : [recomposition](../scripts/postProcess/star-rendering.md#deux-recompositions-screen-contrôlées).
 
-### 2.5. 03_star_field — champ stellaire
+<a id="25-03_star_field-champ-stellaire"></a>
+
+### 2.6. 03_star_field — champ stellaire
 
 Un amas sans nébuleuse ni grande galaxie n’a pas de fond diffus à étirer à
 part. Si le catalogue et les mesures du fond le reconnaissent, ou si l’option

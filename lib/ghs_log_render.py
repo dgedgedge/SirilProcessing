@@ -36,7 +36,7 @@ from lib.ghs_histogram_shape import (
 from lib.processor import processor
 from lib.ghs_diagnostics import HistogramDiagnostics
 from lib.ghs_render_quality import (
-    DEFAULT_OBJECT_TARGET, HistogramRenderQuality, SATURATION_LEVEL,
+    DEFAULT_OBJECT_MINIMUM, DEFAULT_OBJECT_TARGET, HistogramRenderQuality, SATURATION_LEVEL,
 )
 from lib.star_separation import validate_rgb
 from lib.type_defs import JSONReport
@@ -190,6 +190,7 @@ class ShapeGHSProcessor(PopulationGHSProcessor):
         'ghs_shape_peak_shift', 'ghs_tail_channel',
         'ghs_post_blackpoint', 'ghs_shape_branches',
         'ghs_quality_cnr_floor', 'ghs_quality_tail_bonus', 'ghs_quality_object_target',
+        'ghs_quality_object_minimum',
         'ghs_shape_ratio_tolerance', 'ghs_shape_shoulder_advance', 'ghs_shape_terminal_weight',
     }
 
@@ -374,6 +375,7 @@ class LogHistogramRenderer(processor):
                 raise ValueError('Étoiles et fond de géométries différentes')
         before = self.assess(original, args, cpu_stars, headroom)
         piecewise = getattr(args, 'ghs_histogram_model', 'piecewise') == 'piecewise'
+        object_minimum = getattr(args, 'ghs_quality_object_minimum', DEFAULT_OBJECT_MINIMUM)
         shape_reference, shape_reference_role = None, None
         if piecewise:
             shape_reference, shape_reference_role = self.usable_shape_reference(
@@ -421,6 +423,12 @@ class LogHistogramRenderer(processor):
                 object_target=getattr(args, 'ghs_quality_object_target', DEFAULT_OBJECT_TARGET),
                 composite_before=fusion_baseline, composite_after=fusion_baseline,
             )
+            # L'entrée conservée telle quelle répond au même minimum de visibilité
+            # que les rendus des moteurs : sinon son statut serait SUCCESS.
+            progress = HistogramRenderQuality.object_progress(before['profile'])
+            if object_minimum > 0 and progress is not None and progress < object_minimum:
+                before['targets_achieved'] = False
+                before['unmet_targets'].append('object_visibility')
         best_image, best_name, best_assessment = original, 'unchanged', before
         best_report: JSONReport = dict(status='no admissible improvement', iterations=[],
                                       before=before['profile'], after=before['profile'])
@@ -478,6 +486,12 @@ class LogHistogramRenderer(processor):
                 )
                 if not assessment['profile']['render_quality']['available']:
                     shape_rejections.append('unmeasurable render quality')
+                # La visibilité minimale de l'objet est un objectif, pas un rejet :
+                # un rendu qui la manque reste comparable à l'entrée inchangée.
+                progress = HistogramRenderQuality.object_progress(assessment['profile'])
+                if object_minimum > 0 and progress is not None and progress < object_minimum:
+                    assessment['targets_achieved'] = False
+                    assessment['unmet_targets'].append('object_visibility')
             rejections = QuartileGHSProcessor.diffuse_rejections(
                 baseline, measured, allow_weak_preservation=piecewise)
             if piecewise:
@@ -493,7 +507,13 @@ class LogHistogramRenderer(processor):
                 name, assessment['targets_achieved'], assessment['longest_line']['line_span'],
                 ', '.join(rejections) if rejections else 'aucun',
             )
-            if not rejections and self.ranking(assessment) > self.ranking(best_assessment):
+            # Après une phase de visibilité, le rendu prolongé est comparé à
+            # l'entrée sur ce même objectif, puis sur la qualité (object_floor_rank).
+            floor_phase = report.get('object_visibility_floor', {}).get('depths', 0) > 0
+            better = (HistogramRenderQuality.object_floor_rank(assessment['profile'], object_minimum)
+                      > HistogramRenderQuality.object_floor_rank(best_assessment['profile'], object_minimum)
+                      if floor_phase else self.ranking(assessment) > self.ranking(best_assessment))
+            if not rejections and better:
                 best_image, best_name = image, name
                 best_assessment, best_report = assessment, report
         result = dict(best_report)

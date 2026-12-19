@@ -256,6 +256,7 @@ astronomique.
 | `--compute-backend` | `auto` | Politique commune de postProcess ; NumPy/CuPy pour le GHS |
 | `--ghs-quality-reference-weight` | `1` | Poids du niveau à 0,8 dans le score, de 0 à 10 |
 | `--ghs-quality-object-target` | `0.1` | Séparation visée entre l'objet détecté et le ciel, en intensité, de 0 à 1 ; 0 mesure le diffus global ; [score](ghs-histogram-shape.md#score-de-rendu) |
+| `--ghs-quality-object-minimum` | `0.75` | Visibilité minimale de l'objet détecté exigée du rendu `piecewise`, de 0 à 1, relative à `--ghs-quality-object-target` ; 0 désactive ; [visibilité minimale](ghs-histogram-shape.md#visibilite-minimale) |
 | `--ghs-shape-shoulder-advance` | `0.15` | Avance maximale de l’épaulement sur [0,1] |
 | `--ghs-shape-ratio-tolerance` | `0.5` | Facteur toléré 1+t entre les ratios de pentes voisins |
 | `--ghs-shape-terminal-weight` | `0.2` | Poids réduit du raidissement du dernier segment |
@@ -374,6 +375,9 @@ et un WARNING. Le meilleur rendu admissible est conservé et le pipeline
 continue. Le profil commence dès la sortie du pic principal, sans sauter une bosse.
 En mode `piecewise`, le score de qualité peut préférer une image dont les
 niveaux lumineux restent incomplets ; les écarts sont consignés séparément.
+La [visibilité minimale de l'objet](ghs-histogram-shape.md#visibilite-minimale)
+fait exception : sous ce minimum, la recherche continue sur ce seul objectif,
+et un minimum manqué figure dans `unmet_targets` (`object_visibility`).
 Voir [les critères par morceaux](ghs-histogram-shape.md) et le
 [mode droite historique](ghs-quartiles.md).
 Une entrée sans aucune transformation conserve `NO_IMPROVEMENT`, avec ses

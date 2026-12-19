@@ -22,6 +22,11 @@ DEFAULT_REFERENCE_WEIGHT = 1.
 # l'objet détecté au-dessus du ciel. Heuristique de rendu, sans valeur photométrique.
 DEFAULT_OBJECT_TARGET = .1
 OBJECT_VISIBILITY_WEIGHT = .5
+# Visibilité minimale de l'objet (progress d'object_visibility, [0,1]) exigée
+# du rendu de forme. Choisie par l'utilisateur d'après le jugement visuel de
+# rendus : 0,09 inacceptable, 0,46 un peu sombre, 0,78 acceptable. Au-dessous,
+# la recherche continue sur ce seul objectif ; 0 désactive l'exigence.
+DEFAULT_OBJECT_MINIMUM = .75
 # Coût, par doublement du bruit du ciel, d'une séparation très supérieure à la
 # cible. Faible à dessein : il départage des candidats de qualité quasi égale.
 # Au-delà de 0,05, un gain net de contraste/bruit serait sacrifié.
@@ -114,6 +119,9 @@ class HistogramRenderQuality(ParameterizedComponent):
         parser.add_argument('--ghs-quality-object-target', type=float, default=DEFAULT_OBJECT_TARGET,
                             help="Séparation visée entre l'objet détecté et le ciel, en intensité "
                                  '(défaut 0,1 ; [0,1] ; 0 mesure le diffus global)')
+        parser.add_argument('--ghs-quality-object-minimum', type=float, default=DEFAULT_OBJECT_MINIMUM,
+                            help="Visibilité minimale de l'objet détecté exigée du rendu "
+                                 '(défaut 0,75 ; [0,1] ; 0 désactive)')
         parser.add_argument('--ghs-quality-tail-bonus', type=float, default=DEFAULT_TAIL_BONUS,
                             help='Bonus maximal de la queue à 0,875 '
                                  '(défaut 0,1 ; [0,1])')
@@ -130,11 +138,61 @@ class HistogramRenderQuality(ParameterizedComponent):
             ('ghs_quality_cnr_floor', DEFAULT_CNR_FLOOR, True),
             ('ghs_quality_tail_bonus', DEFAULT_TAIL_BONUS, False),
             ('ghs_quality_object_target', DEFAULT_OBJECT_TARGET, False),
+            ('ghs_quality_object_minimum', DEFAULT_OBJECT_MINIMUM, False),
         ):
             value = getattr(args, name, default)
             if (isinstance(value, (bool, np.bool_)) or not math.isfinite(value)
                     or value > 1 or value < 0 or (lower_open and value == 0)):
                 raise ValueError(name.replace('_', '-')+' hors domaine')
+
+    @staticmethod
+    def object_progress(profile: JSONReport) -> float | None:
+        """Lit la visibilité de l'objet d'un profil noté, sans en inventer.
+
+        Parameters
+        ----------
+        profile : JSONReport
+            Profil enrichi par attach.
+
+        Returns
+        -------
+        float or None
+            progress d'object_visibility, dans [0,1] ; None si la qualité ou
+            l'objet ne sont pas mesurables : aucune exigence ne s'applique alors.
+        """
+        visibility = (profile.get('render_quality') or {}).get('object_visibility') or {}
+        return float(visibility['progress']) if visibility.get('available') else None
+
+    @classmethod
+    def object_floor_rank(cls, profile: JSONReport, minimum: float) -> tuple:
+        """Classe un rendu quand la visibilité minimale n'est pas encore atteinte.
+
+        Les rendus qui atteignent minimum passent devant et se départagent par
+        histogram_selection_key, comme la recherche de qualité ; les autres se
+        départagent par leur visibilité. Un rendu non sûr ou sans mesure
+        d'objet est dernier.
+
+        Parameters
+        ----------
+        profile : JSONReport
+            Profil enrichi par attach.
+        minimum : float
+            Visibilité exigée, dans ]0,1].
+
+        Returns
+        -------
+        tuple
+            Clé comparable entre profils notés de la même recherche.
+        """
+        from lib.ghs_histogram_shape import histogram_selection_key
+
+        key = histogram_selection_key(profile)
+        progress = cls.object_progress(profile)
+        if not key[0] or progress is None:
+            return (0, (-math.inf,))
+        if progress >= minimum:
+            return (2, key)
+        return (1, (progress,))
 
     @staticmethod
     def hard_shape_rejections(profile: JSONReport) -> list[str]:
