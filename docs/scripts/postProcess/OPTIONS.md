@@ -111,7 +111,13 @@ brillante, puis départage par le déplacement du pic. `--ghs-quality-cnr-floor`
 canal le plus lumineux, max(R,V,B). Il guide fortement le classement sans
 contourner les gardes. `--ghs-quality-object-target` (0,1 ; [0,1]) fixe la
 séparation visée entre le corps de l'objet détecté et le ciel ; 0 revient à la
-visibilité diffuse P75–P95. Voir [le score de rendu](ghs-histogram-shape.md#score-de-rendu). Les seuils de forme
+visibilité diffuse P75–P95. `--ghs-quality-object-minimum` (0,75 ; [0,1])
+exige, en mode `piecewise` seulement, une
+[visibilité minimale de l'objet](ghs-histogram-shape.md#visibilite-minimale) :
+sous ce seuil, la recherche continue sur ce seul objectif ; 0 désactive.
+Cette progression se mesure par rapport à `--ghs-quality-object-target` : au
+défaut, 0,75 demande une séparation d'au moins 0,075 ; une cible de 0 rend
+l'exigence inactive. Voir [le score de rendu](ghs-histogram-shape.md#score-de-rendu). Les seuils de forme
 et de contraste brillant sont mesurés séparément. Épaulement, signe des
 pentes, écrêtage, cœur, couleurs et bruit restent des gardes obligatoires.
 Les inversions d’ordre et déséquilibres excessifs des ratios coûtent fortement

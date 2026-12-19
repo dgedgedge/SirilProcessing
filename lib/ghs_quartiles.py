@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import logging
 import math
 from pathlib import Path
@@ -38,7 +38,7 @@ from lib.parallel_tasks import ordered_map
 from lib.ghs_diagnostics import HistogramDiagnostics
 from lib.ghs_blackpoint import HistogramBlackpointNormalizer
 from lib.ghs_render_quality import (
-    DEFAULT_OBJECT_TARGET, HistogramRenderQuality, SATURATION_LEVEL,
+    DEFAULT_OBJECT_MINIMUM, DEFAULT_OBJECT_TARGET, HistogramRenderQuality, SATURATION_LEVEL,
 )
 from lib.ghs_weak_structure import WeakStructureEvaluator
 from lib.ghs_histogram_shape import (
@@ -57,6 +57,10 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 # Un quart de classe de bonus RMS ne peut compenser une classe de longueur.
 MIN_IMPROVEMENT = 1e-5
+# Gain minimal de visibilité de l'objet (progress, [0,1]) d'un pas de la phase
+# de visibilité : un centième de l'échelle, pour que chaque pas compte et que
+# le budget de profondeur ne s'épuise pas en pas imperceptibles.
+MIN_OBJECT_PROGRESS_GAIN = .01
 # Marge absolue en intensité pour les arrondis float32 des mesures diffuses.
 DIFFUSE_RETENTION_EPSILON = 1e-7
 DEFAULT_FULL_CANDIDATES = 12
@@ -755,6 +759,100 @@ class QuartileGHSProcessor(processor):
                 reasons.append('diffuse separation loss')
         return reasons
 
+    @staticmethod
+    def reach_object_minimum(
+        winner: JSONReport,
+        explore: Callable[..., tuple[JSONReport, list[JSONReport]]],
+        replay: Callable[[list[JSONReport]], np.ndarray],
+        report: JSONReport, args: argparse.Namespace, minimum: float,
+    ) -> tuple[JSONReport, JSONReport]:
+        """Prolonge le chemin retenu jusqu'à la visibilité minimale de l'objet.
+
+        Phase du mode piecewise, lancée seulement quand la recherche de qualité
+        s'est arrêtée sur un rendu dont la visibilité mesurée (progress
+        d'object_visibility) reste sous minimum : son arrêt est alors suspendu.
+        Les rendus qui atteignent déjà minimum, ou sans objet mesurable, ne
+        sont pas modifiés. Chaque profondeur part du seul rendu retenu et
+        n'admet que les candidats qui passent toutes les gardes (forme, queue,
+        plancher, bruit, contraste) et gagnent au moins
+        MIN_OBJECT_PROGRESS_GAIN de visibilité. Parmi eux, un rendu qui atteint
+        minimum est choisi par la clé de qualité, sinon le plus visible.
+        La phase finit à la cible atteinte, faute de candidat, ou au nombre
+        maximal de profondeurs (ghs_quartile_iterations, phases réunies).
+
+        Parameters
+        ----------
+        winner : JSONReport
+            Branche retenue par la recherche de qualité : steps et full_profile.
+        explore : callable
+            explore_branch de la recherche, appelé avec object_minimum.
+        replay : callable
+            Reconstruit l'image d'un chemin depuis l'entrée de la recherche.
+        report : JSONReport
+            Rapport de la recherche, complété par les générations de la phase.
+        args : argparse.Namespace
+            Options résolues de la recherche.
+        minimum : float
+            Visibilité exigée, dans [0,1] ; 0 désactive la phase.
+
+        Returns
+        -------
+        tuple of JSONReport
+            Branche finale (winner si la phase n'a rien retenu) et audit de la
+            phase : statut, visibilités initiale et finale, profondeurs.
+        """
+        initial = HistogramRenderQuality.object_progress(winner['full_profile'])
+        audit: JSONReport = dict(minimum=minimum, initial_progress=initial, final_progress=initial,
+                                 depths=0, gain_minimum=MIN_OBJECT_PROGRESS_GAIN)
+        if minimum <= 0:
+            return winner, dict(audit, status='disabled', achieved=None)
+        if initial is None:
+            return winner, dict(audit, status='object not measurable', achieved=None)
+        if initial >= minimum:
+            return winner, dict(audit, status='not needed', achieved=True)
+        LOGGER.info('AutoGHS visibilité : objet à %.3f, minimum %.3f ; poursuite de la recherche',
+                    initial, minimum)
+        audit['status'] = 'iteration limit'
+        next_id = 0
+        for depth in range(len(report['branch_generations']), args.ghs_quartile_iterations):
+            current = replay(winner['steps'])
+            entry, verified = explore(current, depth, args.ghs_quartile_validations,
+                                      winner['branch_id'], winner['full_profile'],
+                                      object_minimum=minimum)
+            del current
+            entry.update(objective='object_visibility', verified_candidates=verified)
+            report['iterations'].append(entry)
+            for candidate in verified:
+                next_id += 1
+                candidate.update(branch_id=f'v{next_id}', parent_branch_id=winner['branch_id'])
+            accepted = entry['accepted']
+            for candidate in verified:
+                candidate['continued'] = candidate is accepted
+            report['branch_generations'].append(dict(
+                depth=depth+1, parents=[winner['branch_id']], objective='object_visibility',
+                retained=[accepted['branch_id']] if accepted is not None else [],
+                validations=len(entry['validations']),
+            ))
+            if accepted is None:
+                audit['status'] = ('full-resolution validation budget exhausted'
+                                   if entry['validation_budget_exhausted']
+                                   else 'no admissible object visibility gain')
+                break
+            step = {key: accepted[key] for key in ('parameters', 'BP', 'post_BP', 'branch_id')}
+            winner = dict(accepted, steps=[*winner['steps'], step])
+            audit['depths'] += 1
+            audit['final_progress'] = HistogramRenderQuality.object_progress(winner['full_profile'])
+            LOGGER.info('AutoGHS visibilité : profondeur %d, objet à %.3f', depth+1,
+                        audit['final_progress'])
+            if audit['final_progress'] >= minimum:
+                audit['status'] = 'target reached'
+                break
+        audit['achieved'] = audit['final_progress'] >= minimum
+        if not audit['achieved']:
+            LOGGER.info('AutoGHS visibilité : minimum %.3f non atteint (objet à %.3f) ; arrêt : %s',
+                        minimum, audit['final_progress'], audit['status'])
+        return winner, audit
+
     def search(
         self, data: np.ndarray, analyzer: HistogramAnalyzer, backend: ComputeBackend,
         args: argparse.Namespace, stars: np.ndarray | None = None, headroom: float = .95,
@@ -1097,6 +1195,23 @@ class QuartileGHSProcessor(processor):
                 return max(minimum_gain*2, last[2]-first[2], last[3]-first[3])
             return after['score']-before['score']
 
+        def object_gain(before: JSONReport, after: JSONReport) -> float:
+            """Mesure le gain de visibilité de l'objet d'un rendu sûr et noté.
+
+            Même refus que improvement pour un pic trop haut ou un rendu non
+            sûr ; sinon différence des progress d'object_visibility, qui
+            pénalisent aussi un ciel relevé avec l'objet. Sans mesure : -inf.
+            """
+            if after['peak'] is None or after['peak'] >= .25:
+                return -math.inf
+            if not histogram_selection_key(after)[0]:
+                return -math.inf
+            first = HistogramRenderQuality.object_progress(before)
+            last = HistogramRenderQuality.object_progress(after)
+            if first is None or last is None:
+                return -math.inf
+            return last-first
+
         def grade(
             measured_profile: JSONReport, measured: JSONReport, *, estimated: bool,
             composite: JSONReport | None = None,
@@ -1195,14 +1310,20 @@ class QuartileGHSProcessor(processor):
 
         def explore_branch(
             current: np.ndarray, iteration: int, validation_limit: int, parent_id: str,
-            current_profile: JSONReport | None = None,
+            current_profile: JSONReport | None = None, object_minimum: float | None = None,
         ) -> tuple[JSONReport, list[JSONReport]]:
             """Évalue une génération depuis un seul parent, sous les gardes d'entrée.
 
             Les images ne quittent pas cette génération ; seuls les audits,
             paramètres et histogrammes CPU des enfants admissibles subsistent.
             validation_limit partage le budget de profondeur entre parents.
+            object_minimum active la phase de visibilité (mode piecewise) : le
+            gain exigé devient celui de la visibilité de l'objet (object_gain,
+            au moins MIN_OBJECT_PROGRESS_GAIN), avec les mêmes gardes ; le
+            classement suit HistogramRenderQuality.object_floor_rank.
             """
+            gain_of = improvement if object_minimum is None else object_gain
+            threshold = minimum_gain if object_minimum is None else MIN_OBJECT_PROGRESS_GAIN
             sample = backend.numpy(current[:, ::stride, ::stride])
             scoring, weights, scoring_stars = sample, None, None
             scoring_reference = backend.numpy(blackpoint_reference[:, ::stride, ::stride])
@@ -1261,10 +1382,10 @@ class QuartileGHSProcessor(processor):
                         weak_sigma=weak_sigma, weak_evaluator=weak_model(sample_start, np),
                     )
                     after = grade(after, measured_quality, estimated=True)
-                gain = improvement(before, after)
+                gain = gain_of(before, after)
                 result: JSONReport = dict(parameters=params, BP=point, post=post, after=after,
                                           gain=gain, shape_reasons=[], counts=None)
-                if gain > minimum_gain:
+                if gain > threshold:
                     shape_reasons = (HistogramRenderQuality.hard_shape_rejections(after)
                                      if self.preserve_shape else
                                      after.get('shape_preservation', {}).get('rejections', []))
@@ -1284,7 +1405,7 @@ class QuartileGHSProcessor(processor):
                 if self.preserve_shape:
                     refinement_records.append(dict(parameters=params, BP=point,
                                                    profile={'peak': after.get('peak')}))
-                if gain <= minimum_gain:
+                if gain <= threshold:
                     return
                 if result['shape_reasons'] and (major_estimated_rejected is None
                                                 or gain > major_estimated_rejected['gain']):
@@ -1323,7 +1444,10 @@ class QuartileGHSProcessor(processor):
                     evaluate_all([(proposal['BP'], proposal['parameters'])
                                   for proposal in proposals])
                     refined_count += len(proposals)
-                candidates = self.shape_candidate_order(candidates)
+                candidates = (self.shape_candidate_order(candidates) if object_minimum is None else sorted(
+                    candidates, reverse=True,
+                    key=lambda item: HistogramRenderQuality.object_floor_rank(item['profile'], object_minimum),
+                ))
             else:
                 candidates = self.diverse_candidates(candidates)
             entry: JSONReport = {'iteration': iteration + 1, 'before': before,
@@ -1387,14 +1511,16 @@ class QuartileGHSProcessor(processor):
                 if self.preserve_shape:
                     after = grade(after, protection['starless'], estimated=False,
                                   composite=protection.get('composite'))
-                gain = improvement(full_profile, after)
+                gain = gain_of(full_profile, after)
                 if align_blackpoint and full_post['loss_fraction'] > args.ghs_blackpoint_loss+1e-12:
                     rejected.append('cumulative blackpoint loss')
                 rejected.extend(HistogramRenderQuality.hard_shape_rejections(after)
                                 if self.preserve_shape else
                                 after.get('shape_preservation', {}).get('rejections', []))
-                if gain <= minimum_gain:
-                    rejected.append('no full-resolution render quality improvement'
+                if gain <= threshold:
+                    rejected.append('no full-resolution object visibility gain'
+                                    if object_minimum is not None else
+                                    'no full-resolution render quality improvement'
                                     if self.preserve_shape else
                                     'no full-resolution line/height improvement')
                 audit = dict(record, full_profile=after, full_gain=gain if math.isfinite(gain) else None,
@@ -1434,6 +1560,9 @@ class QuartileGHSProcessor(processor):
                     ', '.join(rejected) if rejected else 'admissible',
                 )
                 better = (best is None or (
+                    HistogramRenderQuality.object_floor_rank(after, object_minimum)
+                    > HistogramRenderQuality.object_floor_rank(best[1]['full_profile'], object_minimum)
+                    if object_minimum is not None else
                     histogram_selection_key(after) > histogram_selection_key(best[1]['full_profile'])
                     if self.preserve_shape else gain > best[0]))
                 if not rejected and better:
@@ -1533,6 +1662,10 @@ class QuartileGHSProcessor(processor):
                     )
                     break
                 frontier = retained
+            winner, report['object_visibility_floor'] = self.reach_object_minimum(
+                winner, explore_branch, replay, report, args,
+                getattr(args, 'ghs_quality_object_minimum', DEFAULT_OBJECT_MINIMUM),
+            )
             current = replay(winner['steps'])
             report.update(selected_branch_id=winner['branch_id'], selected_path=winner['steps'],
                           depths_explored=len(report['branch_generations']))

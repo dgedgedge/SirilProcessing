@@ -166,6 +166,8 @@ def test_spatial_measure_matches_full_region_definitions() -> None:
     ('ghs_quality_tail_bonus', -.1), ('ghs_quality_tail_bonus', float('inf')),
     ('ghs_quality_object_target', -.1), ('ghs_quality_object_target', 1.1),
     ('ghs_quality_object_target', True), ('ghs_quality_object_target', float('nan')),
+    ('ghs_quality_object_minimum', -.1), ('ghs_quality_object_minimum', 1.1),
+    ('ghs_quality_object_minimum', True), ('ghs_quality_object_minimum', float('nan')),
     ('ghs_quality_reference_weight', -.1), ('ghs_quality_reference_weight', 10.1),
     ('ghs_quality_reference_weight', True), ('ghs_quality_reference_weight', float('nan')),
     ('ghs_weak_sigma', .99), ('ghs_weak_sigma', 3.01),
@@ -188,6 +190,7 @@ def test_quality_options_follow_saved_and_cli_priority(tmp_path: Path) -> None:
     assert args.ghs_quality_tail_bonus == .1
     assert args.ghs_quality_reference_weight == 1.
     assert args.ghs_quality_object_target == .1
+    assert args.ghs_quality_object_minimum == .75
     assert args.ghs_weak_sigma == 1.1
     config.set('ghs_weak_sigma', 1.5)
     config.set('ghs_quality_cnr_floor', .85)

@@ -78,8 +78,17 @@ l’image, dans cet ordre :
 Un recalage du point noir accompagne les courbes. Les essais sont classés selon
 le contraste du signal faible, le bruit, la forme de l’histogramme et la
 protection des zones brillantes. La référence de forme est fixée après la
-phase 1. Si les objectifs ne sont pas tous atteints, le meilleur essai
-admissible est conservé avec le statut `TARGETS_NOT_REACHED`.
+phase 1. Dans ce classement, la visibilité de l’objet n’est qu’un bonus, et
+deux rendus, l’un clair, l’autre sombre, peuvent obtenir des scores presque
+égaux. Dans le mode par morceaux, utilisé par défaut, la phase 6 vise donc
+une visibilité minimale de l’objet détecté (0,75 sur une échelle de 0 à 1).
+Si le meilleur essai reste en dessous, la recherche continue depuis cet essai,
+sous les mêmes protections, en ne retenant que les courbes qui rendent l’objet
+plus visible
+([visibilité minimale](../scripts/postProcess/ghs-histogram-shape.md#visibilite-minimale)).
+Le mode droite historique ne poursuit pas la recherche sur cet objectif.
+Si les objectifs ne sont pas tous atteints, le meilleur essai admissible est
+conservé avec le statut `TARGETS_NOT_REACHED`.
 
 `histogram_trials/` contient les histogrammes des essais et leur galerie ;
 `starless_zones.png` montre les zones de mesure.

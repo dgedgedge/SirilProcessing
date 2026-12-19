@@ -402,6 +402,67 @@ de la phase, jamais réinitialisées à chaque parent. La sortie est le meilleur
 candidat complet admissible rencontré à n'importe quelle profondeur, y compris
 si sa branche a terminé plus tôt.
 
+<a id="visibilite-minimale"></a>
+**Visibilité minimale de l'objet.** Dans le score, la visibilité de l'objet
+n'est qu'un bonus (`0,5 × progression`, voir le [score de rendu](#score-de-rendu)),
+que la pénalité d'élargissement du pic peut compenser. Deux rendus, l'un clair
+et l'autre sombre, peuvent alors obtenir des scores presque égaux : une
+différence d'arrondi dans l'entrée suffit à faire retenir l'un ou l'autre.
+La recherche `piecewise` exige donc une progression minimale
+`--ghs-quality-object-minimum`, **0,75** par défaut ; le mode `line` n'a pas
+cette exigence. Cette valeur a été choisie d'après le jugement visuel de
+rendus : 0,09 était inacceptable, 0,46 un peu sombre.
+
+La progression est le produit de l'ouverture, `min(1, séparation/cible)`, où
+la cible vaut `--ghs-quality-object-target`, et d'un facteur de contraste
+relatif au plus égal à 1. Le minimum dépend donc de cette cible : au défaut
+de 0,1, une progression de 0,75 demande une séparation objet-ciel d'au moins
+0,075 en intensité. Avec une cible de 0, la visibilité de l'objet n'est pas
+mesurée et l'exigence est inactive (statut `object not measurable`).
+
+Si le meilleur candidat de la recherche de qualité reste sous ce minimum, son
+arrêt est suspendu. Une phase de visibilité prolonge alors ce seul chemin, une
+profondeur à la fois, avec le même budget de validations complètes par
+profondeur :
+
+- les candidats doivent passer les mêmes gardes que la recherche de qualité :
+  perte cumulée au point noir (pixels ramenés à 0), contraste du cœur,
+  nouveaux pixels quasi blancs, dérive des couleurs, perte de chroma, fond
+  trop lumineux, luminosité diffuse et bruit relatif, refus de forme
+  (déplacement du pic, épaulement, signe des pentes) et modes sombres, pic
+  sous 0,25 et score de rendu mesurable ;
+- le gain exigé n'est plus un gain de score, mais un gain de progression
+  strictement supérieur à **0,01**, vérifié sur l'échantillon puis sur tous
+  les pixels. La progression inclut le facteur de contraste relatif :
+  relever ensemble le ciel et l'objet ne rapporte rien ;
+- parmi les candidats admissibles, ceux qui atteignent le minimum passent
+  devant et se départagent par la clé de qualité habituelle ; sinon, le plus
+  visible est retenu.
+
+Sous le minimum, les candidats sont donc classés sur la seule progression,
+sans le score de rendu. La queue à 0,875, le niveau à 0,8 et la compression
+brillante, qui ne comptent que comme bonus ou pénalités du score et non comme
+des gardes, peuvent alors se dégrader au profit de la visibilité de l'objet.
+
+La phase s'arrête lorsque le minimum est atteint, faute de candidat
+admissible, ou lorsque le nombre total de profondeurs atteint
+`--ghs-quartile-iterations`. Un minimum manqué par le rendu retenu, y compris
+l'entrée de la recherche conservée inchangée, est signalé par
+`object_visibility` dans `unmet_targets`, avec le statut
+`TARGETS_NOT_REACHED`. Un rendu qui
+atteint déjà le minimum, ou dont l'objet n'est pas mesurable, n'est pas
+modifié ; `0` désactive l'exigence. Le rendu prolongé n'est retenu que s'il
+est plus visible que l'entrée inchangée, ou d'une meilleure qualité à
+visibilité suffisante. Le rapport de la recherche (`searches.shape.report`)
+porte `object_visibility_floor`, repris au premier niveau quand ce rendu est
+retenu : minimum,
+progressions initiale et finale, gain exigé (`gain_minimum`), profondeurs
+ajoutées, `achieved` et statut (`not needed`, `disabled`, `object not
+measurable`, `target reached`, `no admissible object visibility gain`,
+`full-resolution validation budget exhausted` ou `iteration limit`).
+Ses générations portent `objective: object_visibility` dans `iterations` et
+`branch_generations`, et ses branches un identifiant `v…`.
+
 Lorsque des D ou SP voisins, à autres paramètres fixes, donnent des pics
 espacés de plus de 2/128, le moteur essaie des valeurs **D et SP intermédiaires
 par bissection**, en alternant les deux axes. Au plus huit
@@ -503,6 +564,7 @@ photométrique ni une qualification esthétique universelle.
 | `--ghs-quality-tail-bonus` | `0.1` | de 0 à 1 ; bonus de la queue à 0,875 |
 | `--ghs-quality-reference-weight` | `1` | de 0 à 10 ; poids du niveau logarithmique à 0,8 |
 | `--ghs-quality-object-target` | `0.1` | de 0 à 1 ; séparation objet-ciel visée par le bonus de visibilité ; 0 mesure le diffus global |
+| `--ghs-quality-object-minimum` | `0.75` | de 0 à 1 ; [visibilité minimale de l'objet](#visibilite-minimale) exigée du rendu ; 0 désactive |
 | `--ghs-regression-log-level` | `1` | de 0 à 300, ou off ; cible log10 à 0,8 |
 | `--ghs-histogram-model` | `piecewise` | `line` ou `piecewise` |
 | `--ghs-post-blackpoint` | `rise` | `rise` ou `off`, actif en mode `piecewise` |

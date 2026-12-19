@@ -676,7 +676,10 @@ les déformations et la compression brillante. Les objectifs lumineux restent
 secondaires ; le déplacement du pic départage les scores égaux. Les réglages
 `--ghs-quality-cnr-floor` (0,9), `--ghs-quality-tail-bonus` (0,1) et
 `--ghs-quality-object-target` (0,1, séparation objet-ciel visée) respectent la
-priorité CLI > configuration > défauts. Les encarts détaillent le score, y compris les bosses du pic mesurées
+priorité CLI > configuration > défauts. `--ghs-quality-object-minimum` (0,75)
+exige une [visibilité minimale de l'objet](ghs-histogram-shape.md#visibilite-minimale),
+mesurée par rapport à la séparation visée : sous ce seuil, la recherche
+par morceaux continue sur ce seul objectif. Les encarts détaillent le score, y compris les bosses du pic mesurées
 indépendamment de la spline globale. Le recalage BP précède les évaluations ;
 son budget compte la perte d'un canal RGB par pixel, tandis que le graphique
 montre Y. Voir [les limites et la précision du BP](ghs-blackpoint.md).
