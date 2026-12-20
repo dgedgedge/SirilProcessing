@@ -1,4 +1,4 @@
-"""GHS Siril en NumPy/CuPy et recherche déterministe sur histogrammes.
+"""GHS Siril en NumPy/PyTorch et recherche déterministe sur histogrammes.
 
 Les courbes sont les intégrales normalisées du noyau GHS de Siril (GHSastro,
 Payne), avec D interne = expm1(D CLI). Les quatre branches de B et les tangentes
@@ -9,7 +9,6 @@ poids human/even et RGBBlend. Voir docs/scripts/postProcess/auto-ghs.md.
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import logging
 import platform
@@ -21,7 +20,7 @@ from types import ModuleType
 import numpy as np
 
 from lib.compute_config import ComputeConfig
-from lib.gpu_memory import release_accelerator_memory
+from lib.torch_backend import TorchArrayAPI, TorchComputeBackend, numpy_dtype
 from lib.ghs_render_quality import (
     EQUALIZATION_PEAK_LIMIT, HistogramRenderQuality, PEAK_WIDTH_REJECTION,
 )
@@ -60,75 +59,69 @@ LOG_PEAK_PROMINENCE_FRACTION = 0.12
 
 
 class ComputeBackend:
-    """Sélectionne le moteur et conserve la politique demandée et le budget."""
+    """Sélectionne le moteur PyTorch d'AutoGHS et conserve la politique demandée.
+
+    Le choix, le précontrôle et la mesure de mémoire sont ceux de
+    TorchComputeBackend (CUDA, MPS ou CPU NumPy). Ce moteur garde l'interface
+    historique : name, reason, requested, device (rapport JSON), xp, numpy()
+    et release_unused_memory(). Voir docs/scripts/postProcess/compute-backend.md.
+    """
 
     def __init__(self, requested: str = "auto", required_bytes: int = 0,
                  *, engine: str = 'AutoGHS') -> None:
-        """Teste CUDA, réserve une marge VRAM et sinon choisit CPU seulement en auto.
+        """Choisit CUDA, puis MPS, avant calcul ; sinon CPU seulement en auto.
 
-        required_bytes estime les tableaux temporaires ; 20 % de la VRAM libre
-        reste disponible, mesurée après vidage des réserves PyTorch et CuPy
-        inutilisées (lib/gpu_memory.py). Le moteur GHS peut reprendre une
-        saturation CUDA sur CPU en auto ; les autres erreurs se propagent
-        normalement.
-        engine nomme le traitement dans le journal. Un choix CPU automatique
-        émet un warning ; sur macOS, ce moteur ne possède pas de backend Metal.
-        cuda reste accepté pour les contrôles internes exigeant NVIDIA.
+        required_bytes estime les tableaux temporaires ; 20 % de la mémoire
+        libre reste disponible, mesurée après vidage des réserves PyTorch et
+        CuPy inutilisées (lib/gpu_memory.py). Le moteur GHS peut reprendre une
+        saturation de mémoire GPU sur CPU en auto ; les autres erreurs se
+        propagent. engine nomme le traitement dans le journal. Un choix CPU
+        automatique émet un warning. Sur MPS, la courbe GHS est calculée en
+        float32, faute de float64 sur les GPU Apple.
         """
-        if requested not in ("auto", "cpu", "cuda"):
-            raise ValueError("compute-backend doit être auto, cpu ou cuda")
+        if requested not in ("auto", "cpu", "cuda", "mps"):
+            raise ValueError("compute-backend doit être auto, cpu, cuda ou mps")
         self.requested = requested
         self.required_bytes = required_bytes
-        self.xp: ModuleType = np
-        self.name = "cpu"
-        self.reason = "CPU explicitly requested"
-        self.device: JSONReport = {}
-        if requested == "cpu":
-            return
-        try:
-            if platform.system() == 'Darwin':
-                raise RuntimeError('Ce moteur NumPy/CuPy ne possède pas de backend Metal Apple')
-            cupy = importlib.import_module("cupy")
-            if cupy.cuda.runtime.getDeviceCount() < 1:
-                raise RuntimeError("Aucun périphérique CUDA")
-            # Réserves PyTorch (déconvolution) et CuPy des étapes précédentes.
-            release_accelerator_memory(engine)
-            free, total = cupy.cuda.runtime.memGetInfo()
-            if required_bytes > 0.8 * free:
-                raise RuntimeError(f"VRAM libre insuffisante : {free} octets")
-            probe = cupy.asarray([0, 1], dtype=cupy.float32)
-            if float(cupy.sum(probe).item()) != 1:
-                raise RuntimeError("Échec du contrôle CUDA")
-            self.xp, self.name = cupy, "cuda"
-            self.reason = "CUDA preflight succeeded"
-            self.device = {
-                "free_bytes": int(free),
-                "total_bytes": int(total),
-                "cupy_version": cupy.__version__,
-            }
-        except (ImportError, RuntimeError, OSError) as error:
-            if requested == "cuda":
-                raise RuntimeError(
-                    f"CUDA demandé mais indisponible : {error}"
-                ) from error
-            self.reason = f"CPU selected before processing: {error}"
-            ComputeConfig.warn_cpu_fallback(engine, str(error))
-        LOGGER.info("%s : backend %s (%s)", engine, self.name, self.reason)
+        # Les moteurs CPU explicites sont internes (contrôles, rapports) : silencieux.
+        self.accelerator = TorchComputeBackend(requested, required_bytes, engine=engine,
+                                               announce=requested != "cpu")
+        self.name = self.accelerator.name
+        self.reason = self.accelerator.reason
+        self.device: JSONReport = dict(self.accelerator.device_info)
+
+    @property
+    def xp(self) -> ModuleType | TorchArrayAPI:
+        """Opérations NumPy sur CPU, ou leur équivalent PyTorch sur le GPU choisi."""
+        return np if self.name == "cpu" else self.accelerator.xp
 
     def numpy(self, array: np.ndarray) -> np.ndarray:
         """Transfère vers NumPy et propage les erreurs au moteur appelant."""
-        return np.asarray(array) if self.name == "cpu" else self.xp.asnumpy(array)
+        if self.name == "cpu" or isinstance(array, np.ndarray):
+            return np.asarray(array)
+        return self.accelerator.numpy(array)
+
+    def is_out_of_memory(self, error: BaseException) -> bool:
+        """Reconnaît la seule saturation de mémoire GPU, jamais une autre panne."""
+        torch = self.accelerator.torch
+        if torch is None or self.name == "cpu":
+            return False
+        if isinstance(error, torch.OutOfMemoryError):
+            return True
+        return self.name == "mps" and "MPS backend out of memory" in str(error)
 
     def release_unused_memory(self) -> None:
-        """Rend au pilote les blocs CUDA inutilisés à une frontière de phase.
+        """Rend au pilote les blocs GPU inutilisés à une frontière de phase.
 
-        Seul le cache libre du pool CuPy courant est vidé ; les tableaux encore
+        Seul le cache libre de PyTorch est vidé ; les tableaux encore
         référencés restent alloués et les autres utilisateurs du GPU ne sont
-        pas modifiés. Sur CPU, cette méthode est sans effet. Les erreurs CUDA
-        remontent à l'appelant ; cette méthode ne choisit aucun autre backend.
+        pas modifiés. Sur CPU, cette méthode est sans effet. Les erreurs du
+        pilote remontent à l'appelant ; aucun autre backend n'est choisi.
         """
-        if self.name == 'cuda':
-            self.xp.get_default_memory_pool().free_all_blocks()
+        if self.name == "cuda":
+            self.accelerator.torch.cuda.empty_cache()
+        elif self.name == "mps":
+            self.accelerator.torch.mps.empty_cache()
 
 
 def ghs_transfer(
@@ -153,7 +146,7 @@ def ghs_transfer(
     if not (0 <= D <= 10 and -5 <= B <= 15 and 0 <= LP <= SP <= HP <= 1):
         raise ValueError("Paramètres GHS hors limites Siril")
     if D == 0:
-        return values.copy()
+        return xp.copy(values)
     amount = float(np.expm1(D))
 
     def primitive(distance: np.ndarray | float, module: ModuleType = xp) -> np.ndarray:
@@ -183,13 +176,29 @@ def ghs_transfer(
     zero = -lower - LP * lower_slope
     one = upper + (1 - HP) * upper_slope
     denominator = one - zero
-    distance = xp.abs(values - SP)
+
+    def offset(point: float) -> np.ndarray:
+        """Calcule values - point sans arrondir point au type des valeurs.
+
+        En float32 (MPS), point est scindé en sa valeur float32 et son reste
+        exact : sinon l'arrondi de SP, multiplié par la pente d'une courbe
+        raide, atteint 6e-5. En float64, la soustraction directe suffit et
+        n'ajoute aucun temporaire au budget mémoire des blocs.
+        """
+        if numpy_dtype(values.dtype).itemsize >= 8:
+            return values - point
+        head = float(np.float32(point))
+        return (values - head) - (point - head)
+
+    signed = offset(SP)
+    distance = xp.abs(signed)
     # Une seule primitive positive évite de calculer une branche de puissance invalide.
-    middle = xp.where(values < SP, -primitive(distance), primitive(distance))
+    middle = xp.where(signed < 0, -primitive(distance), primitive(distance))
+    below, above = offset(LP), offset(HP)
     raw = xp.where(
-        values < LP,
-        -lower + (values - LP) * lower_slope,
-        xp.where(values > HP, upper + (values - HP) * upper_slope, middle),
+        below < 0,
+        -lower + below * lower_slope,
+        xp.where(above > 0, upper + above * upper_slope, middle),
     )
     result = (raw - zero) / denominator
     # Les bornes exactes ne dépendent pas des arrondis des primitives.
@@ -232,7 +241,7 @@ def ghs_rgb(
     independent = ghs_transfer(data, D, B, SP, LP, HP, xp=xp)
     difference = linked - independent
     ratios = xp.where(linked > 1, (1 - independent) / xp.maximum(difference, 1e-30), 1)
-    weight = xp.minimum(1, ratios.min(axis=0))
+    weight = xp.minimum(1, xp.min(ratios, axis=0))
     result = weight[None] * linked + (1 - weight[None]) * independent
     return xp.clip(result, 0, 1)
 
@@ -257,7 +266,7 @@ def render_chroma(
     pas d'une conversion perceptuelle : les primaires FITS restent inconnues.
     """
     if policy == "off":
-        return data.copy()
+        return xp.copy(data)
     if policy not in ("balanced", "enhanced"):
         raise ValueError("Politique de chroma inconnue")
     light = data.mean(axis=0)
@@ -268,7 +277,7 @@ def render_chroma(
     gain = 1 + amplitude * weight
     upper = xp.where(delta > 0, (1 - light)[None] / xp.maximum(delta, 1e-30), xp.inf)
     lower = xp.where(delta < 0, light[None] / xp.maximum(-delta, 1e-30), xp.inf)
-    gain = xp.minimum(gain, xp.minimum(upper.min(axis=0), lower.min(axis=0)))
+    gain = xp.minimum(gain, xp.minimum(xp.min(upper, axis=0), xp.min(lower, axis=0)))
     return light[None] + gain[None] * delta
 
 
@@ -393,7 +402,7 @@ class HistogramAnalyzer:
             light[:, :-1] <= float(quantiles[1])
         )
         differences = (light[:, 1:] - light[:, :-1])[dark_pairs]
-        noise_samples = int(differences.size)
+        noise_samples = int(xp.size(differences))
         noise = None
         if noise_samples >= 32:
             center = xp.median(differences)
@@ -705,9 +714,9 @@ class GHSOptimizer(processor):
         cdf /= cdf[-1]
         xp = backend.xp
         light = luminance(data, analyzer.color_mode, xp=xp)
-        mapped = xp.interp(
+        mapped = xp.asarray(xp.interp(
             light, xp.asarray(np.linspace(0, 1, len(cdf))), xp.asarray(cdf),
-        ).astype(data.dtype)
+        ), dtype=data.dtype)
         maximum = xp.max(data, axis=0)
         shape_enabled = shape_options is not None and shape_options.ghs_histogram_model == 'piecewise'
         align_blackpoint = shape_enabled and shape_options.ghs_post_blackpoint == 'rise'
@@ -867,10 +876,10 @@ class GHSOptimizer(processor):
         """Exécute le GHS, avec une reprise CPU unique après manque de VRAM en auto.
 
         Les entrées CPU linéaires et les étoiles déjà rendues servent de point
-        de reprise ; aucun résultat GPU partiel n'est accepté. Seule l'erreur
-        CuPy OutOfMemoryError autorise la reprise, uniquement si le backend a
-        été demandé en auto. CUDA explicite, mémoire hôte épuisée et autres
-        erreurs restent fatals. Le backend partagé indique le périphérique
+        de reprise ; aucun résultat GPU partiel n'est accepté. Seule la
+        saturation de mémoire GPU de PyTorch (CUDA ou MPS) autorise la reprise,
+        uniquement si le backend a été demandé en auto. GPU explicite, mémoire
+        hôte épuisée et autres erreurs restent fatals. Le backend partagé indique le périphérique
         réellement utilisé et le rapport conserve le motif de reprise.
         Les paramètres et critères du rendu sont identiques dans les deux cas.
 
@@ -903,40 +912,41 @@ class GHSOptimizer(processor):
         ValueError
             Entrée ou paramètres invalides.
         MemoryError
-            RAM hôte insuffisante, ou saturation CUDA sans reprise autorisée.
+            RAM hôte insuffisante.
+        torch.OutOfMemoryError
+            Saturation de la mémoire GPU sans reprise autorisée.
         RuntimeError
             Autre panne de calcul, transmise sans reprise automatique.
         """
         try:
             return self._optimize_once(data, strategy, args, backend, rendered_stars, headroom,
                                       **({'trial_images': trial_images} if trial_images is not None else {}))
-        except MemoryError as error:
-            if (backend.name != 'cuda' or backend.requested != 'auto'
-                    or not isinstance(error, backend.xp.cuda.memory.OutOfMemoryError)):
+        except (MemoryError, RuntimeError) as error:
+            if backend.requested != 'auto' or not backend.is_out_of_memory(error):
                 raise
             message = str(error)
-            gpu = backend.xp
+            source = backend.name
             cpu_data = data if isinstance(data, np.ndarray) else backend.numpy(data)
             cpu_stars = rendered_stars
             if cpu_stars is not None and not isinstance(cpu_stars, np.ndarray):
                 cpu_stars = backend.numpy(cpu_stars)
             data, rendered_stars = cpu_data, cpu_stars
-            # Les cadres interrompus retenaient les grands tableaux CUDA.
-            # Vider leurs références avant le pool et la nouvelle exécution.
+            # Les cadres interrompus retenaient les grands tableaux GPU.
+            # Vider leurs références avant la réserve et la nouvelle exécution.
             traceback.clear_frames(error.__traceback__)
-            gpu.get_default_memory_pool().free_all_blocks()
-            backend.xp, backend.name = np, 'cpu'
-            backend.reason = 'CPU retry after CUDA out of memory: ' + message
-            backend.device['fallback_from'] = 'cuda'
+            backend.release_unused_memory()
+            backend.name = 'cpu'
+            backend.reason = f'CPU retry after {source.upper()} out of memory: ' + message
+            backend.device['fallback_from'] = source
             LOGGER.warning(
-                'AutoGHS : mémoire CUDA épuisée sous %s ; reprise unique '
-                'du rendu GHS sur CPU : %s', platform.system(), message,
+                'AutoGHS : mémoire %s épuisée sous %s ; reprise unique '
+                'du rendu GHS sur CPU : %s', source.upper(), platform.system(), message,
             )
         output, report = self._optimize_once(
             cpu_data, strategy, args, backend, cpu_stars, headroom,
             **({'trial_images': trial_images} if trial_images is not None else {}),
         )
-        report['backend_fallback'] = {'from': 'cuda', 'to': 'cpu', 'reason': message}
+        report['backend_fallback'] = {'from': source, 'to': 'cpu', 'reason': message}
         return output, report
 
     def _optimize_once(

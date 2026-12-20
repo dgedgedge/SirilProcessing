@@ -113,6 +113,8 @@ def test_worker_checks_mps_and_executed_coreml_nodes(
     from contextlib import nullcontext
 
     monkeypatch.setattr(MacOSEnvironmentInstaller, 'check_platform', lambda: None)
+    autoghs = Mock()
+    monkeypatch.setattr(MacOSEnvironmentInstaller, 'verify_autoghs', autoghs)
     tensor = Mock()
     network = Mock()
     network.eval.return_value = network
@@ -144,6 +146,7 @@ def test_worker_checks_mps_and_executed_coreml_nodes(
         MacOSEnvironmentInstaller.verify_worker()
         selector.assert_called_once_with('mps')
         network.to.assert_called_once_with('mps')
+        autoghs.assert_called_once_with()
     else:
         with pytest.raises(AssertionError if mode == 'incorrect' else RuntimeError):
             MacOSEnvironmentInstaller.verify_worker()
@@ -171,3 +174,27 @@ def test_verify_uses_selected_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 def test_actual_apple_accelerators() -> None:
     """Sur Apple Silicon, exige le calcul MPS et la trace d'exécution CoreML."""
     MacOSEnvironmentInstaller.verify_worker()
+
+
+def test_autoghs_check_runs_the_float32_mps_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le contrôle AutoGHS exécute le chemin MPS float32 contre la référence CPU.
+
+    Le GPU Apple est simulé par des tenseurs PyTorch sur CPU.
+    """
+    torch = pytest.importorskip('torch')
+    import lib.auto_ghs as auto_ghs
+
+    requested = []
+    original = auto_ghs.ComputeBackend
+
+    def simulated(kind: str) -> auto_ghs.ComputeBackend:
+        """Backend mps dont les tenseurs restent sur CPU."""
+        requested.append(kind)
+        backend = original('cpu')
+        backend.accelerator.torch, backend.accelerator.device = torch, torch.device('cpu')
+        backend.accelerator.name = backend.name = kind
+        return backend
+
+    monkeypatch.setattr(auto_ghs, 'ComputeBackend', simulated)
+    MacOSEnvironmentInstaller.verify_autoghs()
+    assert requested == ['mps']

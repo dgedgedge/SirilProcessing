@@ -1,4 +1,4 @@
-"""GHS mathématique, histogrammes, convergence et sélection CPU/CUDA."""
+"""GHS mathématique, histogrammes, convergence et sélection CPU/CUDA/MPS."""
 
 import argparse
 import json
@@ -174,41 +174,39 @@ def test_default_dynamic_target_is_full_starless_range() -> None:
 
 
 @pytest.mark.parametrize('engine', ['AutoGHS', 'Couleur finale'])
-def test_apple_numpy_backend_warns_without_attempting_cuda(
+def test_backend_without_accelerator_warns_and_uses_cpu(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, engine: str,
 ) -> None:
-    """Sur Mac, l'absence de backend Metal est explicite et CuPy n'est pas recherché."""
-    monkeypatch.setattr('lib.auto_ghs.platform.system', lambda: 'Darwin')
+    """Sans CUDA ni MPS, auto choisit le CPU avant calcul et l'annonce."""
+    pytest.importorskip('torch')
+    from lib.torch_backend import TorchComputeBackend
 
-    def forbidden(name: str) -> None:
-        """Échoue si le moteur essaie un import CUDA sur Apple Silicon."""
-        raise AssertionError('CUDA import attempted')
-
-    monkeypatch.setattr('lib.auto_ghs.importlib.import_module', forbidden)
+    monkeypatch.setattr(TorchComputeBackend, '_select_device', lambda self, requested: 'cpu')
     assert ComputeBackend('auto', engine=engine).name == 'cpu'
-    assert any(r.levelname == 'WARNING' and engine in r.message and 'Metal' in r.message
-               for r in caplog.records)
+    assert any(r.levelname == 'WARNING' and engine in r.message
+               and 'CUDA et MPS indisponibles' in r.message for r in caplog.records)
     caplog.clear()
     assert ComputeBackend('cpu', engine=engine).name == 'cpu'
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.levelname == 'WARNING']
 
 
-def test_backend_missing_cuda_and_no_midrun_fallback(
+def test_backend_missing_torch_and_no_midrun_fallback(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Auto choisit CPU avant calcul ; CUDA forcé et panne de calcul sont fatals."""
-    monkeypatch.setattr('lib.auto_ghs.platform.system', lambda: 'Linux')
+    """Auto choisit CPU avant calcul ; GPU forcé et panne de calcul sont fatals."""
+    import lib.torch_backend as torch_backend
 
-    def unavailable(name):
-        """Simule une installation CPU seule."""
-        raise ImportError("no cupy")
+    def unavailable(name: str) -> None:
+        """Simule une installation sans PyTorch."""
+        raise ImportError("no torch")
 
-    monkeypatch.setattr("lib.auto_ghs.importlib.import_module", unavailable)
+    monkeypatch.setattr(torch_backend.importlib, "import_module", unavailable)
     assert ComputeBackend("auto").name == "cpu"
-    assert any(record.levelname == 'WARNING' and 'no cupy' in record.message
+    assert any(record.levelname == 'WARNING' and 'no torch' in record.message
                and 'AutoGHS' in record.message for record in caplog.records)
-    with pytest.raises(RuntimeError, match="CUDA demandé"):
-        ComputeBackend("cuda")
+    for forced in ("cuda", "mps"):
+        with pytest.raises(RuntimeError, match=f"{forced} indisponibles"):
+            ComputeBackend(forced)
     monkeypatch.undo()
     backend = ComputeBackend("cpu")
 
@@ -224,11 +222,11 @@ def test_backend_missing_cuda_and_no_midrun_fallback(
 
 
 def test_cuda_parity_when_available() -> None:
-    """Compare les deux moteurs sur les mêmes pixels quand CuPy/CUDA est disponible."""
+    """Compare les deux moteurs sur les mêmes pixels quand PyTorch CUDA est disponible."""
     try:
         backend = ComputeBackend("cuda")
     except RuntimeError:
-        pytest.skip("CuPy/CUDA indisponible")
+        pytest.skip("PyTorch CUDA indisponible")
     data = np.random.default_rng(59).uniform(0, 1, (3, 32, 32)).astype(np.float32)
     actual = backend.numpy(
         ghs_rgb(backend.xp.asarray(data), 2, 15, 0.12, xp=backend.xp)
@@ -260,40 +258,13 @@ def test_chroma_rgb_direction_and_gamut(policy: str) -> None:
 
 def test_auto_cuda_selection_vram_guard_and_fatal_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     """Un double CUDA valide la sélection et la panne sans prétendre tester le matériel."""
-    from types import SimpleNamespace
+    torch = pytest.importorskip('torch')
+    from lib.torch_backend import TorchArrayAPI, TorchComputeBackend
 
-    import lib.auto_ghs as module
-
-    original_import = module.importlib.import_module
-    monkeypatch.setattr(module.platform, 'system', lambda: 'Linux')
-
-    class CupyDouble:
-        """Interface CuPy minimale appuyée sur NumPy pour le seul contrôle de sélection."""
-
-        __version__ = "test-double"
-        float32 = np.float32
-        cuda = SimpleNamespace(
-            runtime=SimpleNamespace(
-                getDeviceCount=lambda: 1, memGetInfo=lambda: (10000, 20000)
-            )
-        )
-
-        def __getattr__(self, name):
-            """Délègue les opérations du précontrôle à NumPy."""
-            return getattr(np, name)
-
-        @staticmethod
-        def asnumpy(array):
-            """Retourne les petits résumés dans le double CPU."""
-            return np.asarray(array)
-
-    device = CupyDouble()
-
-    def importer(name):
-        """Ne remplace que l'import facultatif CuPy."""
-        return device if name == "cupy" else original_import(name)
-
-    monkeypatch.setattr(module.importlib, "import_module", importer)
+    monkeypatch.setattr(TorchComputeBackend, '_select_device', lambda self, requested: 'cuda')
+    monkeypatch.setattr(TorchComputeBackend, '_preflight', lambda self: None)
+    monkeypatch.setattr('lib.torch_backend.release_accelerator_memory', lambda stage: None)
+    monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda device: (10000, 20000))
     assert ComputeBackend("auto", 1000).name == "cuda"
     assert ComputeBackend("auto", 9000).name == "cpu"
     fits_budget = GHSOptimizer.estimate_working_bytes((3, 4, 4), 262144)
@@ -301,15 +272,16 @@ def test_auto_cuda_selection_vram_guard_and_fatal_runtime(monkeypatch: pytest.Mo
     assert ComputeBackend('auto', fits_budget).name == 'cuda'
     oversized = ComputeBackend('auto', mosaic_budget)
     assert oversized.name == 'cpu' and oversized.required_bytes == mosaic_budget
-    with pytest.raises(RuntimeError, match="VRAM"):
+    with pytest.raises(RuntimeError, match="cuda insuffisante"):
         ComputeBackend("cuda", 9000)
     backend = ComputeBackend("cuda", 1000)
+    assert backend.device['free_bytes'] == 10000
 
     def failure(*args, **kwargs):
         """Panne après sélection : aucun moteur de remplacement n'est construit."""
         raise RuntimeError("CUDA runtime failed")
 
-    monkeypatch.setattr(device, "asarray", failure)
+    monkeypatch.setattr(TorchArrayAPI, "asarray", failure)
     with pytest.raises(RuntimeError, match="CUDA runtime failed"):
         GHSOptimizer().optimize(
             np.full((3, 8, 8), 0.01, dtype=np.float32),
@@ -529,55 +501,48 @@ def test_final_stretch_is_after_chroma_and_before_publication(
     assert GHSOptimizer.options(argparse.Namespace()).ghs_final_strength == 1.25
 
 
+@pytest.mark.parametrize('device', ['cuda', 'mps'])
 def test_release_unused_gpu_pool_keeps_cpu_noop_and_propagates_errors(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, device: str,
 ) -> None:
-    """Le ménage ne touche que le pool libre CUDA, sans masquer une panne."""
-    from types import ModuleType, SimpleNamespace
+    """Le ménage ne vide que le cache libre PyTorch du GPU choisi, sans masquer une panne."""
+    from types import SimpleNamespace
 
     calls = []
-    pool = SimpleNamespace(free_all_blocks=lambda: calls.append('free'))
-    device = ModuleType('test_cuda_pool')
-    device.get_default_memory_pool = lambda: pool
+    torch = SimpleNamespace(cuda=SimpleNamespace(empty_cache=lambda: calls.append('cuda')),
+                            mps=SimpleNamespace(empty_cache=lambda: calls.append('mps')))
     backend = ComputeBackend('cpu')
-    monkeypatch.setattr(backend, 'xp', device)
+    monkeypatch.setattr(backend.accelerator, 'torch', torch)
     backend.release_unused_memory()
     assert not calls
-    monkeypatch.setattr(backend, 'name', 'cuda')
+    monkeypatch.setattr(backend, 'name', device)
     backend.release_unused_memory()
-    assert calls == ['free']
+    assert calls == [device]
 
     def failure() -> None:
         """Simule une panne de pilote pendant le nettoyage."""
-        raise RuntimeError('CUDA pool failure')
+        raise RuntimeError('GPU cache failure')
 
-    monkeypatch.setattr(pool, 'free_all_blocks', failure)
-    with pytest.raises(RuntimeError, match='CUDA pool failure'):
+    monkeypatch.setattr(getattr(torch, device), 'empty_cache', failure)
+    with pytest.raises(RuntimeError, match='GPU cache failure'):
         backend.release_unused_memory()
 
 
 @pytest.fixture
-def cuda_memory_backend(monkeypatch: pytest.MonkeyPatch) -> tuple[ComputeBackend, type[MemoryError], list[str]]:
+def cuda_memory_backend(monkeypatch: pytest.MonkeyPatch) -> tuple[ComputeBackend, type[RuntimeError], list[str]]:
     """Fournit un backend CUDA simulé dont seule la saturation est récupérable."""
-    from types import ModuleType, SimpleNamespace
-
-    class DeviceMemoryError(MemoryError):
-        """Double de l'erreur précise OutOfMemoryError de CuPy."""
-
+    torch = pytest.importorskip('torch')
     calls = []
-    pool = SimpleNamespace(free_all_blocks=lambda: calls.append('free'))
-    device = ModuleType('cuda_memory_test')
-    device.cuda = SimpleNamespace(memory=SimpleNamespace(OutOfMemoryError=DeviceMemoryError))
-    device.get_default_memory_pool = lambda: pool
     backend = ComputeBackend('cpu')
-    monkeypatch.setattr(backend, 'xp', device)
+    monkeypatch.setattr(backend.accelerator, 'torch', torch)
     monkeypatch.setattr(backend, 'name', 'cuda')
     monkeypatch.setattr(backend, 'requested', 'auto')
-    return backend, DeviceMemoryError, calls
+    monkeypatch.setattr(backend, 'release_unused_memory', lambda: calls.append('free'))
+    return backend, torch.OutOfMemoryError, calls
 
 
 def test_auto_cuda_oom_retries_from_original_after_releasing_failed_frames(
-    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[MemoryError], list[str]],
+    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[RuntimeError], list[str]],
 ) -> None:
     """La reprise utilise les sources intactes, libère le GPU et consigne le CPU."""
     backend, memory_error, calls = cuda_memory_backend
@@ -586,15 +551,12 @@ def test_auto_cuda_oom_retries_from_original_after_releasing_failed_frames(
     stars = source * .2
     reference = source.copy()
     released = []
-    pool = backend.xp.get_default_memory_pool()
-    free = pool.free_all_blocks
-
     def release() -> None:
-        """Les tableaux de la pile interrompue sont déjà libérés avant le pool."""
+        """Les tableaux de la pile interrompue sont déjà libérés avant la réserve."""
         assert released and released[0]() is None
-        free()
+        calls.append('free')
 
-    monkeypatch.setattr(pool, 'free_all_blocks', release)
+    monkeypatch.setattr(backend, 'release_unused_memory', release)
 
     def run(
         data: np.ndarray, strategy: str, args: argparse.Namespace,
@@ -623,7 +585,7 @@ def test_auto_cuda_oom_retries_from_original_after_releasing_failed_frames(
 
 @pytest.mark.parametrize('requested,error_kind', [('cuda','device'), ('auto','host'), ('auto','runtime')])
 def test_cuda_retry_does_not_mask_other_errors(
-    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[MemoryError], list[str]],
+    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[RuntimeError], list[str]],
     requested: str, error_kind: str,
 ) -> None:
     """CUDA forcé, RAM hôte et panne de calcul ne déclenchent aucune reprise."""
@@ -644,7 +606,7 @@ def test_cuda_retry_does_not_mask_other_errors(
 
 
 def test_cpu_retry_failure_is_not_retried_again(
-    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[MemoryError], list[str]],
+    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[RuntimeError], list[str]],
 ) -> None:
     """Une reprise CPU qui échoue reste une erreur, sans boucle de reprises."""
     backend, device_error, calls = cuda_memory_backend
@@ -682,26 +644,28 @@ def test_invalid_vram_geometry_or_block_is_rejected(shape: tuple[int, int, int],
 
 
 
-def test_cuda_pool_limit_triggers_automatic_cpu_retry() -> None:
-    """Une saturation réelle CuPy après sélection auto reproduit le résultat CPU."""
+def test_cuda_memory_limit_triggers_automatic_cpu_retry() -> None:
+    """Une saturation réelle PyTorch CUDA après sélection auto reproduit le résultat CPU."""
     backend = ComputeBackend('auto')
     if backend.name != 'cuda':
-        pytest.skip('CUDA indisponible pour limiter le pool réel')
-    pool = backend.xp.get_default_memory_pool()
-    previous_limit = pool.get_limit()
-    source = .01 + .1 * np.random.default_rng(5).random((3, 32, 32), dtype=np.float32)
+        pytest.skip('CUDA indisponible pour limiter la mémoire réelle')
+    torch = backend.accelerator.torch
+    # Plus de 1 Mo par plan complet : PyTorch doit réserver un nouveau segment,
+    # au lieu de réutiliser le petit segment gardé par le précontrôle.
+    source = .01 + .1 * np.random.default_rng(5).random((3, 384, 384), dtype=np.float32)
     reference = source.copy()
     args = argparse.Namespace(
         compute_backend='auto', ghs_max_iterations=1, ghs_quartile_iterations=0,
         ghs_final_strength=0, ghs_histogram_strength=0, ghs_dynamic_max_iterations=1,
     )
-    pool.free_all_blocks()
+    torch.cuda.empty_cache()
     try:
-        pool.set_limit(size=4096)
+        # Quelques octets autorisés : toute nouvelle réserve CUDA échoue.
+        torch.cuda.set_per_process_memory_fraction(1e-9)
         output, report = GHSOptimizer().optimize(source, 'range', args, backend)
     finally:
-        pool.set_limit(size=previous_limit)
-        pool.free_all_blocks()
+        torch.cuda.set_per_process_memory_fraction(1.0)
+        torch.cuda.empty_cache()
     expected, _ = GHSOptimizer().optimize(source, 'range', args, ComputeBackend('cpu'))
     np.testing.assert_array_equal(output, expected)
     np.testing.assert_array_equal(source, reference)
@@ -827,3 +791,74 @@ def test_equalization_rejects_a_widened_initial_peak(
     assert all(flagged) if rejected else not any(flagged)
     if rejected:
         assert report['status'] == 'no admissible improvement'
+
+
+def _report_differences(first: object, second: object, path: str = '') -> list[str]:
+    """Liste les écarts non numériques entre deux rapports AutoGHS.
+
+    Les réels peuvent différer d'un arrondi entre NumPy et PyTorch ; les
+    empreintes SHA-256 dépendent des bits de ces réels et sont ignorées.
+    Tout autre écart (statut, branche, refus, nombre d'itérations) compte.
+    """
+    if isinstance(first, dict) and isinstance(second, dict):
+        return [item for key in sorted(set(first) | set(second), key=str)
+                if not str(key).endswith('sha256')
+                for item in _report_differences(first.get(key), second.get(key), f'{path}.{key}')]
+    if isinstance(first, (list, tuple)) and isinstance(second, (list, tuple)):
+        if len(first) != len(second):
+            return [f'{path} : longueurs {len(first)} et {len(second)}']
+        return [item for index, (a, b) in enumerate(zip(first, second))
+                for item in _report_differences(a, b, f'{path}[{index}]')]
+    if isinstance(first, float) and isinstance(second, float):
+        return []
+    return [] if first == second else [f'{path} : {first!r} et {second!r}']
+
+
+@pytest.mark.parametrize('device', ['cuda', 'mps'])
+def test_torch_path_matches_numpy_decisions(monkeypatch: pytest.MonkeyPatch, device: str) -> None:
+    """Le chemin PyTorch, exécuté sur CPU, reproduit les décisions et le rendu NumPy.
+
+    NumPy ne peut pas lire un tenseur CUDA : toute conversion implicite est
+    interdite ici aussi. mps calcule la courbe GHS en float32.
+    """
+    torch = pytest.importorskip('torch')
+
+    def implicit(*args: object, **kwargs: object) -> None:
+        """Signale un appel NumPy direct sur un tableau du moteur."""
+        raise TypeError('conversion NumPy implicite d’un tenseur')
+
+    rng = np.random.default_rng(7)
+    y, x = np.mgrid[:64, :64] / 64
+    nebula = .02 + .01 * np.exp(-((x-.5)**2 + (y-.4)**2) / .03)
+    base = rng.normal(nebula, .0015)
+    stars = np.zeros_like(base)
+    for row, column in rng.integers(3, 61, (15, 2)):
+        stars[row, column] += rng.uniform(.1, .9)
+    data = np.clip(np.array([base*1.05 + stars, base + stars, base*.9 + stars]), 0, 1).astype('f4')
+    expected, reference = GHSOptimizer().optimize(data, 'range', argparse.Namespace(), ComputeBackend('cpu'))
+    backend = ComputeBackend('cpu')
+    monkeypatch.setattr(backend.accelerator, 'torch', torch)
+    monkeypatch.setattr(backend.accelerator, 'device', torch.device('cpu'))
+    monkeypatch.setattr(backend.accelerator, 'name', device)
+    monkeypatch.setattr(backend, 'name', device)
+    monkeypatch.setattr(backend, 'release_unused_memory', lambda: None)
+    monkeypatch.setattr(torch.Tensor, '__array__', implicit)
+    output, report = GHSOptimizer().optimize(data, 'range', argparse.Namespace(), backend)
+    assert isinstance(output, np.ndarray) and output.dtype == np.float32
+    assert _report_differences(reference, report) == []
+    np.testing.assert_allclose(output, expected, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize('parameters', [
+    dict(D=6, B=15, SP=.2, LP=.1, HP=1), dict(D=6, B=5, SP=.02, LP=0, HP=.9),
+    dict(D=10, B=15, SP=.2, LP=0, HP=1), dict(D=10, B=-5, SP=.002, LP=0, HP=1),
+])
+def test_float32_transfer_follows_float64_reference(parameters: dict[str, float]) -> None:
+    """En float32 (MPS), la courbe reste à 2e-6 de la référence float64.
+
+    Sans la séparation de SP, LP et HP en partie float32 et reste exact,
+    l'arrondi de SP multiplié par une pente raide atteignait 6e-5.
+    """
+    values = np.linspace(0, 1, 400001, dtype=np.float32)
+    reference = ghs_transfer(values.astype(np.float64), **parameters)
+    np.testing.assert_allclose(ghs_transfer(values, **parameters), reference, rtol=0, atol=2e-6)

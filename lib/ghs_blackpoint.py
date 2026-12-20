@@ -17,6 +17,7 @@ import numpy as np
 
 from lib.processor import processor
 from lib.star_separation import validate_rgb
+from lib.torch_backend import numpy_dtype
 from lib.type_defs import JSONReport
 
 BLACKPOINT_BINS = 4096
@@ -47,7 +48,7 @@ class HistogramBlackpointNormalizer(processor):
         limit : float
             Limite du quantile ou premier RGB positif, dans [0,1].
         dtype : numpy.dtype
-            Type flottant de l'image, partagé par NumPy et CuPy.
+            Type flottant de l'image, NumPy ou PyTorch.
 
         Returns
         -------
@@ -65,6 +66,7 @@ class HistogramBlackpointNormalizer(processor):
         """
         if not np.isfinite(limit) or not 0 <= limit <= 1:
             raise ValueError('Limite de point noir hors de [0,1]')
+        dtype = numpy_dtype(dtype)
         precision = np.finfo(dtype)
         point = max(0., limit-float(precision.eps))
         return float(np.nextafter(dtype.type(point), dtype.type(0)))
@@ -83,7 +85,7 @@ class HistogramBlackpointNormalizer(processor):
         budget : float
             Fraction maximale de pixels perdant un canal positif, dans [0,0.01].
         xp : module
-            NumPy ou CuPy, identique au backend des tableaux.
+            NumPy ou TorchArrayAPI (PyTorch), identique au backend des tableaux.
         weights : numpy.ndarray or None
             Poids de population de forme (hauteur, largeur), strictement positifs.
         reference : numpy.ndarray or None
@@ -116,14 +118,14 @@ class HistogramBlackpointNormalizer(processor):
         values = minima[active]
         population_weights = weights[active] if weights is not None else None
         total = (float(population_weights.sum().item()) if weights is not None
-                 else float(values.size))
+                 else float(xp.size(values)))
         report: JSONReport = dict(BP=0., method='first_rise_with_blackpoint_budget',
                                   threshold_basis='minimum_initially_positive_rgb_channel',
                                   budget=budget, population=total,
                                   loss_fraction=0., loss_fraction_before=0.,
                                   remaining_loss_budget=budget,
                                   precision='histogram_bound', estimated=weights is not None)
-        if not values.size:
+        if not xp.size(values):
             return dict(report, status='empty')
         low, high = float(values.min().item()), float(values.max().item())
         already_lost = (float(population_weights[values <= 0].sum().item())
@@ -165,7 +167,7 @@ class HistogramBlackpointNormalizer(processor):
         # Conserver une marge d'intensité, au-delà du seul nextafter, évite
         # l'érosion numérique des derniers canaux positifs entre les étapes.
         report['quantile_limit'] = point
-        report['numerical_margin'] = float(np.finfo(data.dtype).eps)
+        report['numerical_margin'] = float(np.finfo(numpy_dtype(data.dtype)).eps)
         point = HistogramBlackpointNormalizer.safe_threshold(point, data.dtype)
         report['BP'] = max(0., point)
         loss = values <= report['BP']

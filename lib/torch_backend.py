@@ -6,6 +6,7 @@ Voir docs/scripts/postProcess/torch-compute.md.
 """
 from __future__ import annotations
 
+import builtins
 import importlib
 import logging
 from contextlib import nullcontext
@@ -23,16 +24,28 @@ if TYPE_CHECKING:
     import torch
 
 
+# torch.histc compte en float32 : exact jusqu'à 2**24 valeurs par appel.
+HISTC_EXACT_COUNT = 1 << 24
+
+
+def numpy_dtype(dtype: object) -> np.dtype:
+    """Type NumPy équivalent d'un type NumPy ou PyTorch, sans importer torch."""
+    name = str(dtype)
+    return np.dtype(name.removeprefix('torch.') if name.startswith('torch.') else dtype)
+
+
 class TorchComputeBackend:
     """Choisit CUDA, MPS ou CPU avant traitement et conserve les opérations GPU."""
 
     def __init__(self, requested: str, required_bytes: int = 0, *, engine: str = "PyTorch",
-                 requires_float64: bool = False) -> None:
+                 requires_float64: bool = False, announce: bool = True) -> None:
         """Contrôle disponibilité, précision, mémoire et opérations avant calcul.
 
         auto privilégie CUDA puis MPS, sinon SciPy CPU. Une demande explicite
         cuda/mps indisponible échoue. MPS float64 choisit CPU en auto, sans
-        conversion silencieuse ; mps forcé exige des données float32. Les
+        conversion silencieuse ; mps forcé exige des données float32.
+        announce=False tait le choix dans le journal (moteurs CPU internes) ;
+        un avertissement de repli CPU reste toujours émis. Les
         blocs que les réserves PyTorch et CuPy gardent inutilisés sont rendus
         au pilote avant la mesure de mémoire libre (lib/gpu_memory.py).
         """
@@ -69,7 +82,8 @@ class TorchComputeBackend:
                 self.device_info = {}
                 self._kernels.clear()
                 ComputeConfig.warn_cpu_fallback(engine, str(error))
-        logging.getLogger(__name__).info('%s : backend %s (%s)', engine, self.name, self.reason)
+        if announce:
+            logging.getLogger(__name__).info('%s : backend %s (%s)', engine, self.name, self.reason)
 
     def _preflight(self) -> None:
         """Vérifie filtres, médianes paires et percentiles avant les grandes images."""
@@ -192,12 +206,127 @@ class TorchArrayAPI:
         self.isfinite, self.any = self.torch.isfinite, self.torch.any
         self.count_nonzero, self.clip = self.torch.count_nonzero, self.torch.clamp
         self.stack, self.where = self.torch.stack, self.torch.where
+        self.int64 = self.torch.int64
+        self.exp, self.log1p, self.expm1 = self.torch.exp, self.torch.log1p, self.torch.expm1
+        # Les GPU Apple n'ont pas de float64 : les calculs qui le demandent
+        # (courbe GHS) choisissent alors float32, explicitement.
+        self.single_precision = backend.name == 'mps'
+
+    @staticmethod
+    def size(values: torch.Tensor) -> int:
+        """Nombre d'éléments, comme numpy.size (Tensor.size est une méthode)."""
+        return values.numel()
+
+    @staticmethod
+    def copy(values: torch.Tensor) -> torch.Tensor:
+        """Copie indépendante, comme numpy.copy."""
+        return values.clone()
+
+    def asnumpy(self, values: torch.Tensor) -> np.ndarray:
+        """Rapatrie un tenseur vers NumPy, comme cupy.asnumpy."""
+        return self.backend.numpy(values)
+
+    def empty(self, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+        """Alloue un tableau non initialisé sur le périphérique actif."""
+        return self.torch.empty(shape, dtype=dtype, device=self.backend.device)
+
+    def arange(self, stop: int) -> torch.Tensor:
+        """Entiers 0..stop-1 sur le périphérique actif."""
+        return self.torch.arange(stop, device=self.backend.device)
+
+    def linspace(self, start: float, stop: float, num: int,
+                 dtype: torch.dtype | None = None) -> torch.Tensor:
+        """Suit numpy.linspace, y compris la troncature vers un type entier."""
+        target = None if dtype is None else numpy_dtype(dtype)
+        return self.asarray(np.linspace(start, stop, num, dtype=target))
+
+    def nonzero(self, values: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """Indices des éléments non nuls, un tableau par axe comme NumPy."""
+        return tuple(self.torch.nonzero(values, as_tuple=True))
+
+    def sort(self, values: torch.Tensor, axis: int = -1) -> torch.Tensor:
+        """Valeurs triées seules, sans les indices de Tensor.sort."""
+        return self.torch.sort(values, dim=axis).values
+
+    def argsort(self, values: torch.Tensor, axis: int = -1) -> torch.Tensor:
+        """Tri stable : l'ordre des égalités ne dépend pas du périphérique."""
+        return self.torch.argsort(values, dim=axis, stable=True)
+
+    def cumsum(self, values: torch.Tensor, axis: int | None = None) -> torch.Tensor:
+        """Somme cumulée ; sans axe, sur le tableau aplati comme NumPy."""
+        return self.torch.cumsum(values.reshape(-1) if axis is None else values,
+                                 dim=0 if axis is None else axis)
+
+    def searchsorted(self, ordered: torch.Tensor, value: torch.Tensor | float,
+                     side: str = 'left') -> torch.Tensor:
+        """Position d'insertion dans un tableau trié, comme numpy.searchsorted.
+
+        Un seuil scalaire est comparé sans conversion au type du tableau : une
+        conversion vers un entier tronquerait un seuil décimal.
+        """
+        if side not in ('left', 'right'):
+            raise ValueError('side doit être left ou right')
+        if isinstance(value, (int, float)):
+            below = ordered <= value if side == 'right' else ordered < value
+            return self.torch.count_nonzero(below)
+        return self.torch.searchsorted(ordered, value, right=side == 'right')
+
+    def histogram(self, values: torch.Tensor, bins: int, range: tuple[float, float],
+                  weights: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Reproduit numpy.histogram à classes régulières, bornes comprises.
+
+        Les bornes sont celles de NumPy, au type des valeurs ; une valeur égale
+        à une borne intérieure va dans la classe de droite, la borne finale
+        appartient à la dernière classe et les valeurs hors domaine sont
+        ignorées. Sans poids, les effectifs sont des entiers int64.
+        """
+        low, high = float(range[0]), float(range[1])
+        edges = self.asarray(np.linspace(low, high, bins+1,
+                                         dtype=np.result_type(numpy_dtype(values.dtype), np.float32)))
+        flat = values.reshape(-1)
+        if (weights is None and (low, high) == (0., 1.) and bins & (bins-1) == 0
+                and flat.device.type == 'cuda' and flat.is_floating_point()):
+            # Sur [0,1] avec 2**k classes, x*2**k est exact : torch.histc place
+            # chaque valeur dans la classe de NumPy, vingt fois plus vite. Ses
+            # effectifs flottants restent exacts jusqu'à 2**24 : tranches bornées.
+            counts = self.torch.zeros(bins, dtype=self.torch.int64, device=flat.device)
+            for start in builtins.range(0, flat.numel(), HISTC_EXACT_COUNT):
+                part = flat[start:start+HISTC_EXACT_COUNT]
+                counts += self.torch.histc(part, bins, 0, 1).to(self.torch.int64)
+            return counts, edges
+        inside = (flat >= edges[0]) & (flat <= edges[-1])
+        selected = flat[inside]
+        indices = self.torch.bucketize(selected.to(edges.dtype), edges[1:-1], right=True)
+        if weights is None:
+            counts = self.torch.bincount(indices, minlength=bins)
+        else:
+            mass = weights.reshape(-1)[inside]
+            counts = self.torch.bincount(indices, weights=mass, minlength=bins)
+        return counts, edges
+
+    def interp(self, positions: torch.Tensor, grid: torch.Tensor,
+               table: torch.Tensor) -> torch.Tensor:
+        """Interpolation linéaire de numpy.interp, constantes hors de la grille."""
+        count = grid.numel()
+        right = self.torch.searchsorted(grid, positions.contiguous(), right=True).clamp(1, count-1)
+        x0, x1 = grid[right-1], grid[right]
+        y0, y1 = table[right-1], table[right]
+        result = y0 + (positions - x0) * ((y1 - y0) / (x1 - x0))
+        result = self.torch.where(positions < grid[0], table[0], result)
+        return self.torch.where(positions > grid[-1], table[-1], result)
 
     def asarray(self, values: np.ndarray | torch.Tensor | Sequence[float] | float,
                 dtype: torch.dtype | type | None = None) -> torch.Tensor:
-        """Copie les entrées NumPy vers le GPU ; les conversions restent explicites."""
+        """Copie les entrées NumPy vers le GPU ; les conversions restent explicites.
+
+        Seule exception : sur MPS, un tableau float64 sans type demandé devient
+        float32, seule précision flottante des GPU Apple (single_precision).
+        """
         if dtype is bool:
             dtype = self.torch.bool
+        if (dtype is None and self.single_precision
+                and getattr(values, 'dtype', None) in (np.float64, self.torch.float64)):
+            dtype = self.torch.float32
         if isinstance(values, self.torch.Tensor):
             return values.to(device=self.backend.device, dtype=dtype)
         return self.torch.as_tensor(np.array(values, copy=True), dtype=dtype, device=self.backend.device)
@@ -207,12 +336,16 @@ class TorchArrayAPI:
         axes = [self.torch.arange(length, dtype=dtype, device=self.backend.device) for length in shape]
         return self.torch.stack(self.torch.meshgrid(*axes, indexing='ij'))
 
-    def maximum(self, first: torch.Tensor, second: torch.Tensor | float) -> torch.Tensor:
-        """Compare un tableau et un scalaire sans transfert vers CPU."""
+    def maximum(self, first: torch.Tensor | float, second: torch.Tensor | float) -> torch.Tensor:
+        """Compare un tableau et un scalaire, dans un ordre quelconque, sur le GPU."""
+        if not isinstance(first, self.torch.Tensor):
+            first, second = second, first
         return self.torch.maximum(first, self.torch.as_tensor(second, dtype=first.dtype, device=first.device))
 
-    def minimum(self, first: torch.Tensor, second: torch.Tensor | float) -> torch.Tensor:
-        """Compare un tableau et un scalaire avec le type du premier tableau."""
+    def minimum(self, first: torch.Tensor | float, second: torch.Tensor | float) -> torch.Tensor:
+        """Compare un tableau et un scalaire avec le type du tableau."""
+        if not isinstance(first, self.torch.Tensor):
+            first, second = second, first
         return self.torch.minimum(first, self.torch.as_tensor(second, dtype=first.dtype, device=first.device))
 
     def max(self, values: torch.Tensor, axis: int | None = None) -> torch.Tensor:
@@ -224,7 +357,17 @@ class TorchArrayAPI:
         return self.torch.amin(values, dim=axis)
 
     def mean(self, values: torch.Tensor, axis: int | None = None) -> torch.Tensor:
-        """Moyenne sur un axe ou tous les pixels sans modifier le type flottant."""
+        """Moyenne sur un axe ou tous les pixels sans modifier le type flottant.
+
+        Un masque booléen donne une fraction, comme NumPy : en float64, ou en
+        float32 sur MPS.
+        """
+        precision = self.float32 if self.single_precision else self.float64
+        if values.dtype == self.torch.bool and axis is None and values.numel() < 2**31:
+            # Somme entière 32 bits : deux fois plus rapide qu'une conversion.
+            return values.sum(dtype=self.torch.int32).to(precision) / values.numel()
+        if not values.is_floating_point():
+            values = values.to(precision)
         return self.torch.mean(values, dim=axis)
 
     def ptp(self, values: torch.Tensor, axis: int | None = None) -> torch.Tensor:

@@ -751,7 +751,7 @@ class WeakStructureEvaluator:
         weak_sigma: float = WeakStructureQuality.WEAK_SIGMA,
     ) -> None:
         """Prépare une luminosité 2D normalisée ; refuse géométrie ou valeurs invalides."""
-        if reference.ndim != 2 or not reference.size:
+        if reference.ndim != 2 or min(reference.shape) == 0:
             raise ValueError('Géométrie des structures faibles incompatible')
         self._shape = reference.shape
         self._weak_sigma = WeakStructureQuality.validate_sigma(weak_sigma)

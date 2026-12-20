@@ -112,14 +112,13 @@ class CudaEnvironmentInstaller(GpuEnvironmentInstaller):
 
     @staticmethod
     def verify_worker() -> None:
-        """Exécute PyTorch, CuPy/AutoGHS et une session ONNX CUDA sans repli CPU.
+        """Exécute PyTorch, AutoGHS (PyTorch) et une session ONNX CUDA sans repli CPU.
 
         Aucun modèle astronomique n'est téléchargé. Une réussite exige un calcul
         réel dans chaque moteur ; importer les bibliothèques ne suffit pas.
         """
         import numpy as np
         import torch
-        import cupy as cp
         import onnxruntime as ort
         from lib.auto_ghs import ComputeBackend, HistogramAnalyzer, ghs_rgb
 
@@ -130,14 +129,14 @@ class CudaEnvironmentInstaller(GpuEnvironmentInstaller):
             raise RuntimeError('Calcul CUDA PyTorch incorrect')
         print(f'Cosmic Clarity : PyTorch {torch.__version__}, GPU {torch.cuda.get_device_name(0)}')
         backend = ComputeBackend('cuda')
-        data = cp.full((3, 8, 8), .1, dtype=cp.float32)
-        result = backend.numpy(ghs_rgb(data, .5, xp=cp))
+        data = backend.xp.asarray(np.full((3, 8, 8), .1, dtype=np.float32))
+        result = backend.numpy(ghs_rgb(data, .5, xp=backend.xp))
         if not np.isfinite(result).all() or not (result > .1).all():
             raise RuntimeError('Calcul CUDA AutoGHS incorrect')
         metrics = HistogramAnalyzer(256).analyze(data, backend).metrics
         if metrics['nonfinite_count'] or not np.isfinite(metrics['median']):
             raise RuntimeError('Histogrammes CUDA AutoGHS incorrects')
-        print(f'AutoGHS : CuPy {cp.__version__}, transfert et histogrammes CUDA réussis')
+        print(f'AutoGHS : PyTorch {torch.__version__}, transfert et histogrammes CUDA réussis')
         ort.preload_dlls(directory='')
         options = ort.SessionOptions()
         options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')

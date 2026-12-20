@@ -49,6 +49,7 @@ from lib.ghs_histogram_shape import (
     DEFAULT_RATIO_TOLERANCE, DEFAULT_SHOULDER_ADVANCE, TERMINAL_RATIO_WEIGHT,
 )
 from lib.star_separation import validate_rgb
+from lib.torch_backend import numpy_dtype
 from lib.type_defs import JSONReport
 
 if TYPE_CHECKING:
@@ -600,7 +601,7 @@ class QuartileGHSProcessor(processor):
         light : numpy.ndarray
             Luminosité 2D finie dans [0,1], de géométrie non vide.
         xp : module, optional
-            NumPy ou CuPy, identique au backend du tableau.
+            NumPy ou TorchArrayAPI (PyTorch), identique au backend du tableau.
 
         Returns
         -------
@@ -618,9 +619,9 @@ class QuartileGHSProcessor(processor):
         estimer des fractions de pixels, une population ou le bruit du ciel.
         """
         rows, columns = xp.nonzero(light >= BRIGHT_THRESHOLD)
-        if rows.size > MAX_HIGHLIGHT_PROBES:
+        if xp.size(rows) > MAX_HIGHLIGHT_PROBES:
             selected = xp.linspace(
-                0, rows.size - 1, MAX_HIGHLIGHT_PROBES, dtype=xp.int64,
+                0, xp.size(rows) - 1, MAX_HIGHLIGHT_PROBES, dtype=xp.int64,
             )
             rows, columns = rows[selected], columns[selected]
         pair_width = min(2, light.shape[1])
@@ -645,7 +646,7 @@ class QuartileGHSProcessor(processor):
         minimum : float
             Conservation minimale dans ]0,1], plafonnée à requested.
         xp : module, optional
-            NumPy ou CuPy, identique au backend de light.
+            NumPy ou TorchArrayAPI (PyTorch), identique au backend de light.
 
         Returns
         -------
@@ -704,7 +705,7 @@ class QuartileGHSProcessor(processor):
         parameters : dict of str to float
             Paramètres D/B/SP/LP/HP de ghs_rgb, validés par cette fonction.
         xp : module, optional
-            NumPy ou CuPy, identique au backend de image.
+            NumPy ou TorchArrayAPI (PyTorch), identique au backend de image.
         blackpoint : float, optional
             Point noir appliqué dans le type source avant conversion float64,
             comme dans le calcul plein champ historique.
@@ -735,7 +736,7 @@ class QuartileGHSProcessor(processor):
         """
         from lib.auto_ghs import ghs_rgb, linear_blackpoint
 
-        if image.ndim != 3 or image.shape[0] != 3 or image.size == 0:
+        if image.ndim != 3 or image.shape[0] != 3 or min(image.shape) == 0:
             raise ValueError('La transformation nécessite une image RGB non vide')
         if (type(block_pixels) is not int
                 or not 1 <= block_pixels <= MAX_TRANSFORM_BLOCK_PIXELS):
@@ -744,16 +745,19 @@ class QuartileGHSProcessor(processor):
         columns = min(width, block_pixels)
         rows = max(1, block_pixels // columns)
         output = xp.empty(image.shape, dtype=image.dtype)
+        # Les GPU Apple (MPS) n'ont pas de float64 : la courbe y est calculée
+        # en float32, à 1e-6 près de la référence (ghs_transfer).
+        precision = xp.float32 if getattr(xp, 'single_precision', False) else xp.float64
         for top in range(0, height, rows):
             for left in range(0, width, columns):
                 region = (slice(None), slice(top, top + rows), slice(left, left + columns))
                 block = image[region]
                 shifted = linear_blackpoint(block, blackpoint, xp=xp) if blackpoint else block
                 rendered = ghs_rgb(
-                    shifted.astype(xp.float64), **parameters,
+                    xp.asarray(shifted, dtype=precision), **parameters,
                     color_mode=color_mode, xp=xp,
                 )
-                output[region] = rendered.astype(image.dtype)
+                output[region] = xp.asarray(rendered, dtype=image.dtype)
                 # Ne pas conserver le bloc précédent pendant le calcul du suivant.
                 del block, shifted, rendered
         return output
@@ -1072,9 +1076,9 @@ class QuartileGHSProcessor(processor):
                 :, probe_rows[:, None], probe_columns[:, None] + pair_offsets,
             ])
 
-        probe_start = probe(start) if probe_rows.size else None
+        probe_start = probe(start) if xp.size(probe_rows) else None
         probe_stars = (probe(xp.asarray(stars))
-                       if stars is not None and probe_rows.size else None)
+                       if stars is not None and xp.size(probe_rows) else None)
         probe_before = (
             fixed.measure(
                 probe_start, probe_start, thresholds, analyzer.color_mode,
@@ -1102,7 +1106,7 @@ class QuartileGHSProcessor(processor):
                             'core_chroma_change'):
                     if complete.get(key) is None:
                         compact[key] = None
-        report['highlight_probe_count'] = int(probe_rows.size)
+        report['highlight_probe_count'] = int(xp.size(probe_rows))
         report['highlight_probe_before'] = probe_before
 
         def transform(
@@ -1145,7 +1149,7 @@ class QuartileGHSProcessor(processor):
             values = brightest[active]
             counts = engine.histogram(values, bins=HISTOGRAM_BINS, range=(0, 1), weights=selected)[0]
             high = values >= SATURATION_LEVEL
-            total = float(values.size if selected is None else selected.sum())
+            total = float(engine.size(values) if selected is None else selected.sum())
             part = float(high.sum() if selected is None else selected[high].sum())
             return (counts if engine is np else backend.numpy(counts),
                     part/total if total > 0 else 0.)
@@ -1395,7 +1399,7 @@ class QuartileGHSProcessor(processor):
             if self.preserve_shape:
                 # Des BP inférieurs à un epsilon d'intensité ajoutaient des
                 # doublons presque identiques au budget plein champ.
-                epsilon = np.finfo(data.dtype).eps
+                epsilon = np.finfo(numpy_dtype(data.dtype)).eps
                 points = [point for point in points if point == 0 or point >= epsilon]
 
             def score(point: float, params: dict[str, float]) -> JSONReport:
