@@ -137,6 +137,14 @@ appliquée : ce rendu est publié et annoté tel quel.
   jamais modifiés. Chaque étape écrit ses propres fichiers.
 - **Décisions tracées.** Chaque étape écrit un rapport `.json`, une synthèse
   `.txt` et une page `index.html`. Les essais rejetés et leurs motifs y figurent.
+- **Mémoire de la carte graphique.** Les bibliothèques de calcul gardent en
+  réserve la mémoire libérée par une étape. Avant chaque étape du
+  post-traitement et avant chaque mesure de mémoire libre, ces réserves
+  inutilisées sont rendues au pilote ; les tableaux encore utilisés restent
+  alloués. Sinon, une étape pourrait choisir le processeur faute de mémoire
+  disponible sur la carte graphique. Cette opération ne modifie aucun calcul,
+  seulement le choix du moteur
+  ([politique de calcul](../scripts/postProcess/compute-backend.md#réserves-gpu-rendues-au-pilote)).
 
 <a id="scripts"></a>
 

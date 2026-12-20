@@ -82,8 +82,15 @@ def test_report_path_must_differ_from_source(tmp_path: Path) -> None:
         sequence.post_process(source, source)
 
 
-def test_deconvolution_no_safe_improvement_continues_sequence(tmp_path: Path) -> None:
-    """La séquence poursuit après une déconvolution sans gain validé."""
+def test_deconvolution_no_safe_improvement_continues_sequence(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """La séquence poursuit après une déconvolution sans gain validé.
+
+    Les réserves GPU sont rendues avant chaque étape, même après un échec
+    toléré de l'étape précédente.
+    """
+    released: list[str] = []
+    monkeypatch.setattr("lib.postprocess.release_accelerator_memory", released.append)
 
     class _NoSafeDeconvolution(processor):
         def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -133,6 +140,7 @@ def test_deconvolution_no_safe_improvement_continues_sequence(tmp_path: Path) ->
     results = sequence.post_process(source, report, args=argparse.Namespace())
 
     assert denoise.seen_inputs == [source.resolve()]
+    assert released == ["Déconvolution", "Débruitage"]
     assert results["deconvolution"]["status"] == "no_safe_improvement"
     assert results["deconvolution"]["continued_with_original_image"] is True
     assert Path(results["deconvolution"]["output_image"]) == source.resolve()

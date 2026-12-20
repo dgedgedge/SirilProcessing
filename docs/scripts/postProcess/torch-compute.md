@@ -24,7 +24,9 @@ En auto, CUDA est préféré à MPS. L'absence de GPU utilisable, l'échec du
 précontrôle ou un budget supérieur à 80 % de la mémoire disponible sélectionne
 CPU avant calcul, avec avertissement. CUDA/MPS imposé échoue dans ce cas.
 La mémoire CUDA libre ou le budget MPS recommandé moins la mémoire pilote
-allouée est consulté. Ce contrôle est une estimation, pas une réservation.
+allouée est consulté, après avoir rendu au pilote les
+[réserves GPU inutilisées](compute-backend.md#réserves-gpu-rendues-au-pilote).
+Ce contrôle est une estimation, pas une réservation.
 Les pannes après initialisation se propagent sans recommencer sur CPU.
 
 ## 3. Contrats numériques

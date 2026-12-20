@@ -53,9 +53,9 @@ Deux moteurs indépendants produisent des candidats sur la même entrée :
 
 Si leurs sorties n'atteignent pas les objectifs, `PopulationGHSProcessor`
 effectue une troisième recherche depuis la même entrée. Il représente les
-4096 classes uniformes de luminosité par au plus 16 pixels chacune, répartis
-dans l'ordre spatial, avec un poids égal à leur population divisée par le
-nombre de représentants. Les pixels Y ≤ 1e-6 ont leur strate distincte.
+4096 classes uniformes de luminosité par au plus 16 pixels chacune, avec un
+poids égal à leur population divisée par le nombre de représentants. Les
+pixels Y ≤ 1e-6 ont leur strate distincte.
 Les classes rares sont ainsi conservées dans les prédictions, au lieu de
 disparaître dans une grille spatiale clairsemée. Dans AutoGHS, ces prédictions
 portent uniquement sur le fond sans étoiles. Ces histogrammes pondérés
@@ -63,6 +63,34 @@ restent des estimations : les gardes utilisent la grille spatiale et la sonde
 brillante, puis les finalistes sont vérifiés sur tous les pixels. Cette reprise
 ne relâche aucune protection et est omise si les deux premières recherches
 fournissent déjà un rendu atteignant les objectifs.
+
+Dans chaque classe, les représentants sont les 16 pixels de plus petit rang
+fixe. Ce rang (`stable_pixel_rank`) résulte de la finalisation splitmix64 de
+l'indice du pixel : il ne dépend que de la position du pixel, jamais de
+l'image ni de l'exécution, et deux pixels n'ont jamais le même rang. Le tirage
+est ainsi stable. Cet indice compte les pixels ligne après ligne depuis le
+premier du tableau : un recadrage qui change la largeur ou retire des lignes
+en tête décale les indices, donc les rangs. Seules les classes d'au plus
+16 pixels, gardées entières, conservent alors leurs représentants ; les classes
+plus peuplées renouvellent l'essentiel des leurs. La stabilité suppose le même
+cadrage. Si une perturbation minime de l'image, par exemple un écart
+de 1e-6 entre deux exécutions de StarNet, fait passer quelques pixels d'une
+classe à sa voisine, l'échantillon ne change que si ces pixels figurent parmi
+les représentants de leur ancienne ou de leur nouvelle classe. Un tirage à
+intervalles réguliers dans l'ordre de tri renouvelait au contraire une grande
+partie des représentants des classes touchées, souvent près de la moitié. Les
+gains estimés des candidats variaient alors d'environ 1 %, assez pour changer
+leur classement et le rendu final.
+
+Le tirage fixe ne réduit pas l'erreur d'estimation. Avec 16 représentants, les
+statistiques par canal, que la stratification sur Y ne contrôle pas, peuvent
+s'écarter de plusieurs pour cent de leur valeur sur tous les pixels. Sur une
+image de nébuleuse de 31 mégapixels, le pic de l'histogramme à 512 classes
+s'écartait de -2 à +11 % selon le canal.
+
+Le même échantillon sert à la recherche par morceaux (`ShapeGHSProcessor`,
+mode par défaut), qui hérite de `PopulationGHSProcessor`. En mode droite, il
+n'intervient que dans cette troisième recherche.
 
 Le sélecteur recompte leurs objectifs sur tous les pixels. Il préfère les
 sorties qui atteignent l'ensemble des objectifs, puis le nombre d'objectifs

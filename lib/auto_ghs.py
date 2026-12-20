@@ -21,6 +21,7 @@ from types import ModuleType
 import numpy as np
 
 from lib.compute_config import ComputeConfig
+from lib.gpu_memory import release_accelerator_memory
 from lib.ghs_render_quality import (
     EQUALIZATION_PEAK_LIMIT, HistogramRenderQuality, PEAK_WIDTH_REJECTION,
 )
@@ -66,8 +67,10 @@ class ComputeBackend:
         """Teste CUDA, réserve une marge VRAM et sinon choisit CPU seulement en auto.
 
         required_bytes estime les tableaux temporaires ; 20 % de la VRAM libre
-        reste disponible. Le moteur GHS peut reprendre une saturation CUDA sur
-        CPU en auto ; les autres erreurs se propagent normalement.
+        reste disponible, mesurée après vidage des réserves PyTorch et CuPy
+        inutilisées (lib/gpu_memory.py). Le moteur GHS peut reprendre une
+        saturation CUDA sur CPU en auto ; les autres erreurs se propagent
+        normalement.
         engine nomme le traitement dans le journal. Un choix CPU automatique
         émet un warning ; sur macOS, ce moteur ne possède pas de backend Metal.
         cuda reste accepté pour les contrôles internes exigeant NVIDIA.
@@ -88,6 +91,8 @@ class ComputeBackend:
             cupy = importlib.import_module("cupy")
             if cupy.cuda.runtime.getDeviceCount() < 1:
                 raise RuntimeError("Aucun périphérique CUDA")
+            # Réserves PyTorch (déconvolution) et CuPy des étapes précédentes.
+            release_accelerator_memory(engine)
             free, total = cupy.cuda.runtime.memGetInfo()
             if required_bytes > 0.8 * free:
                 raise RuntimeError(f"VRAM libre insuffisante : {free} octets")

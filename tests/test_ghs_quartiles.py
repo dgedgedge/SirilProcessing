@@ -17,7 +17,9 @@ from lib.auto_ghs import ComputeBackend, GHSOptimizer, HistogramAnalyzer
 from lib.config import Config
 from lib.type_defs import JSONReport
 from lib.ghs_log_histogram import HISTOGRAM_BINS
-from lib.ghs_quartiles import HP_GRID, QuartileGHSProcessor, isolated_blackpoint, quartile_profile
+from lib.ghs_quartiles import (
+    HP_GRID, QuartileGHSProcessor, isolated_blackpoint, quartile_profile, stable_pixel_rank,
+)
 
 
 def test_population_sample_preserves_rare_tail_and_weighted_transforms() -> None:
@@ -41,6 +43,38 @@ def test_population_sample_preserves_rare_tail_and_weighted_transforms() -> None
         np.histogram(predicted[0], bins=128, range=(0, 1), weights=weights)[0],
         np.histogram(transformed[0], bins=128, range=(0, 1))[0],
     )
+
+
+def test_population_sample_is_stable_when_one_pixel_changes_stratum() -> None:
+    """Un pixel qui change de strate modifie au plus un autre représentant.
+
+    Il ne peut évincer un représentant de sa nouvelle strate que si son rang
+    fixe est parmi les 16 plus petits ; l'ancien tirage en décalait beaucoup.
+    """
+    rng = np.random.default_rng(252)
+    plane = rng.uniform(.10, .11, 20000).astype('f4')
+    image = np.repeat(plane[None, None], 3, axis=0)
+    _, _, before = QuartileGHSProcessor.population_sample(image, 'human')
+    sampled = set(before.tolist())
+    moved = next(index for index in range(plane.size) if index not in sampled)
+    perturbed = image.copy()
+    # Un saut d'une strate (1/4096) suffit à décaler l'ancien tirage régulier.
+    perturbed[:, 0, moved] = min(1., float(plane[moved]) + 1/4096)
+    _, weights, after = QuartileGHSProcessor.population_sample(perturbed, 'human')
+    after_set = set(after.tolist())
+    assert after_set - sampled <= {moved}
+    assert len(sampled - after_set) <= 1
+    assert weights.sum() == pytest.approx(plane.size)
+
+
+def test_stable_pixel_rank_is_a_fixed_bijection() -> None:
+    """Le rang ne dépend que de l'indice et n'a pas d'égalité."""
+    indices = np.arange(100000, dtype=np.int64)
+    ranks = stable_pixel_rank(indices)
+    assert ranks.dtype == np.uint64
+    assert np.unique(ranks).size == indices.size
+    np.testing.assert_array_equal(stable_pixel_rank(indices[::-1]), ranks[::-1])
+    assert int(stable_pixel_rank(np.array([0]))[0]) == 0xE220A8397B1DCDAF
 
 
 def test_population_sample_keeps_inactive_pixels_separate_from_faint_signal() -> None:
