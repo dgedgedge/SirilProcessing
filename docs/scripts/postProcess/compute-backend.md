@@ -29,6 +29,47 @@ n'installe ni CuPy ni un fournisseur ONNX GPU. Le choix du calcul ne désactive
 pas les moteurs et ne remplace pas leurs dépendances manquantes. Les commandes
 Siril et le moteur interne StarNet conservent leurs propres réglages.
 
+### Réserves GPU rendues au pilote
+
+Les étapes du post-traitement s'exécutent dans un même processus. PyTorch
+et CuPy gardent en réserve la mémoire libérée par une étape pour la réutiliser.
+Le pilote la compte alors comme occupée, et l'étape suivante pourrait choisir
+le CPU faute de mémoire libre. Pour l'éviter,
+[`release_accelerator_memory`](../../../lib/gpu_memory.py) rend ces réserves au
+pilote :
+
+- avant chaque étape de la séquence de post-traitement ;
+- juste avant la mesure de mémoire libre des moteurs PyTorch (couleur finale,
+  bruit, filtres diffus, Richardson-Lucy) et d'AutoGHS.
+
+La fonction lance d'abord le ramasse-miettes Python. Elle vide ensuite la
+réserve PyTorch CUDA, ou, sans CUDA, la réserve MPS lorsqu'elle est utilisée,
+ainsi que les réserves CuPy de mémoire GPU et de mémoire hôte épinglée. Seules les
+bibliothèques déjà chargées sont concernées : la fonction n'en importe aucune.
+Elle ne crée pas de contexte CUDA pour mesurer : sans PyTorch CUDA initialisé
+ni réserve CuPy utilisée, rien n'est mesuré. Sinon, une ligne INFO donne la
+mémoire libre avant et après, par exemple « Couleur finale : réserves GPU
+vidées (torch-cuda, cupy) ; mémoire libre 4.88 → 7.90 Go ». La fonction
+laisse remonter les erreurs CUDA. Entre deux étapes, une telle erreur arrête la
+séquence. Pendant un précontrôle en mode auto, elle conduit au choix du CPU
+avec avertissement, comme tout échec de précontrôle.
+
+Mesure sur une carte de 8 Go et une image RGB d'environ 31 mégapixels.
+
+- Sans libération, la réserve PyTorch laissée par la restauration ramenait la
+  mémoire libre à 7,02 Go. AutoGHS (besoin estimé à 6,02 Go, au-delà de 80 %
+  de 7,02 Go) et la couleur finale passaient donc sur CPU. Une mesure isolée
+  après une déconvolution Richardson-Lucy de même taille attribue environ
+  1,2 Go à cette réserve.
+- Une fois AutoGHS sur CUDA, sa réserve CuPy d'environ 3 Go laissait 4,9 Go à
+  la couleur finale.
+- Avec la libération, AutoGHS et la couleur finale mesurent 7,9 Go libres et
+  s'exécutent sur CUDA.
+
+Avec la même entrée, la recherche AutoGHS prend les mêmes décisions sur CPU et
+sur CUDA ; les rendus diffèrent d'au plus 1,1e-6. Ces mesures portent sur un
+seul matériel.
+
 La résolution automatique intervient **avant le calcul**. Pour ONNX, un
 fournisseur annoncé mais non initialisable peut conduire au choix CPU pendant
 le chargement de la session, avant le premier appel d'inférence. Les erreurs de

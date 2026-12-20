@@ -38,6 +38,7 @@
 | [noise_tiles.py](../../lib/noise_tiles.py) | Sélectionner spatialement les tuiles de bruit et calculer leurs statistiques par lots NumPy/PyTorch |
 | [quality_processors.py](../../lib/quality_processors.py) | Séquencer les contrôles de qualité d'image sous forme de processeurs récursifs partageant les données |
 | diffuse_regions.py | Sélectionner les régions de référence par tailles et positions ; [algorithme et audit](../scripts/postProcess/diffuse-regions.md) |
+| [gpu_memory.py](../../lib/gpu_memory.py) | Rendre au pilote les réserves PyTorch et CuPy avant chaque étape et chaque précontrôle mémoire ; [politique de calcul](../scripts/postProcess/compute-backend.md#réserves-gpu-rendues-au-pilote) |
 | torch_backend.py | Sélectionner CUDA/MPS et partager les filtres et statistiques PyTorch ; [contrats numériques](../scripts/postProcess/torch-compute.md) |
 | diffuse_filters.py | Exécuter les convolutions diffuses sur SciPy CPU ou PyTorch CUDA/MPS avec contrôle initial et audit ; [moteur et limites](../scripts/postProcess/diffuse-regions.md#6-filtrages-multiscales-sur-gpu) |
 | [quality_star_processors.py](../../lib/quality_star_processors.py) | Séparer la détection Siril, les mesures locales et la comparaison stellaire |

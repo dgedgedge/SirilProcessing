@@ -31,6 +31,7 @@ from lib.final_annotation import FinalImageAnnotator
 from lib.final_color import FinalColorProcessor
 from lib.final_render import AutoGHSFinalRenderer
 from lib.compute_config import ComputeConfig
+from lib.gpu_memory import release_accelerator_memory
 from lib.logging_utils import (
     add_session_file_logging, log_duration, log_section, remove_session_file_logging,
 )
@@ -1653,6 +1654,10 @@ class _PostProcessorSequence(processor):
                 else:
                     _write_report(output_path, checkpoint)
                 PostProcessResume.save(Path(origin), output_path, checkpoint)
+            # Toutes les étapes partagent ce processus : rendre au pilote les
+            # réserves GPU laissées par la précédente avant qu'une autre ne
+            # mesure la mémoire libre.
+            release_accelerator_memory(title)
             stage_durations: dict[str, float] = {}
             try:
                 with log_duration(

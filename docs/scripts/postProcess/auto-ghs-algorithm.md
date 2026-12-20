@@ -252,7 +252,9 @@ Le choix du backend et la vérification VRAM ont lieu avant StarNet. Le budget
 est estimé à 16 tableaux RGB float32 plein champ plus 12 temporaires RGB
 float64 de bloc. Le budget du bloc vient de `--ghs-quartile-block-pixels`
 (262144 pixels par défaut). La géométrie réelle du FITS inclut les effets de
-mosaïque et de recadrage ; 20 % de la VRAM libre reste disponible. CuPy est facultatif et n'est pas ajouté aux
+mosaïque et de recadrage ; 20 % de la VRAM libre reste disponible. La VRAM
+libre est mesurée après avoir rendu au pilote les
+[réserves PyTorch et CuPy inutilisées](compute-backend.md#réserves-gpu-rendues-au-pilote). CuPy est facultatif et n'est pas ajouté aux
 dépendances CPU. Son installation doit correspondre au CUDA de la machine,
 selon la [documentation CuPy](https://docs.cupy.dev/en/stable/install.html).
 

@@ -16,6 +16,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from lib.compute_config import ComputeConfig
+from lib.gpu_memory import release_accelerator_memory
 from lib.type_defs import JSONReport
 
 if TYPE_CHECKING:
@@ -31,7 +32,9 @@ class TorchComputeBackend:
 
         auto privilégie CUDA puis MPS, sinon SciPy CPU. Une demande explicite
         cuda/mps indisponible échoue. MPS float64 choisit CPU en auto, sans
-        conversion silencieuse ; mps forcé exige des données float32.
+        conversion silencieuse ; mps forcé exige des données float32. Les
+        blocs que les réserves PyTorch et CuPy gardent inutilisés sont rendus
+        au pilote avant la mesure de mémoire libre (lib/gpu_memory.py).
         """
         if requested not in ('auto', 'cpu', 'cuda', 'mps'):
             raise ValueError('Backend PyTorch attendu : auto, cpu, cuda ou mps')
@@ -52,6 +55,8 @@ class TorchComputeBackend:
                 if self.name == 'mps' and requires_float64:
                     raise RuntimeError('MPS ne prend pas en charge float64 ; précision conservée sur CPU')
                 self.device = self.torch.device(self.name)
+                # Réserves des étapes précédentes : rendues avant la mesure.
+                release_accelerator_memory(engine)
                 self._check_memory()
                 with self.torch.inference_mode():
                     self._preflight()
