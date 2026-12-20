@@ -116,6 +116,31 @@ Le mode droite historique ne poursuit pas la recherche sur cet objectif.
 Si les objectifs ne sont pas tous atteints, le meilleur essai admissible est
 conservé avec le statut `TARGETS_NOT_REACHED`.
 
+Pendant la phase 6, les histogrammes des essais sont d’abord estimés sur un
+échantillon de pixels plutôt que sur l’image entière ; les mesures de qualité,
+dont la visibilité de l’objet, et les gardes portent sur une grille spatiale
+régulière. L’échantillon des histogrammes est stratifié par luminosité : la
+plage [0, 1] est découpée en 4096 classes de largeur 1/4096, et chaque classe
+fournit au plus 16 pixels ; les pixels quasi nuls (luminosité ≤ 1e-6) forment
+une classe à part. Chacun reçoit un poids égal à l’effectif de
+sa classe divisé par le nombre de représentants, si bien que les histogrammes
+estimés comptent la population entière ; les luminosités rares, comme les
+parties brillantes de l’objet, y restent présentes. Dans chaque classe, les
+représentants sont ceux de plus petit rang fixe, un nombre calculé à partir de
+la seule position du pixel. Si une petite perturbation de l’entrée, par
+exemple un écart minime entre deux exécutions de StarNet, fait passer quelques
+pixels d’une classe à sa voisine, l’échantillon ne change que si ces pixels
+figurent parmi les représentants de leur ancienne ou de leur nouvelle classe.
+Cela limite le renouvellement des représentants, sans garantir le même
+classement ni le même rendu sous perturbation, car les valeurs des pixels et
+les poids des classes peuvent encore changer. À entrée identique, le tirage
+est déterministe. Les finalistes sont ensuite vérifiés sur tous les pixels. L’estimation reste approximative pour
+chaque canal (rouge, vert, bleu), car la stratification porte sur la seule
+luminosité. Cet échantillon sert à la recherche par morceaux, par défaut ; en
+mode droite historique, il n’intervient que dans une troisième recherche,
+lancée si les deux premières n’atteignent pas les objectifs
+([échantillon stratifié](../scripts/postProcess/ghs-quartiles.md#1-objectif-et-place-dans-le-rendu)).
+
 `histogram_trials/` contient les histogrammes des essais et leur galerie ;
 `starless_zones.png` montre les zones de mesure.
 Références : [moteur GHS](../scripts/postProcess/auto-ghs-algorithm.md),

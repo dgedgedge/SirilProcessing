@@ -97,6 +97,36 @@ VALLEY_RATIO = .2
 # 4096 strates et 16 représentants : au plus 65552 pixels, zéros à part.
 POPULATION_STRATA = 4096
 PIXELS_PER_STRATUM = 16
+# Constantes de splitmix64 (Steele, Lea et Flood, OOPSLA 2014).
+_SPLITMIX_INCREMENT = np.uint64(0x9E3779B97F4A7C15)
+_SPLITMIX_MULTIPLIERS = (np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB))
+
+
+def stable_pixel_rank(indices: np.ndarray) -> np.ndarray:
+    """Attribue à chaque indice de pixel un rang pseudo-aléatoire fixe.
+
+    Parameters
+    ----------
+    indices : numpy.ndarray
+        Indices spatiaux aplatis, entiers positifs. Un scalaire est traité
+        comme un tableau d'un élément.
+
+    Returns
+    -------
+    numpy.ndarray
+        Rangs uint64 de même forme (au moins une dimension), issus de la finalisation splitmix64 de
+        l'indice. Cette fonction est une bijection de uint64 : deux indices
+        distincts ont des rangs distincts. Le rang ne dépend que de la
+        position du pixel, ni de l'image, ni de l'exécution.
+    """
+    # La multiplication uint64 est voulue modulo 2**64 : dépassement silencieux sur tableau.
+    rank = np.atleast_1d(np.asarray(indices)).astype(np.uint64) + _SPLITMIX_INCREMENT
+    rank ^= rank >> np.uint64(30)
+    rank *= _SPLITMIX_MULTIPLIERS[0]
+    rank ^= rank >> np.uint64(27)
+    rank *= _SPLITMIX_MULTIPLIERS[1]
+    rank ^= rank >> np.uint64(31)
+    return rank
 
 
 def quartile_profile(
@@ -190,10 +220,20 @@ class QuartileGHSProcessor(processor):
         tuple of numpy.ndarray
             Pixels (3, 1, N), poids (1, N), et indices spatiaux aplatis (N,).
             Les poids somment à la population exacte ; chaque strate uniforme
-            de 1/4096 fournit au plus 16 pixels répartis dans l'ordre spatial.
+            de 1/4096 fournit au plus 16 pixels. Ce sont ceux de plus petit
+            rang fixe (stable_pixel_rank), rendus dans l'ordre spatial.
             Les valeurs Y <= 1e-6 occupent une strate distincte. Ce sondage
             estime les histogrammes ; les gardes restent spatiales et les
             finalistes sont toujours recomptés sur tous les pixels.
+
+        Notes
+        -----
+        Le rang fixe rend le tirage stable. Si un pixel change de strate
+        sous une perturbation minime de l'image, il ne modifie le tirage que
+        s'il fait partie des 16 représentants de son ancienne ou de sa
+        nouvelle strate. Un tirage à intervalles réguliers dans l'ordre de
+        tri renouvelait au contraire une grande partie des représentants de
+        ces strates, souvent près de la moitié.
         """
         from lib.auto_ghs import luminance
 
@@ -209,8 +249,10 @@ class QuartileGHSProcessor(processor):
         for size in sizes:
             if size:
                 count = min(int(size), PIXELS_PER_STRATUM)
-                positions = np.linspace(start, start+size-1, count, dtype=np.int64)
-                indices.append(order[positions])
+                members = order[start:start+size]
+                if size > count:
+                    members = members[np.argpartition(stable_pixel_rank(members), count-1)[:count]]
+                indices.append(np.sort(members))
                 weights.append(np.full(count, size/count, dtype=np.float64))
             start += int(size)
         selected = np.concatenate(indices)
