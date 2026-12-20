@@ -68,7 +68,12 @@ Dans chaque classe, les représentants sont les 16 pixels de plus petit rang
 fixe. Ce rang (`stable_pixel_rank`) résulte de la finalisation splitmix64 de
 l'indice du pixel : il ne dépend que de la position du pixel, jamais de
 l'image ni de l'exécution, et deux pixels n'ont jamais le même rang. Le tirage
-est ainsi stable. Si une perturbation minime de l'image, par exemple un écart
+est ainsi stable. Cet indice compte les pixels ligne après ligne depuis le
+premier du tableau : un recadrage qui change la largeur ou retire des lignes
+en tête décale les indices, donc les rangs. Seules les classes d'au plus
+16 pixels, gardées entières, conservent alors leurs représentants ; les classes
+plus peuplées renouvellent l'essentiel des leurs. La stabilité suppose le même
+cadrage. Si une perturbation minime de l'image, par exemple un écart
 de 1e-6 entre deux exécutions de StarNet, fait passer quelques pixels d'une
 classe à sa voisine, l'échantillon ne change que si ces pixels figurent parmi
 les représentants de leur ancienne ou de leur nouvelle classe. Un tirage à
