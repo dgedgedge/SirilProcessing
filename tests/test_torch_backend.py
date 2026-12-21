@@ -174,3 +174,87 @@ def test_hybrid_noise_empty_mask_and_excluded_invalid_pixels() -> None:
     before[~masks] = np.nan
     sigma, _ = backend.statistics(before, before, masks)
     assert np.isfinite(sigma).all() and sigma.max() < 1e-10
+
+
+def test_autoghs_array_operations_match_numpy() -> None:
+    """Les opérations NumPy ajoutées pour AutoGHS gardent les conventions NumPy."""
+    xp = tensor_backend().xp
+    rng = np.random.default_rng(71)
+    values = rng.uniform(-.05, 1.05, (40, 50)).astype('f4')
+    values[0, :4] = [0., .25, .5, 1.]  # bornes exactes des classes
+    weights = rng.uniform(.5, 2., values.shape).astype('f4')
+    tensor = xp.asarray(values)
+    for bins in (4, 128):
+        expected, edges = np.histogram(values, bins=bins, range=(0, 1))
+        counts, actual_edges = xp.histogram(tensor, bins=bins, range=(0, 1))
+        np.testing.assert_array_equal(counts.numpy(), expected)
+        np.testing.assert_array_equal(actual_edges.numpy(), edges)
+    expected = np.histogram(values, bins=64, range=(0, .5), weights=weights)[0]
+    actual = xp.histogram(tensor, bins=64, range=(0, .5), weights=xp.asarray(weights))[0]
+    np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-6)
+    ordered = np.cumsum(np.array([3, 0, 2, 5]))
+    for side in ('left', 'right'):
+        for value in (0, 3, 3.5, 5, 10, 11):
+            assert int(xp.searchsorted(xp.asarray(ordered), value, side=side).item()) == \
+                np.searchsorted(ordered, value, side=side)
+    grid = np.linspace(0, 1, 9)
+    table = np.sqrt(grid)
+    positions = np.r_[-.1, 0., .125, .3, 1., 1.2].astype('f8')
+    np.testing.assert_allclose(xp.interp(xp.asarray(positions), xp.asarray(grid), xp.asarray(table)).numpy(),
+                               np.interp(positions, grid, table), rtol=0, atol=1e-15)
+    counts = rng.integers(0, 1000, 300)
+    np.testing.assert_array_equal(xp.cumsum(xp.asarray(counts)).numpy(), np.cumsum(counts))
+    # En float32, l'ordre d'accumulation peut différer d'un arrondi.
+    np.testing.assert_allclose(xp.cumsum(tensor).numpy(), np.cumsum(values, dtype='f4'), rtol=2e-6)
+    np.testing.assert_array_equal(xp.sort(tensor[0]).numpy(), np.sort(values[0]))
+    ties = np.array([.2, .1, .2, .1], dtype='f4')
+    np.testing.assert_array_equal(xp.argsort(xp.asarray(ties)).numpy(), np.argsort(ties, kind='stable'))
+    np.testing.assert_array_equal(xp.linspace(0, 9, 4, dtype=xp.int64).numpy(),
+                                  np.linspace(0, 9, 4, dtype=np.int64))
+    for actual, expected in zip(xp.nonzero(tensor > .9), np.nonzero(values > .9)):
+        np.testing.assert_array_equal(actual.numpy(), expected)
+    assert xp.size(tensor) == values.size and xp.size(tensor[:0]) == 0
+    copied = xp.copy(tensor)
+    copied[0, 0] = 7
+    assert float(tensor[0, 0]) == 0
+    assert xp.mean(tensor > .5).dtype == torch.float64
+    assert float(xp.mean(tensor > .5)) == pytest.approx(float(np.mean(values > .5)), abs=1e-15)
+    np.testing.assert_array_equal(xp.maximum(0, tensor).numpy(), np.maximum(0, values))
+    np.testing.assert_array_equal(xp.minimum(1, tensor).numpy(), np.minimum(1, values))
+
+
+def test_mps_array_api_keeps_float32_only() -> None:
+    """Sur MPS, un float64 NumPy sans type demandé devient float32, et nul autre."""
+    xp = tensor_backend('mps').xp
+    assert xp.single_precision
+    assert xp.asarray(np.ones(3)).dtype == torch.float32
+    assert xp.asarray(np.ones(3, dtype='f4')).dtype == torch.float32
+    assert xp.asarray(np.ones(3, dtype=np.int64)).dtype == torch.int64
+    assert xp.mean(xp.asarray(np.ones(3, dtype='f4')) > 0).dtype == torch.float32
+    assert not tensor_backend('cuda').xp.single_precision
+
+
+def test_cuda_histogram_fast_path_matches_numpy() -> None:
+    """Le chemin torch.histc de CUDA donne les effectifs exacts de NumPy.
+
+    Bornes exactes des classes, NaN, valeurs hors domaine et une classe de
+    plus de 2**24 pixels, au-delà de laquelle un compteur float32 dériverait.
+    """
+    if not torch.cuda.is_available():
+        pytest.skip('CUDA indisponible')
+    backend = TorchComputeBackend('cpu')
+    backend.name, backend.torch, backend.device = 'cuda', torch, torch.device('cuda')
+    xp = backend.xp
+    values = np.random.default_rng(3).uniform(-.01, 1.01, 17_000_000 + 4096).astype('f4')
+    values[:2052] = np.arange(2052) % 513 / 512
+    values[2052:2060] = np.nan
+    values[4096:] = .0
+    values[-4096:] = np.random.default_rng(4).uniform(0, 1, 4096)
+    for dtype in ('f4', 'f8'):
+        tensor = torch.as_tensor(values.astype(dtype), device='cuda')
+        for bins in (128, 512):
+            counts, edges = xp.histogram(tensor, bins=bins, range=(0, 1))
+            expected, expected_edges = np.histogram(values.astype(dtype), bins=bins, range=(0, 1))
+            assert counts.dtype == torch.int64
+            np.testing.assert_array_equal(counts.cpu().numpy(), expected)
+            np.testing.assert_array_equal(edges.cpu().numpy(), expected_edges)

@@ -761,38 +761,39 @@ def test_invalid_transform_blocks_are_rejected(block_pixels: int) -> None:
 
 
 def test_cuda_block_transform_limits_full_size_allocations() -> None:
-    """Un vrai GPU ne reçoit aucune allocation float64 RGB de tout le champ."""
+    """Un vrai GPU ne reçoit aucune allocation float64 RGB de tout le champ.
+
+    Le pic de mémoire PyTorch pendant la transformation est la sortie float32
+    plus les temporaires float64 d'un bloc. Un champ float64 complet ajouterait
+    deux fois la sortie. Mesuré : 12,6 tampons de bloc, pour 12 au budget
+    nominal de estimate_working_bytes ; la marge de 50 % couvre cet écart.
+    """
+    from lib.auto_ghs import GHS_TRANSFORM_FLOAT64_BUFFERS
+
     try:
         backend = ComputeBackend('cuda')
     except RuntimeError as error:
         pytest.skip(str(error))
-    from cupy.cuda import MemoryHook
-
-    source = np.random.default_rng(6).random((3, 512, 1024), dtype=np.float32)
+    torch = backend.accelerator.torch
+    source = np.random.default_rng(6).random((3, 1024, 2048), dtype=np.float32)
     device = backend.xp.asarray(source)
     params = dict(D=2.3, B=5., SP=.2, LP=.1, HP=.5)
-    sizes = []
-
-    class AllocationSizes(MemoryHook):
-        """Observe les demandes réelles au pool CUDA pendant la transformation."""
-
-        name = 'test_ghs_block_allocations'
-
-        def malloc_postprocess(self, **kwargs: int) -> None:
-            """Retient la taille demandée, avant tout arrondi du pool."""
-            sizes.append(kwargs['size'])
-
-    with AllocationSizes():
-        output = QuartileGHSProcessor.transform_candidate(
-            device, params, backend.xp, blackpoint=.003, block_pixels=65536,
-        )
-    backend.xp.cuda.get_current_stream().synchronize()
+    block_pixels = 65536
+    torch.cuda.synchronize()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    output = QuartileGHSProcessor.transform_candidate(
+        device, params, backend.xp, blackpoint=.003, block_pixels=block_pixels,
+    )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
     expected = QuartileGHSProcessor.transform_candidate(
-        source, params, blackpoint=.003, block_pixels=65536,
+        source, params, blackpoint=.003, block_pixels=block_pixels,
     )
     np.testing.assert_allclose(backend.numpy(output), expected, atol=2e-6, rtol=2e-6)
     np.testing.assert_array_equal(backend.numpy(device), source)
-    assert sizes and max(sizes) <= source.nbytes
+    block_budget = GHS_TRANSFORM_FLOAT64_BUFFERS * 3 * block_pixels * 8
+    assert peak - source.nbytes <= 1.5 * block_budget < 2 * source.nbytes
 
 
 def test_diffuse_guard_rejects_the_m33_dimming_pattern() -> None:

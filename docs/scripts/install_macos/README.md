@@ -22,7 +22,7 @@ pilote NVIDIA n'est nécessaire. Les téléchargements peuvent être volumineux.
 |---|---|
 | Cosmic Clarity | PyTorch **MPS**, CPU si MPS indisponible avant le traitement |
 | GraXpert | ONNX **CoreML**, CPU si aucun fournisseur utilisable au démarrage |
-| AutoGHS | **CPU** NumPy/SciPy ; son moteur CuPy/CUDA ne cible pas Metal |
+| AutoGHS | PyTorch **MPS** en float32, CPU si indisponible au précontrôle ; [précision](../postProcess/auto-ghs-algorithm.md#précision) |
 | Couleur finale et filtres diffus | PyTorch **MPS**, CPU si indisponible au précontrôle |
 | Bruit sur tuiles | Retrait des plans CPU float64, statistiques des résidus PyTorch **MPS** |
 | Siril et StarNet | Applications externes, paramètres et compatibilité propres |
@@ -69,7 +69,10 @@ Le contrôle s'exécute dans le venv choisi. Il compare le réseau Cosmic Clarit
 sur MPS au même réseau CPU avec des poids aléatoires, en float32 (tolérances
 relatives `1e-3`, absolues `1e-4`). Il exécute aussi un petit graphe ONNX Add et
 exige un événement CoreML dans le profil d'exécution, pas seulement un fournisseur
-annoncé. Les traces sont temporaires et aucun poids astronomique n'est téléchargé.
+annoncé. Enfin, il calcule un étirement GHS RGB d'AutoGHS sur MPS, en float32, et le
+compare à la référence CPU float64 (écart absolu `2e-6` au plus), puis vérifie
+un histogramme MPS. Les traces sont temporaires et aucun poids astronomique
+n'est téléchargé.
 Cela ne certifie ni les performances, ni tous les modèles GraXpert, ni le
 matériel GPU/Neural Engine effectivement choisi en interne par CoreML.
 
@@ -103,15 +106,15 @@ se mémorisent avec `-S` et priment sur la politique globale. Utiliser
 `--compute-backend cpu` pour tous les moteurs sans surcharge explicite.
 Les choix globaux sont `auto` et `cpu`, sans distinction de fabricant.
 L'ancien `--compute-backend cuda` est converti en `auto` avec avertissement.
-Un moteur qui choisit le CPU en auto émet un WARNING ; AutoGHS
-précise l'absence de moteur Metal implémenté.
+Un moteur qui choisit le CPU en auto émet un WARNING avec la cause.
 
 Les réglages NVIDIA/CPU enregistrés sur une autre machine restent prioritaires :
 mettre `cosmic_device` et `graxpert_gpu` à `null` pour retrouver l'héritage de
 `compute_backend: "auto"`. L'installation ne modifie pas cette configuration.
 
 Aucune panne MPS en cours d'inférence ne relance silencieusement le calcul sur
-CPU. GraXpert conserve son repli après panne uniquement sur demande explicite
+CPU. Seul AutoGHS reprend une fois sur CPU, avec un WARNING, si MPS manque de
+mémoire en mode `auto`. GraXpert conserve son repli après panne uniquement sur demande explicite
 avec `--graxpert-cpu-fallback`. Les opérations ONNX auxiliaires peuvent rester
 sur CPU dans une même session CoreML.
 

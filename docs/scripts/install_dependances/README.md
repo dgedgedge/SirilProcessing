@@ -18,7 +18,7 @@ propres dépendances et Chromium automatiquement, selon le
 | Plateforme détectée | Dépendances et calculs de contrôle |
 |---|---|
 | Linux x86_64, NVIDIA | PyTorch CUDA, ONNX Runtime GPU, CuPy et `dbus-python` pour PowerGuard ; contrôles CUDA des trois moteurs |
-| macOS 14+, Apple Silicon, Python arm64 natif | PyTorch MPS et ONNX CoreML ; réseau MPS comparé au CPU et nœud ONNX CoreML réellement exécuté |
+| macOS 14+, Apple Silicon, Python arm64 natif | PyTorch MPS et ONNX CoreML ; réseau et courbe AutoGHS MPS comparés au CPU, nœud ONNX CoreML réellement exécuté |
 
 Python 3.11 à 3.14, venv et pip avec l'option `--python` sont requis. Le Python
 système fournit pip, mais tous les paquets sont installés dans le venv cible.
@@ -145,8 +145,8 @@ des conflits CPU/GPU et des contrôles dans [Installation CUDA](../install_cuda/
 
 Sur Mac, les roues MPS et CoreML viennent du seul PyPI. Aucun paquet CUDA n'est
 installé. CoreML peut répartir les opérations entre CPU, GPU et Neural Engine ;
-AutoGHS reste sur CPU ; la couleur finale et les diagnostics bruit/diffus
-disposent du moteur PyTorch MPS. Le contrôle ne garantit pas que tous
+AutoGHS, la couleur finale et les diagnostics bruit/diffus disposent du
+moteur PyTorch MPS. Le contrôle ne garantit pas que tous
 les modèles GraXpert s'exécutent intégralement sur GPU. Voir
 [Installation Apple Silicon](../install_macos/README.md).
 

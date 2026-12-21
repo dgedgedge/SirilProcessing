@@ -131,18 +131,19 @@ def test_cuda_errors_propagate(no_gpu_modules: None, monkeypatch: pytest.MonkeyP
 
 
 def test_autoghs_backend_releases_before_measuring(monkeypatch: pytest.MonkeyPatch) -> None:
-    """La mémoire libre d'AutoGHS est lue après le vidage des réserves."""
+    """AutoGHS passe par le précontrôle PyTorch : réserves vidées, puis mesure."""
     import lib.auto_ghs as auto_ghs
+    import lib.torch_backend as torch_backend
     events: list[str] = []
-    runtime = SimpleNamespace(getDeviceCount=lambda: 1,
-                              memGetInfo=lambda: events.append('measure') or (1 << 30, 8 << 30))
-    cupy = SimpleNamespace(cuda=SimpleNamespace(runtime=runtime), float32='float32',
-                           asarray=lambda values, dtype: values, sum=lambda values: SimpleNamespace(item=lambda: 1),
-                           __version__='test')
-    monkeypatch.setattr(auto_ghs.platform, 'system', lambda: 'Linux')
-    monkeypatch.setattr(auto_ghs.importlib, 'import_module', lambda name: cupy)
-    monkeypatch.setattr(auto_ghs, 'release_accelerator_memory',
+    torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True),
+                            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+                            device=lambda name: name, inference_mode=lambda: nullcontext())
+    monkeypatch.setattr(torch_backend.importlib, 'import_module', lambda name: torch)
+    monkeypatch.setattr(torch_backend, 'release_accelerator_memory',
                         lambda stage: events.append(f'release {stage}'))
+    monkeypatch.setattr(torch_backend.TorchComputeBackend, '_check_memory',
+                        lambda self: events.append('measure'))
+    monkeypatch.setattr(torch_backend.TorchComputeBackend, '_preflight', lambda self: None)
     backend = auto_ghs.ComputeBackend('auto', required_bytes=1)
     assert backend.name == 'cuda'
     assert events == ['release AutoGHS', 'measure']

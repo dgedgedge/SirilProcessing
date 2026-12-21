@@ -60,7 +60,8 @@ L'installation utilise deux appels pip avec des index séparés : d'abord
 |---|---|---|
 | Cosmic Clarity | PyTorch `2.10.0+cu128` | CUDA 12.8, cuDNN fourni par les dépendances PyTorch |
 | GraXpert | `onnxruntime-gpu==1.26.0` | CUDA 12.8, cuDNN 9 |
-| AutoGHS | `cupy-cuda12x[ctk]==14.2.0` | Composants CUDA Python fournis par `cuda-toolkit==12.8.1` |
+| AutoGHS | PyTorch `2.10.0+cu128`, partagé avec Cosmic Clarity | CUDA 12.8 |
+| CuPy, facultatif pour solarEclipseGif | `cupy-cuda12x[ctk]==14.2.0` | Composants CUDA Python fournis par `cuda-toolkit==12.8.1` |
 
 Le fichier Cosmic Clarity utilise exclusivement
 `--index-url https://download.pytorch.org/whl/cu128`. Le fichier CUDA utilise
@@ -109,9 +110,12 @@ un compilateur et les en-têtes Python, D-Bus et GLib. Les paquets système rest
 Les vérifications finales sont exécutées dans un processus du venv cible :
 
 - produit matriciel PyTorch sur CUDA ;
-- transfert GHS, histogrammes et quantiles CuPy sur CUDA, avec retour des valeurs
-  et contrôle numérique ;
+- transfert GHS, histogrammes et quantiles AutoGHS en PyTorch sur CUDA, avec
+  retour des valeurs et contrôle numérique ;
 - petite session ONNX MatMul, fournisseur CUDA exigé et repli CPU désactivé.
+
+CuPy reste installé pour l'accélération facultative de solarEclipseGif, mais
+aucun calcul CuPy n'est vérifié : AutoGHS ne l'utilise plus.
 
 ONNX précharge les bibliothèques NVIDIA installées par pip, également lors de
 l'inférence GraXpert normale. Les versions et résultats sont écrits dans la

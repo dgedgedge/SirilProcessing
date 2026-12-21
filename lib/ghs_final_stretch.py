@@ -198,7 +198,7 @@ class ProtectedGHSFinalizer(processor):
             result['diffuse_visibility'] = None
         active_light = light[reference > 1e-6]
         result['dark_fraction'] = (float(xp.mean(active_light < DARK_LEVEL).item())
-                                   if active_light.size else None)
+                                   if xp.size(active_light) else None)
         counts = xp.histogram(active_light, bins=HISTOGRAM_BINS, range=(0, 1))[0]
         result['histogram_counts'] = (counts if xp is np else xp.asnumpy(counts)).tolist()
         result['log_histogram'] = fit_log_tail_counts(

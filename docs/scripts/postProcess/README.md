@@ -254,7 +254,7 @@ Voir aussi son [moteur et ses histogrammes](auto-ghs-algorithm.md) et le
 [traitement séparé des étoiles](star-rendering.md). Le mode
 [champ stellaire](star-field.md) rend un amas sans nébulosité sans séparation.
 En mode `auto`, une
-saturation mémoire CUDA dans le moteur GHS autorise une reprise CPU unique,
+saturation mémoire GPU (CUDA ou MPS) dans le moteur GHS autorise une reprise CPU unique,
 sans relancer StarNet. Les autres pannes restent fatales, sans substitution
 de rendu ; voir la [politique CPU/GPU](compute-backend.md).
 

@@ -99,9 +99,11 @@ def validate_rgb(data: np.ndarray, *, allow_upper_overshoot: bool = False) -> No
         Géométrie invalide, données non finies, valeurs négatives ou dépassement
         de 1 sans autorisation explicite.
     """
-    if data.ndim != 3 or data.shape[0] != 3 or data.size == 0:
+    if data.ndim != 3 or data.shape[0] != 3 or min(data.shape) == 0:
         raise ValueError("AutoGHS nécessite un FITS RGB linéaire à trois plans")
-    if not np.isfinite(data).all():
+    # Un tenseur PyTorch (GPU) porte sa propre méthode : NumPy ne peut pas le lire.
+    finite = data.isfinite() if hasattr(data, 'isfinite') else np.isfinite(data)
+    if not finite.all():
         raise ValueError("AutoGHS refuse les pixels NaN/Inf")
     if data.min() < 0 or (not allow_upper_overshoot and data.max() > 1):
         raise ValueError(

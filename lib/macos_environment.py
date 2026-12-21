@@ -69,8 +69,28 @@ class MacOSEnvironmentInstaller(GpuEnvironmentInstaller):
                         '--venv', str(self.venv), '--verify-worker'], check=True)
 
     @staticmethod
+    def verify_autoghs() -> None:
+        """Compare la courbe GHS et les histogrammes MPS à la référence CPU.
+
+        Les GPU Apple n'ont pas de float64 : la courbe y est calculée en
+        float32 et comparée à la référence float64 à la tolérance documentée.
+        """
+        import numpy as np
+        from lib.auto_ghs import ComputeBackend, HistogramAnalyzer, ghs_rgb
+
+        backend = ComputeBackend('mps')
+        data = np.random.default_rng(71).uniform(0, 1, (3, 16, 16)).astype(np.float32)
+        actual = backend.numpy(ghs_rgb(backend.xp.asarray(data), 2, 15, .12, xp=backend.xp))
+        np.testing.assert_allclose(actual, ghs_rgb(data.astype(np.float64), 2, 15, .12),
+                                   atol=2e-6, rtol=0)
+        metrics = HistogramAnalyzer(256).analyze(backend.xp.asarray(data), backend).metrics
+        if metrics['nonfinite_count'] or not np.isfinite(metrics['median']):
+            raise RuntimeError('Histogrammes MPS AutoGHS incorrects')
+        print(f'AutoGHS : backend {backend.name}, courbe GHS et histogrammes validés contre CPU')
+
+    @staticmethod
     def verify_worker() -> None:
-        """Compare un réseau MPS au CPU et exige un nœud ONNX exécuté par CoreML.
+        """Compare un réseau et AutoGHS MPS au CPU ; exige un nœud ONNX CoreML.
 
         Le réseau Cosmic Clarity utilise des poids aléatoires : aucun modèle
         astronomique n'est téléchargé. Le profil ONNX atteste la prise en charge
@@ -113,4 +133,4 @@ class MacOSEnvironmentInstaller(GpuEnvironmentInstaller):
                        for event in trace):
                 raise RuntimeError('Le graphe de contrôle ONNX a été exécuté sans CoreML')
         print(f'GraXpert : ONNX Runtime {ort.__version__}, calcul CoreML confirmé')
-        print('AutoGHS et couleur finale : CPU sur macOS (CuPy/CUDA non applicable)')
+        MacOSEnvironmentInstaller.verify_autoghs()

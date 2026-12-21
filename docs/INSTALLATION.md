@@ -33,7 +33,7 @@ les dépendances Python n’installe ni Siril, ni StarNet, ni l’application Gr
 | ONNX Runtime et poids GraXpert 3.0.2 | Moteur de débruitage GraXpert, facultatif | `install_dependances.sh` pour le runtime adapté et les poids |
 | Application GraXpert | Acquisition des poids manquants uniquement | Logiciel externe, inutile si un modèle local conforme est déjà présent |
 | PyTorch et poids Cosmic Clarity | Moteurs de netteté et débruitage Cosmic Clarity | `install_dependances.sh` pour les dépendances et les poids |
-| CuPy ou fournisseur ONNX GPU | Accélération AutoGHS ou GraXpert | Dépendances GPU distinctes ; le calcul CPU reste disponible |
+| Fournisseur ONNX GPU, CuPy | Accélération GraXpert ; CuPy facultatif pour solarEclipseGif | Dépendances GPU distinctes ; le calcul CPU reste disponible |
 | Tkinter | Interfaces graphiques des visualiseurs | Paquet système, par exemple `python3-tk` sous Debian/Ubuntu |
 | MkDocs, Playwright et Chromium | Construction du site, du HTML autonome et du PDF | `requirements-docs.txt`, puis navigateur Chromium séparément |
 | `dbus-python` et services d’énergie Linux | PowerGuard | `requirements-power.txt` installé automatiquement sous Linux ; l’absence des services ne bloque pas le calcul |
@@ -231,8 +231,9 @@ les poids par défaut ; utiliser `--no-models` pour différer leur acquisition.
 
 `--compute-backend auto`, réglage général par défaut, choisit le GPU disponible
 pour chaque moteur ou le CPU avant calcul. **Ce choix n’installe aucune
-dépendance GPU.** PyTorch CUDA, `onnxruntime-gpu` pour GraXpert et CuPy pour
-AutoGHS sont trois installations distinctes. Le pilote et les bibliothèques
+dépendance GPU.** PyTorch CUDA (Cosmic Clarity, AutoGHS et calculs de
+couleur), `onnxruntime-gpu` pour GraXpert et CuPy sont trois installations
+distinctes. Le pilote et les bibliothèques
 doivent être compatibles avec le runtime choisi ; voir la
 [politique de calcul CPU/GPU](scripts/postProcess/compute-backend.md).
 

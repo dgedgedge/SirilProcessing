@@ -99,7 +99,7 @@ finaux. Une perte de 0,1 % n'est pas certifiée depuis le seul sondage spatial.
 Le candidat retenu est reconstruit avec le **BP complet enregistré**, sans
 réestimer une nouvelle correction après le choix.
 
-Le calcul fonctionne sur NumPy ou CuPy. Il ajoute un histogramme de minima et
+Le calcul fonctionne sur NumPy ou PyTorch (CUDA, MPS). Il ajoute un histogramme de minima et
 un recalage affine ; il ne conserve pas de collection d'images GPU. Les JPEG
 optionnels suivent le [mécanisme de captures sur disque](ghs-histogram-shape.md#151-images-jpeg-de-chaque-essai).
 

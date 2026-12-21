@@ -13,7 +13,7 @@
 | [stacking_annotation.py](../../lib/stacking_annotation.py) | Lire la provenance des poses et panneaux pour les [compteurs annotés](../scripts/postProcess/annotations.md) |
 | [postprocess_resume.py](../../lib/postprocess_resume.py) | Conserver la provenance et retrouver l’entrée linéaire pour la [reprise du rendu final](../scripts/postProcess/README.md#relance-autoghs-seul) |
 | [cuda_environment.py](../../lib/cuda_environment.py) | Installer les dépendances du venv commun et vérifier les trois moteurs [CUDA](../scripts/install_cuda/README.md) |
-| [macos_environment.py](../../lib/macos_environment.py) | Installer les dépendances Apple Silicon et contrôler MPS/CoreML ; [guide Mac](../scripts/install_macos/README.md) |
+| [macos_environment.py](../../lib/macos_environment.py) | Installer les dépendances Apple Silicon et contrôler MPS (réseau, AutoGHS) et CoreML ; [guide Mac](../scripts/install_macos/README.md) |
 | [gpu_environment.py](../../lib/gpu_environment.py) | Partager la sélection du venv, les appels pip et le graphe de contrôle entre les installateurs GPU |
 | [dependency_installation.py](../../lib/dependency_installation.py) | Détecter la plateforme, orchestrer installation/test et nettoyer explicitement le venv ; [commande commune](../scripts/install_dependances/README.md) |
 | [installation_assets.py](../../lib/installation_assets.py) | Précharger les modèles et résoudre leurs chemins ; [ressources de l'installateur](../scripts/install_dependances/resources.md) |
@@ -39,7 +39,7 @@
 | [quality_processors.py](../../lib/quality_processors.py) | Séquencer les contrôles de qualité d'image sous forme de processeurs récursifs partageant les données |
 | diffuse_regions.py | Sélectionner les régions de référence par tailles et positions ; [algorithme et audit](../scripts/postProcess/diffuse-regions.md) |
 | [gpu_memory.py](../../lib/gpu_memory.py) | Rendre au pilote les réserves PyTorch et CuPy avant chaque étape et chaque précontrôle mémoire ; [politique de calcul](../scripts/postProcess/compute-backend.md#réserves-gpu-rendues-au-pilote) |
-| torch_backend.py | Sélectionner CUDA/MPS et partager les filtres et statistiques PyTorch ; [contrats numériques](../scripts/postProcess/torch-compute.md) |
+| torch_backend.py | Sélectionner CUDA/MPS et partager les filtres, statistiques et opérations tableau PyTorch (couleur, bruit, AutoGHS) ; [contrats numériques](../scripts/postProcess/torch-compute.md) |
 | diffuse_filters.py | Exécuter les convolutions diffuses sur SciPy CPU ou PyTorch CUDA/MPS avec contrôle initial et audit ; [moteur et limites](../scripts/postProcess/diffuse-regions.md#6-filtrages-multiscales-sur-gpu) |
 | [quality_star_processors.py](../../lib/quality_star_processors.py) | Séparer la détection Siril, les mesures locales et la comparaison stellaire |
 | [restoration_quality.py](../../lib/restoration_quality.py) | Évaluer les candidats sur des masques indépendants des moteurs et du gradient |
