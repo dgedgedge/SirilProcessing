@@ -246,7 +246,7 @@ def test_chroma_rgb_direction_and_gamut(policy: str) -> None:
     output = render_chroma(data, policy)
     light = data.mean(axis=0)
     np.testing.assert_allclose(output.mean(axis=0), light, atol=2e-7)
-    assert output.min() >= -1e-7 and output.max() <= 1 + 1e-7
+    assert output.min() >= 0 and output.max() <= 1
     if policy == "off":
         np.testing.assert_array_equal(output, data)
     else:
@@ -257,6 +257,25 @@ def test_chroma_rgb_direction_and_gamut(policy: str) -> None:
         assert np.ptp(output, axis=0).mean() >= np.ptp(data, axis=0).mean()
         gray = np.full_like(data, 0.2)
         np.testing.assert_allclose(render_chroma(gray, policy), gray, atol=1e-7)
+
+
+@pytest.mark.parametrize("policy", ["balanced", "enhanced"])
+def test_chroma_at_gamut_bounds_stays_in_unit_range(policy: str) -> None:
+    """Un gain limité par une borne ne laisse aucun arrondi hors de [0,1].
+
+    Un canal nul ou saturé limite le gain ; sans projection, l'arrondi float32
+    donnait environ -6e-8 ou 1+1e-7, refusés par validate_rgb avant le GHS
+    de présentation.
+    """
+    from lib.auto_ghs import render_chroma
+    from lib.star_separation import validate_rgb
+
+    data = np.random.default_rng(288).uniform(0, 1, (3, 200, 200)).astype(np.float32)
+    data[0, :, :100] = 0
+    data[1, :100] = 1
+    output = render_chroma(data, policy)
+    assert output.min() >= 0 and output.max() <= 1
+    validate_rgb(output)
 
 
 def test_auto_cuda_selection_vram_guard_and_fatal_runtime(monkeypatch: pytest.MonkeyPatch) -> None:

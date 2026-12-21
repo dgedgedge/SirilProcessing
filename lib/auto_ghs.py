@@ -264,6 +264,9 @@ def render_chroma(
     maximaux 1.10/1.25, atténués dans les faibles intensités et les hautes
     lumières. La direction RGB par rapport au gris est conservée. Il ne s'agit
     pas d'une conversion perceptuelle : les primaires FITS restent inconnues.
+    Le gain borné garde chaque canal dans [0,1] ; la projection finale retire
+    seulement les erreurs d'arrondi float32 à ces bornes (6e-8 à 1,2e-7), que
+    validate_rgb refuserait avant le GHS de présentation.
     """
     if policy == "off":
         return xp.copy(data)
@@ -278,7 +281,7 @@ def render_chroma(
     upper = xp.where(delta > 0, (1 - light)[None] / xp.maximum(delta, 1e-30), xp.inf)
     lower = xp.where(delta < 0, light[None] / xp.maximum(-delta, 1e-30), xp.inf)
     gain = xp.minimum(gain, xp.minimum(xp.min(upper, axis=0), xp.min(lower, axis=0)))
-    return light[None] + gain[None] * delta
+    return xp.clip(light[None] + gain[None] * delta, 0, 1)
 
 
 @dataclass

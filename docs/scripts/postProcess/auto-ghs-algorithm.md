@@ -208,7 +208,11 @@ figures distinguent les deux boucles.
 distance au gris moyen RGB d'au plus 10 % / 25 %, avec rampe entre 2 % et 10 %
 d'intensité et atténuation des hautes lumières. Un gain commun borné par le
 gamut `[0,1]` préserve la direction des écarts RGB au gris et la moyenne RGB.
-C'est une saturation **dans les coordonnées RGB du FITS**, expérimentale,
+Une projection finale sur `[0,1]` retire seulement les arrondis float32 aux
+bornes (de `6e-8` à `1.2e-7`), que la validation RGB refuserait à l'entrée du
+GHS de présentation. Le remplacement de cette chroma par la couleur finale,
+et le cas d'une reprise `--color-only`, sont décrits avec
+[la couleur finale](final-color.md#4-algorithme-et-limites). C'est une saturation **dans les coordonnées RGB du FITS**, expérimentale,
 non une conversion OKLab, sRGB ou une restitution perceptuelle calibrée.
 Les tests vérifient gris, direction, gamut et diagnostic de chromaticité ;
 le défaut reste `off` en attente de qualification visuelle plus étendue.
