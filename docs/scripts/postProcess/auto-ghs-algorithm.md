@@ -289,29 +289,62 @@ qu'en `auto` : les autres erreurs, le manque de RAM hôte et un choix interne
 
 ### Précision
 
-Sur CPU et CUDA, la courbe GHS est évaluée en float64. Les GPU Apple
-n'exécutent pas de float64 : sur MPS, toute la chaîne est en float32. Dans
-`ghs_transfer`, l'écart `x - SP` est alors calculé sans arrondir SP en float32.
-SP est scindé en sa valeur float32 et un reste exact, soustraits l'un après
-l'autre ; de même pour LP et HP. Sans cette séparation, l'arrondi de SP
-multiplié par la pente d'une courbe raide atteint `6e-5` (D=10, B=15,
-SP=0,2). Avec elle, l'écart mesuré à la référence float64 est d'au plus `1.01e-6`.
-Les tests de la courbe appliquent une tolérance de `2e-6`. Le contrôle
-d'installation macOS l'applique aussi à un étirement RGB, pour le seul cas
-D=2, B=15, SP=0,12.
-Le chemin float64 n'utilise pas cette séparation et reste inchangé.
+Sur **tous** les moteurs, la recherche RANGE et le
+[GHS final de présentation](#ghs-final-de-présentation) travaillent sur une
+image float32 : leurs courbes sont calculées en float32. La recherche de la
+droite logarithmique calcule ses courbes en float64 par la
+[transformation par blocs](ghs-quartiles.md#33-mémoire-cpu-et-cuda) : la
+notation sur échantillon, exécutée par NumPy sur CPU, l'est sur tous les
+moteurs ; les validations sur tout le champ et le rendu retenu, exécutés sur le
+moteur choisi, le sont sur CPU et CUDA. Les GPU Apple n'exécutent pas de
+float64 : sur MPS, seule la partie exécutée sur le GPU, c'est-à-dire ces
+validations, ce rendu et les autres tableaux float64 transmis au GPU, passe en
+float32. C'est la seule différence de précision propre à MPS.
 
-Sur l'image RGB, l'écart float32 a été mesuré pour D de 0,25 à 6 et pour les
-quatre concentrations de la [recherche RANGE](#recherche-et-convergence)
-(B = 15, 5, 2 puis 0). Il reste sous `1.1e-5` pour B = 15, 5 et 2 ; il vient
-alors de l'arrondi de la luminance près de SP. Pour B = 0, utilisé à partir du
-quatrième passage, il atteint `3.7e-3` (D=6) sur environ 3 pixels sur 100 000.
-Ces pixels ont un canal dont l'étirement lié touche la saturation. Le poids
-RGBBlend `(1 - I) / (L - I)`, où L est le canal lié et I le canal indépendant,
-y est mal conditionné : L et I sont tous deux proches de 1, et l'arrondi
-float32 de L, de l'ordre de `6e-8`, est amplifié par `1 / (L - I)`. Le
-conditionnement est le même en float64, mais son arrondi, environ `1e-16`,
-y rend l'erreur négligeable. Cet écart est accepté sur MPS.
+En float32, `ghs_transfer` calcule l'écart `x - SP` sans arrondir SP en
+float32 : SP est scindé en sa valeur float32 et un reste exact, soustraits
+l'un après l'autre ; de même pour LP et HP. Sans cette séparation, l'arrondi de
+SP multiplié par la pente d'une courbe raide atteint `6e-5` (D=10, B=15,
+SP=0,2). Avec elle, l'écart mesuré à la référence float64 est d'au plus
+`1.01e-6`. Les tests de la courbe appliquent une tolérance de `2e-6`. Le
+contrôle d'installation macOS l'applique aussi à un étirement RGB, pour le seul
+cas D=2, B=15, SP=0,12. La séparation s'applique à tout calcul float32 : sur
+CPU et CUDA, elle rapproche aussi du float64 les courbes de RANGE et de la
+présentation. Le calcul float64 ne l'utilise pas et reste inchangé.
+
+L'écart float32 de `ghs_rgb` à sa référence float64 a été mesuré **courbe par
+courbe**, sur une image RGB synthétique, pour deux grilles :
+
+- les quatre concentrations de la [recherche RANGE](#recherche-et-convergence)
+  (B = 15, 5, 2 puis 0, D de 0,25 à 6, HP = 0,9 ou 1) ;
+- celles de la présentation (B = 0, 2, 5, 10, 15, D jusqu'à 5, HP de 0,3 à 1).
+
+Pour B ≥ 2, l'écart reste sous `2e-5` ; il vient de l'arrondi de la luminance
+près de SP. Cette borne couvre les courbes de la droite logarithmique (B = 15
+ou 5), seules à passer de float64 à float32 sur MPS. Pour B = 0, utilisé à
+partir du quatrième passage RANGE et essayé par la présentation, l'écart
+atteint `3.7e-3` (RANGE, D=6) sur environ 3 pixels sur 100 000, et `2.4e-4` sur
+la grille de présentation. Ces pixels ont un canal dont l'étirement lié touche
+la saturation. Le poids RGBBlend `(1 - I) / (L - I)`, où L est le canal lié et
+I le canal indépendant, y est mal conditionné : L et I sont tous deux proches
+de 1, et l'arrondi float32 de L, de l'ordre de `6e-8`, est amplifié par
+`1 / (L - I)`. Le conditionnement est le même en float64, mais son arrondi,
+environ `1e-16`, y rend l'erreur négligeable. Ces deux étapes calculant en
+float32 sur tous les moteurs, cet écart n'est pas propre à MPS ; il est accepté.
+
+L'effet de MPS sur toute l'étape a été mesuré sur deux images réelles. La
+chaîne complète a été exécutée par PyTorch sur CPU avec les règles de MPS
+(transformation sur tout le champ en float32), puis comparée au chemin CPU
+habituel (NumPy : float32 pour RANGE et la présentation, float64 pour les
+blocs). Couleur finale activée, les décisions
+du journal sont identiques (104 et 108 lignes). Le rendu publié diffère au plus
+de `2.6e-5` (centile 99,99 : `3.6e-7`) sur un champ de galaxie d'environ
+7 mégapixels, et de `9e-6` (centile 99,99 : `2.9e-6`) sur un champ de
+nébuleuse d'environ 31 mégapixels. Les critères, fixés avant la mesure et
+appliqués à chaque image, portaient sur l'écart absolu par valeur RGB du rendu
+AutoGHS et du rendu publié : décisions identiques, écart maximal au plus `4e-3`
+et centile 99,99 au plus `1e-4`. Les deux images les respectent. Cette
+émulation ne reproduit pas les fonctions mathématiques de Metal.
 
 ### Opérations tableau
 

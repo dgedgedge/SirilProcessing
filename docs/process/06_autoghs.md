@@ -175,7 +175,49 @@ globulaire, sur lequel le rendu est resté stable ; les amas ouverts n’ont pas
 
 Référence : [champ stellaire](../scripts/postProcess/star-field.md).
 
-## 3. Échecs et reprises
+## 3. Moteur de calcul et mémoire
+
+Le moteur est choisi avant StarNet, dans cet ordre : PyTorch sur une carte
+NVIDIA (CUDA), puis PyTorch sur un GPU Apple (MPS), sinon le processeur
+(NumPy). Un GPU n’est retenu que si un court calcul de contrôle donne les
+valeurs attendues et si la mémoire estimée pour l’image ne dépasse pas 80 % de
+sa mémoire libre ; sinon, le processeur est choisi, avec un avertissement.
+`autoghs.json` consigne le moteur retenu et la raison du choix.
+
+Seul l’étirement du fond (section 2.4) utilise le GPU. Restent sur le
+processeur la notation des essais sur échantillon, l’étirement et la fusion des
+étoiles, ainsi que les figures ; StarNet suit son propre moteur.
+
+Sur tous les moteurs, la recherche RANGE et la présentation finale calculent
+leurs courbes en simple précision (float32). La recherche de la droite
+logarithmique calcule en double précision : la notation sur échantillon, faite
+sur le processeur, l’est sur tous les moteurs ; les validations sur tout le
+champ et le rendu retenu le sont sur le processeur et sur CUDA. Les GPU Apple
+n’ont pas de double précision : sur MPS, ces validations et ce rendu passent
+en simple précision, avec un écart mesuré d’au plus 2e-5 sur une échelle
+de 0 à 1. Indépendamment du moteur, la simple précision de RANGE et de la
+présentation donne un écart plus fort pour la courbe la moins concentrée
+(B = 0) : jusqu’à 3,7e-3 sur environ 3 pixels sur 100 000, dont une couleur
+touche la saturation, car le mélange des couleurs y amplifie l’arrondi. Cet
+écart est accepté. Sur l’étape complète, exécutée sur le processeur selon les
+règles de MPS, deux images réelles ont donné les mêmes décisions que le calcul
+habituel du processeur, et un rendu publié écarté d’au plus 2,6e-5. Aucun
+traitement complet n’a encore été exécuté sur un GPU Apple.
+
+Si la mémoire du GPU s’épuise pendant le calcul, et seulement quand le moteur a
+été choisi automatiquement (réglage par défaut), l’étirement du fond reprend
+une seule fois sur le processeur. Il repart de son entrée linéaire, avec les
+étoiles déjà étirées : StarNet n’est pas relancé, les images des essais
+interrompus sont libérées et aucun résultat partiel n’est conservé. La cause
+est consignée dans `autoghs.json`. Un GPU imposé par la configuration, un
+manque de mémoire du processeur ou toute autre erreur arrêtent l’étape.
+
+Détail : [CPU, GPU et ressources](../scripts/postProcess/auto-ghs-algorithm.md#cpu-cuda-et-ressources),
+[précision](../scripts/postProcess/auto-ghs-algorithm.md#précision).
+
+<a id="3-échecs-et-reprises"></a>
+
+## 4. Échecs et reprises
 
 Un échec de StarNet, d’une courbe ou de la fusion arrête le post-traitement. Les
 couches déjà publiées restent disponibles. L’entrée est enregistrée avant le

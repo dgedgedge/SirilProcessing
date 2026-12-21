@@ -389,8 +389,9 @@ Le choix hérite de la [politique générale de calcul](README.md#choix-du-calcu
 Le backend `auto` teste CUDA, puis MPS, avant la séparation, avec une
 estimation des temporaires et une marge de mémoire GPU de 20 %. Un choix
 interne `cuda` ou `mps` exige un moteur fonctionnel. Le backend StarNet reste
-indépendant. Sur MPS, faute de float64, la courbe est calculée en float32
-avec une [précision bornée](auto-ghs-algorithm.md#précision). La parité
+indépendant. Sur MPS, faute de float64, la partie de la transformation par
+blocs exécutée sur le GPU (validations sur tout le champ et rendu retenu) est
+calculée en float32 avec une [précision bornée](auto-ghs-algorithm.md#précision). La parité
 numérique CPU/CUDA est vérifiée sur le matériel local ; le test correspondant
 est ignoré lorsqu'un moteur CUDA fonctionnel manque. Aucune exécution MPS sur
 matériel Apple n'a été réalisée.
