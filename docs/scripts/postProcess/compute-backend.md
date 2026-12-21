@@ -14,18 +14,16 @@ les parseurs de la séquence et de ses moteurs.
 |---|---|---|
 | Cosmic Clarity | CUDA disponible, puis MPS Apple disponible, CPU sinon | PyTorch CPU |
 | GraXpert | Fournisseur ONNX GPU/CoreML fonctionnel, CPU sinon | ONNX CPU |
-| AutoGHS | CuPy/CUDA après contrôle et budget VRAM ; NumPy sur Mac ou si CUDA inutilisable | NumPy/SciPy |
+| AutoGHS | PyTorch CUDA, puis MPS (float32), après contrôle et budget mémoire ; NumPy sinon | NumPy/SciPy |
 | Couleur finale, bruit et filtres diffus | PyTorch CUDA puis MPS, CPU sinon ; petits lots de bruit sur CPU | NumPy/SciPy |
 
 En `auto`, chaque moteur qui choisit le CPU faute d'accélérateur utilisable
 émet un **WARNING** avec son nom, l'OS et la cause. Cela couvre un paquet/pilote
 absent, une VRAM insuffisante, un fournisseur ONNX absent ou non initialisable.
-Sur Mac, AutoGHS précise que son moteur n'implémente
-pas Metal : ce n'est pas une invitation à installer CUDA sur Apple Silicon.
 Un choix CPU explicite ne produit pas cet avertissement.
 
 Chaque moteur vérifie ses propres dépendances : un CUDA disponible dans PyTorch
-n'installe ni CuPy ni un fournisseur ONNX GPU. Le choix du calcul ne désactive
+n'installe pas de fournisseur ONNX GPU. Le choix du calcul ne désactive
 pas les moteurs et ne remplace pas leurs dépendances manquantes. Les commandes
 Siril et le moteur interne StarNet conservent leurs propres réglages.
 
@@ -61,14 +59,14 @@ Mesure sur une carte de 8 Go et une image RGB d'environ 31 mégapixels.
   de 7,02 Go) et la couleur finale passaient donc sur CPU. Une mesure isolée
   après une déconvolution Richardson-Lucy de même taille attribue environ
   1,2 Go à cette réserve.
-- Une fois AutoGHS sur CUDA, sa réserve CuPy d'environ 3 Go laissait 4,9 Go à
-  la couleur finale.
-- Avec la libération, AutoGHS et la couleur finale mesurent 7,9 Go libres et
-  s'exécutent sur CUDA.
+- Avec la libération, AutoGHS mesure 7,9 Go libres et s'exécute sur CUDA.
+- Après AutoGHS, sa réserve PyTorch d'environ 4 Go est rendue avant la couleur
+  finale : la mémoire libre passe de 3,96 à 8,04 Go, et la couleur finale
+  s'exécute sur CUDA.
 
-Avec la même entrée, la recherche AutoGHS prend les mêmes décisions sur CPU et
-sur CUDA ; les rendus diffèrent d'au plus 1,1e-6. Ces mesures portent sur un
-seul matériel.
+Ces mesures portent sur un seul matériel. La parité des décisions et des rendus
+AutoGHS entre CPU et GPU est décrite avec son
+[algorithme](auto-ghs-algorithm.md#mémoire-hôte-et-vérifications).
 
 La résolution automatique intervient **avant le calcul**. Pour ONNX, un
 fournisseur annoncé mais non initialisable peut conduire au choix CPU pendant
@@ -76,11 +74,11 @@ le chargement de la session, avant le premier appel d'inférence. Les erreurs de
 contrat de modèle ne sont pas traitées comme une absence d'accélérateur.
 
 Après démarrage, **AutoGHS en mode auto** peut reprendre une seule fois sur
-CPU si CuPy signale précisément un manque de mémoire CUDA. Il repart de
-l'entrée linéaire du moteur GHS avec les étoiles déjà rendues, sans relancer
-StarNet ni publier les essais partiels. Les autres erreurs CUDA, les erreurs
-de données et le manque de mémoire hôte restent des échecs. Le choix interne
-CUDA forcé interdit cette reprise.
+CPU si PyTorch signale précisément un manque de mémoire GPU, CUDA ou MPS. Il
+repart de l'entrée linéaire du moteur GHS avec les étoiles déjà rendues, sans
+relancer StarNet ni publier les essais partiels. Les autres erreurs GPU, les
+erreurs de données et le manque de mémoire hôte restent des échecs. Un choix
+interne `cuda` ou `mps` forcé interdit cette reprise.
 
 Pour les autres moteurs, une panne ne déclenche pas de reprise automatique.
 GraXpert conserve son option historique **explicite** `--graxpert-cpu-fallback` :
@@ -132,7 +130,7 @@ politique demandée, ceux d'AutoGHS le backend choisi et le motif du précontrô
 la sauvegarde et les priorités, la transmission aux moteurs tardifs et les
 surcharges historiques et la migration de l'ancien choix global CUDA.
 Les avertissements de choix CPU automatique, leur cause et leur absence en CPU
-forcé sont testés pour PyTorch, ONNX et NumPy/CuPy, notamment sur Mac simulé.
+forcé sont testés pour PyTorch (dont AutoGHS) et ONNX, notamment sur Mac simulé.
 Les disponibilités CUDA/MPS simulées vérifient la sélection
 CPU/CUDA/MPS ; un fournisseur ONNX non initialisable est testé séparément d'une
 inférence déjà commencée. Ces doubles ne valident pas une exécution matérielle
@@ -154,6 +152,6 @@ même venv. Voir [Installation CUDA](../install_cuda/README.md). L’option
 
 Sur Apple Silicon, utiliser [l'installation Mac](../install_macos/README.md)
 avec `bin/install_dependances.sh`. CoreML peut répartir GraXpert entre CPU, GPU et
-Neural Engine ; AutoGHS reste sur CPU. Le choix `mps` est une surcharge
+Neural Engine ; AutoGHS utilise MPS en float32. Le choix `mps` est une surcharge
 des moteurs compatibles, pas une valeur de la politique globale. Voir
 [les opérations PyTorch et leurs limites](torch-compute.md).

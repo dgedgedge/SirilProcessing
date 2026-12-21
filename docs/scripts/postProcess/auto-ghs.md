@@ -42,8 +42,8 @@ Les transformations de rectitude sont calculées par blocs pour borner les
 temporaires float64. Seuls les paramètres du meilleur essai sont conservés
 entre les validations ; son image est recalculée après sélection.
 En mode `auto`, la géométrie du FITS final permet de choisir le CPU avant
-calcul si le budget VRAM est insuffisant. Un manque de mémoire CUDA en cours
-de GHS déclenche aussi une reprise CPU unique depuis l'entrée linéaire, avec
+calcul si le budget de mémoire GPU est insuffisant. Un manque de mémoire GPU
+(CUDA ou MPS) en cours de GHS déclenche aussi une reprise CPU unique depuis l'entrée linéaire, avec
 les étoiles déjà rendues, sans relancer StarNet. Voir la
 [politique CPU/GPU](compute-backend.md).
 Le niveau relatif de la queue est également
@@ -253,7 +253,7 @@ astronomique.
 
 | Option | Défaut | Rôle |
 |---|---|---|
-| `--compute-backend` | `auto` | Politique commune de postProcess ; NumPy/CuPy pour le GHS |
+| `--compute-backend` | `auto` | Politique commune de postProcess ; NumPy ou PyTorch CUDA/MPS pour le GHS |
 | `--ghs-quality-reference-weight` | `1` | Poids du niveau à 0,8 dans le score, de 0 à 10 |
 | `--ghs-quality-object-target` | `0.1` | Séparation visée entre l'objet détecté et le ciel, en intensité, de 0 à 1 ; 0 mesure le diffus global ; [score](ghs-histogram-shape.md#score-de-rendu) |
 | `--ghs-quality-object-minimum` | `0.75` | Visibilité minimale de l'objet détecté exigée du rendu `piecewise`, de 0 à 1, relative à `--ghs-quality-object-target` ; 0 désactive ; [visibilité minimale](ghs-histogram-shape.md#visibilite-minimale) |
@@ -267,7 +267,7 @@ astronomique.
 | `--ghs-tail-height` | `0.25` | Hauteur log cible du canal à 0,875 ; `[0,1]`, zéro désactive le complément |
 | `--ghs-tail-channel` | `red` | Canal de référence `red`, `green` ou `blue`, normalisé par son propre pic |
 | `--ghs-linearity-tolerance` | `0.05` | RMS maximal par morceau, ou de la droite unique en mode `line`, en dex ; `[0.005,0.5]` |
-| `--ghs-quartile-block-pixels` | `262144` | Maximum de pixels par bloc GHS float64, de 1 à 4194304 ; limite les temporaires CUDA |
+| `--ghs-quartile-block-pixels` | `262144` | Maximum de pixels par bloc GHS float64, de 1 à 4194304 ; limite les temporaires GPU |
 | `--ghs-quartile-validations` | `12` | Budget de candidats diversifiés vérifiés sur tout le champ par passe, de 1 à 64 |
 | `--ghs-quartile-iterations` | `32` | Passes supplémentaires pour allonger la droite log, de 0 à 64 |
 | `--ghs-quartile-max-strength` | `10` | D maximal par passe supplémentaire, dans ]0,10] |
@@ -360,9 +360,9 @@ avec avertissement et mesures dans `residual_compensation`. Ils n’interrompent
 pas le rendu. Les couches corrigées doivent rester finies et bornées ; voir
 la [politique de compensation](star-rendering.md#politique-des-résidus-négatifs).
 
-En mode `auto`, une saturation mémoire CUDA dans le moteur GHS déclenche
-une reprise CPU unique ; le budget initial peut aussi choisir le CPU avant
-calcul. StarNet n'est pas relancé. Une panne StarNet, une autre erreur CUDA,
+En mode `auto`, une saturation mémoire GPU (CUDA ou MPS) dans le moteur GHS
+déclenche une reprise CPU unique ; le budget initial peut aussi choisir le CPU
+avant calcul. StarNet n'est pas relancé. Une panne StarNet, une autre erreur GPU,
 une erreur FITS, disque ou publication reste **fatale**, sans substitution de
 rendu. Une reprise CPU qui échoue reste fatale. La CLI retourne alors `1`.
 Le rapport d'étape porte `ERROR` si son écriture est possible et conserve le
@@ -386,11 +386,14 @@ objectifs mesurables ou incomplets consignés dans le rapport.
 atteints ; il ne remplace pas une expertise visuelle de la qualité astronomique.
 
 Le choix hérite de la [politique générale de calcul](README.md#choix-du-calcul-cpugpu).
-CPU seul a été exécuté sans CuPy. Le backend `auto` teste CUDA avant la
-séparation, avec une estimation des temporaires et une marge de VRAM de 20 %.
-`cuda` exige un moteur fonctionnel. Le backend StarNet reste indépendant.
-La parité numérique CPU/CUDA est vérifiée sur le matériel local ; le test
-correspondant est ignoré lorsqu'un moteur CUDA fonctionnel manque.
+Le backend `auto` teste CUDA, puis MPS, avant la séparation, avec une
+estimation des temporaires et une marge de mémoire GPU de 20 %. Un choix
+interne `cuda` ou `mps` exige un moteur fonctionnel. Le backend StarNet reste
+indépendant. Sur MPS, faute de float64, la courbe est calculée en float32
+avec une [précision bornée](auto-ghs-algorithm.md#précision). La parité
+numérique CPU/CUDA est vérifiée sur le matériel local ; le test correspondant
+est ignoré lorsqu'un moteur CUDA fonctionnel manque. Aucune exécution MPS sur
+matériel Apple n'a été réalisée.
 
 Les validations numériques Siril et une exécution réelle complète sur un
 extrait de l'image exemple `imagesExample/M_33_combined.fits` sont

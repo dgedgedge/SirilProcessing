@@ -746,7 +746,7 @@ class QuartileGHSProcessor(processor):
         rows = max(1, block_pixels // columns)
         output = xp.empty(image.shape, dtype=image.dtype)
         # Les GPU Apple (MPS) n'ont pas de float64 : la courbe y est calculée
-        # en float32, à 1e-6 près de la référence (ghs_transfer).
+        # en float32, à 2e-6 près de la référence (ghs_transfer, tests).
         precision = xp.float32 if getattr(xp, 'single_precision', False) else xp.float64
         for top in range(0, height, rows):
             for left in range(0, width, columns):

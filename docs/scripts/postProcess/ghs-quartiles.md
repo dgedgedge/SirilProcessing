@@ -289,8 +289,9 @@ jusqu'à deux changements de pente. Ceux-ci sont estimés par deux droites
 locales sur huit classes de chaque côté, uniquement lorsque ces classes sont
 peuplées. Les changements réguliers les plus marqués sont retenus, espacés
 d'au moins un octile ; SP peut ainsi dépasser 0,25 et approcher 0,5.
-Les primitives sont évaluées en float64 puis converties au type source, sans
-écrêtage final. HP est le début du raccord linéaire du GHS : il ne garantit
+Les primitives sont évaluées en float64 (float32 sur MPS, avec une
+[précision bornée](auto-ghs-algorithm.md#précision)) puis converties au type
+source, sans écrêtage final. HP est le début du raccord linéaire du GHS : il ne garantit
 pas que les pixels au-dessus restent inchangés.
 
 Le classement CPU porte sur une grille régulière d'au plus 65 536 pixels.
@@ -314,11 +315,11 @@ forme retenus, finalistes et rapports sont inchangés. Sans `fork`, ou avec
 `SIRIL_PARALLEL_MODE=thread`, les essais utilisent des threads ;
 `SIRIL_PARALLEL_MODE=serial` les exécute un par un (voir
 [l'exécution simultanée](quality-processors.md#execution-simultanee)). Les
-validations sur tous les pixels, sur le backend NumPy ou CuPy (GPU), restent
+validations sur tous les pixels, sur le backend NumPy (CPU) ou PyTorch (GPU), restent
 exécutées une à une, dans l'ordre des candidats.
 
 Les candidats doivent passer les gardes sur l'échantillon avant validation
-sur tous les pixels du backend NumPy/CuPy déjà choisi. Le budget est de
+sur tous les pixels du backend NumPy/PyTorch déjà choisi. Le budget est de
 **12 validations complètes par passe**, réglable par
 `--ghs-quartile-validations` de 1 à 64. Un rejet n'arrête pas la recherche :
 elle poursuit les autres familles jusqu'au budget ou à épuisement des candidats.
@@ -357,8 +358,8 @@ le coût sur le champ entier reste borné par le budget configuré.
 Les transformations ponctuelles GHS/RGBBlend sont calculées par blocs de
 **262144 pixels au maximum**, réglables avec `--ghs-quartile-block-pixels`
 (de 1 à 4194304). Une ligne dépassant le budget est aussi découpée en colonnes.
-Le point noir est calculé dans le type source, puis le GHS en float64 avant
-retour au type source, dans le même ordre numérique que le calcul plein champ.
+Le point noir est calculé dans le type source, puis le GHS en float64 (float32
+sur MPS) avant retour au type source, dans le même ordre numérique que le calcul plein champ.
 Aucun halo, lissage ou changement d'histogramme n'est introduit par les blocs.
 
 Sur un champ de 2950 × 7828 pixels, un tableau RGB float64 plein champ représente environ
@@ -389,11 +390,11 @@ le champ produit. Le découpage ne signifie donc pas que toute la consommation
 mémoire du traitement devient indépendante de la taille de l'image.
 
 Les anciennes images temporaires de RANGE sont libérées après leur sélection.
-À l'entrée de la rectitude, le cache **inutilisé** du pool CuPy est rendu au
-pilote ; les tableaux encore référencés ne sont pas libérés. Cette opération
-est sans effet sur CPU. Une saturation CUDA remonte au moteur GHS : en mode
-`auto`, celui-ci reprend une seule fois tout le GHS sur CPU depuis son entrée
-linéaire, avec les mêmes étoiles déjà rendues. Les autres erreurs restent
+À l'entrée de la rectitude, la réserve PyTorch **inutilisée** (CUDA ou MPS)
+est rendue au pilote ; les tableaux encore référencés ne sont pas libérés.
+Cette opération est sans effet sur CPU. Une saturation de la mémoire GPU
+remonte au moteur GHS : en mode `auto`, celui-ci reprend une seule fois tout
+le GHS sur CPU depuis son entrée linéaire, avec les mêmes étoiles déjà rendues. Les autres erreurs restent
 fatales. Voir la [politique de calcul](compute-backend.md).
 
 ## 4. Point noir et protection cumulée

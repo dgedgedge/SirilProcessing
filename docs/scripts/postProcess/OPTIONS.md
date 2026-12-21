@@ -65,8 +65,8 @@ des surcharges explicites, y compris dans les anciens JSON. Voir la
 [politique commune, ses priorités et ses limites](compute-backend.md).
 Sur Apple Silicon, `auto` sélectionne MPS pour Cosmic Clarity et CoreML pour
 GraXpert lorsqu'ils sont utilisables. `--cosmic-device mps` force ce seul moteur ;
-La couleur finale et les diagnostics bruit/diffus utilisent aussi PyTorch MPS ;
-AutoGHS reste sur CPU. Voir [le guide Mac](../install_macos/README.md).
+La couleur finale, les diagnostics bruit/diffus et AutoGHS utilisent aussi
+PyTorch MPS. Voir [le guide Mac](../install_macos/README.md).
 
 <a id="options-des-traitements"></a>
 

@@ -337,16 +337,25 @@ class TorchArrayAPI:
         return self.torch.stack(self.torch.meshgrid(*axes, indexing='ij'))
 
     def maximum(self, first: torch.Tensor | float, second: torch.Tensor | float) -> torch.Tensor:
-        """Compare un tableau et un scalaire, dans un ordre quelconque, sur le GPU."""
+        """Compare un tableau et un scalaire, dans un ordre quelconque, sur le GPU.
+
+        Un scalaire passe par clamp_min, sans copie vers le GPU : une copie
+        synchrone attendrait toute la file de calcul à chaque appel. Un NaN
+        du tableau reste NaN, comme avec NumPy.
+        """
         if not isinstance(first, self.torch.Tensor):
             first, second = second, first
-        return self.torch.maximum(first, self.torch.as_tensor(second, dtype=first.dtype, device=first.device))
+        if isinstance(second, self.torch.Tensor):
+            return self.torch.maximum(first, second)
+        return self.torch.clamp_min(first, second)
 
     def minimum(self, first: torch.Tensor | float, second: torch.Tensor | float) -> torch.Tensor:
-        """Compare un tableau et un scalaire avec le type du tableau."""
+        """Compare un tableau et un scalaire avec le type du tableau, sans copie."""
         if not isinstance(first, self.torch.Tensor):
             first, second = second, first
-        return self.torch.minimum(first, self.torch.as_tensor(second, dtype=first.dtype, device=first.device))
+        if isinstance(second, self.torch.Tensor):
+            return self.torch.minimum(first, second)
+        return self.torch.clamp_max(first, second)
 
     def max(self, values: torch.Tensor, axis: int | None = None) -> torch.Tensor:
         """Renvoie uniquement les maxima, sans les indices retournés par Tensor.max."""

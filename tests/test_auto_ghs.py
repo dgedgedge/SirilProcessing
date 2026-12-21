@@ -2,8 +2,11 @@
 
 import argparse
 import json
+import re
 import weakref
+from contextlib import nullcontext
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -583,6 +586,42 @@ def test_auto_cuda_oom_retries_from_original_after_releasing_failed_frames(
     assert report['backend_fallback']['reason'] == 'VRAM exhausted'
 
 
+@pytest.mark.parametrize('device,message,retried', [
+    ('mps', 'MPS backend out of memory (MPS allocated: 7.9 GB)', True),
+    ('mps', 'MPS kernel failure', False),
+    ('cuda', 'MPS backend out of memory', False),
+])
+def test_mps_out_of_memory_message_triggers_cpu_retry(
+    monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[RuntimeError], list[str]],
+    device: str, message: str, retried: bool,
+) -> None:
+    """MPS signale la saturation par un RuntimeError : seul son message déclenche la reprise."""
+    backend, _, calls = cuda_memory_backend
+    monkeypatch.setattr(backend, 'name', device)
+    optimizer = GHSOptimizer()
+
+    def run(
+        data: np.ndarray, strategy: str, args: argparse.Namespace,
+        current_backend: ComputeBackend, *rest: object,
+    ) -> tuple[np.ndarray, JSONReport]:
+        """Échoue sur le GPU, réussit sur CPU."""
+        calls.append(current_backend.name)
+        if current_backend.name != 'cpu':
+            raise RuntimeError(message)
+        return data.copy(), {'status': 'SUCCESS'}
+
+    monkeypatch.setattr(optimizer, '_optimize_once', run)
+    source = np.zeros((3, 2, 2), dtype='f4')
+    if retried:
+        _, report = optimizer.optimize(source, 'range', argparse.Namespace(), backend)
+        assert calls == ['mps', 'free', 'cpu'] and backend.device['fallback_from'] == 'mps'
+        assert report['backend_fallback']['from'] == 'mps'
+    else:
+        with pytest.raises(RuntimeError, match=re.escape(message)):
+            optimizer.optimize(source, 'range', argparse.Namespace(), backend)
+        assert calls == [device] and backend.name == device
+
+
 @pytest.mark.parametrize('requested,error_kind', [('cuda','device'), ('auto','host'), ('auto','runtime')])
 def test_cuda_retry_does_not_mask_other_errors(
     monkeypatch: pytest.MonkeyPatch, cuda_memory_backend: tuple[ComputeBackend, type[RuntimeError], list[str]],
@@ -814,6 +853,28 @@ def _report_differences(first: object, second: object, path: str = '') -> list[s
     return [] if first == second else [f'{path} : {first!r} et {second!r}']
 
 
+def _refuse_float64(torch: ModuleType) -> object:
+    """Contexte PyTorch qui échoue dès qu'une opération produit du float64.
+
+    Le CPU de PyTorch accepte float64, contrairement aux GPU Apple : sans ce
+    garde, le test MPS simulé ne détecterait pas un tenseur float64.
+    """
+    from torch.overrides import TorchFunctionMode
+
+    class RefuseFloat64(TorchFunctionMode):
+        """Vérifie le type de chaque sortie tensorielle."""
+
+        def __torch_function__(self, func, types, args=(), kwargs=None):  # noqa: ANN001, ANN204
+            """Exécute l'opération puis refuse une sortie float64."""
+            result = func(*args, **(kwargs or {}))
+            outputs = result if isinstance(result, (tuple, list)) else (result,)
+            if any(isinstance(item, torch.Tensor) and item.dtype == torch.float64 for item in outputs):
+                raise TypeError(f'float64 produit par {getattr(func, "__name__", func)}, absent sur MPS')
+            return result
+
+    return RefuseFloat64()
+
+
 @pytest.mark.parametrize('device', ['cuda', 'mps'])
 def test_torch_path_matches_numpy_decisions(monkeypatch: pytest.MonkeyPatch, device: str) -> None:
     """Le chemin PyTorch, exécuté sur CPU, reproduit les décisions et le rendu NumPy.
@@ -843,7 +904,8 @@ def test_torch_path_matches_numpy_decisions(monkeypatch: pytest.MonkeyPatch, dev
     monkeypatch.setattr(backend, 'name', device)
     monkeypatch.setattr(backend, 'release_unused_memory', lambda: None)
     monkeypatch.setattr(torch.Tensor, '__array__', implicit)
-    output, report = GHSOptimizer().optimize(data, 'range', argparse.Namespace(), backend)
+    with _refuse_float64(torch) if device == 'mps' else nullcontext():
+        output, report = GHSOptimizer().optimize(data, 'range', argparse.Namespace(), backend)
     assert isinstance(output, np.ndarray) and output.dtype == np.float32
     assert _report_differences(reference, report) == []
     np.testing.assert_allclose(output, expected, rtol=0, atol=1e-6)

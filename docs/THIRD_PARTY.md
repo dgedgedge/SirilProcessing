@@ -76,9 +76,9 @@ pour les bibliothèques natives incluses dans les roues binaires.
 | scikit-image | Traitements d'images | [BSD-3-Clause et notices par fichier](https://github.com/scikit-image/scikit-image/blob/main/LICENSE.txt) |
 | Matplotlib | Figures et graphiques | [Licence Matplotlib basée sur PSF](https://matplotlib.org/stable/project/license.html) ; polices incluses sous leurs notices propres |
 | Plotly.py | Graphiques interactifs des journaux | [MIT](https://github.com/plotly/plotly.py/blob/main/LICENSE.txt) |
-| PyTorch | Inférence Cosmic Clarity | [BSD-3-Clause et notices tierces](https://github.com/pytorch/pytorch/blob/main/LICENSE) |
+| PyTorch | Inférence Cosmic Clarity, calculs GPU d'AutoGHS et de la couleur finale | [BSD-3-Clause et notices tierces](https://github.com/pytorch/pytorch/blob/main/LICENSE) |
 | ONNX Runtime / ONNX Runtime GPU | Inférence GraXpert et Aberration Remover | [MIT et notices tierces](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) |
-| CuPy | Calcul AutoGHS CUDA | [MIT](https://github.com/cupy/cupy/blob/main/LICENSE) ; les composants CUDA installés en complément ont leurs propres licences |
+| CuPy | Accélération CUDA facultative de solarEclipseGif | [MIT](https://github.com/cupy/cupy/blob/main/LICENSE) ; les composants CUDA installés en complément ont leurs propres licences |
 | dbus-python | Gestion énergétique Linux facultative | [MIT et notices des fichiers sous GPL/AFL](https://gitlab.freedesktop.org/dbus/dbus-python/-/blob/main/COPYING) |
 
 ## 5. Documentation et vérification

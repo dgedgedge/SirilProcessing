@@ -12,7 +12,7 @@ StarNet et de la publication. `ghs_transfer` traite une intensité scalaire,
 `linear_blackpoint` réalise le point noir indépendant de Siril.
 `HistogramAnalyzer` produit des effectifs et métriques compacts.
 `GHSOptimizer(processor)` recherche une variante sans étoiles.
-`ComputeBackend` sélectionne NumPy/CuPy avant le traitement.
+`ComputeBackend` sélectionne NumPy (CPU) ou PyTorch (CUDA, MPS) avant le traitement.
 
 Le mode par défaut est le [profil par morceaux](ghs-histogram-shape.md).
 Dans ce mode, chaque courbe est suivie d'un [recalage affine du point noir](ghs-blackpoint.md)
@@ -246,36 +246,100 @@ amplifier davantage le bruit et compresser les hautes lumières.
 pas d'acceptation à `iterations` : les figures indiquent séparément D/B/SP/HP.
 Les histogrammes et `final` portent sur le fond retenu après cette étape.
 
-## CPU, CUDA et ressources
+<a id="cpu-cuda-et-ressources"></a>
 
-Le choix du backend et la vérification VRAM ont lieu avant StarNet. Le budget
-est estimé à 16 tableaux RGB float32 plein champ plus 12 temporaires RGB
-float64 de bloc. Le budget du bloc vient de `--ghs-quartile-block-pixels`
+## CPU, GPU et ressources
+
+`ComputeBackend` délègue le choix et le précontrôle à
+[`TorchComputeBackend`](torch-compute.md), commun aux autres calculs PyTorch :
+`auto` choisit CUDA, puis MPS (GPU Apple), sinon le CPU NumPy. Ce choix et
+la vérification mémoire ont lieu avant StarNet. PyTorch est déjà installé pour
+la restauration : AutoGHS n'a pas de dépendance GPU propre.
+
+Le budget est estimé à 16 tableaux RGB float32 plein champ plus 12 temporaires
+RGB float64 de bloc. Le budget du bloc vient de `--ghs-quartile-block-pixels`
 (262144 pixels par défaut). La géométrie réelle du FITS inclut les effets de
-mosaïque et de recadrage ; 20 % de la VRAM libre reste disponible. La VRAM
-libre est mesurée après avoir rendu au pilote les
-[réserves PyTorch et CuPy inutilisées](compute-backend.md#réserves-gpu-rendues-au-pilote). CuPy est facultatif et n'est pas ajouté aux
-dépendances CPU. Son installation doit correspondre au CUDA de la machine,
-selon la [documentation CuPy](https://docs.cupy.dev/en/stable/install.html).
+mosaïque et de recadrage ; 20 % de la mémoire libre reste disponible. Elle est
+mesurée après avoir rendu au pilote les
+[réserves GPU inutilisées](compute-backend.md#réserves-gpu-rendues-au-pilote).
+Sur CUDA, la transformation par blocs a mesuré un pic de 12,6 tampons de bloc
+float64. L'excédent, environ 4 Mo avec le bloc par défaut, reste couvert par la
+marge de 20 %. Sur MPS, les temporaires sont en float32 : l'estimation y est
+majorante.
 
-Le moteur conserve ses états image sur GPU, transfère les histogrammes et
-résumés compacts pour la recherche, puis récupère le résultat accepté. Les
-calculs de séparation, de rendu stellaire, les E/S et les figures restent CPU
-ou dépendent de StarNet. `--compute-backend` ne force pas le moteur StarNet.
-`auto` choisit CPU si le précontrôle CUDA échoue ou si le budget dépasse
-80 % de la VRAM libre. Si une allocation échoue ensuite avec l'erreur précise
-CuPy `OutOfMemoryError`, `GHSOptimizer.optimize` reprend une seule fois tout
-le moteur GHS sur CPU depuis son entrée linéaire et les mêmes étoiles rendues.
-Les images des essais interrompus sont libérées avant de vider le pool libre
-CUDA. StarNet n'est pas relancé et aucun candidat partiel n'est publié.
-Le backend effectif devient CPU et la cause est consignée dans
-`backend_fallback`. Les autres erreurs, le manque de RAM hôte et le choix
-interne CUDA forcé se propagent sans reprise.
+Le moteur conserve ses états image sur le GPU, transfère les histogrammes et
+résumés compacts pour la recherche, puis récupère le résultat accepté. La
+notation des candidats sur échantillon reste sur CPU. Les calculs de
+séparation, de rendu stellaire, les E/S et les figures restent CPU ou dépendent
+de StarNet. `--compute-backend` ne force pas le moteur StarNet. `auto` choisit
+CPU si le précontrôle échoue ou si le budget dépasse 80 % de la mémoire libre.
+
+### Reprise sur manque de mémoire GPU
+
+Si une allocation échoue ensuite par manque de mémoire GPU,
+`GHSOptimizer.optimize` reprend une seule fois tout le moteur GHS sur CPU. Le
+manque est reconnu par `torch.OutOfMemoryError` sur CUDA, ou par le message
+« MPS backend out of memory » sur MPS. La reprise part de l'entrée linéaire et
+des mêmes étoiles rendues. Les images des essais interrompus sont libérées
+avant de vider la réserve PyTorch. StarNet n'est pas relancé et aucun candidat
+partiel n'est publié. Le backend effectif devient CPU ; `backend_fallback`
+consigne le périphérique d'origine (`from`) et la cause. La reprise n'a lieu
+qu'en `auto` : les autres erreurs, le manque de RAM hôte et un choix interne
+`cuda` ou `mps` forcé se propagent sans reprise.
+
+### Précision
+
+Sur CPU et CUDA, la courbe GHS est évaluée en float64. Les GPU Apple
+n'exécutent pas de float64 : sur MPS, toute la chaîne est en float32. Dans
+`ghs_transfer`, l'écart `x - SP` est alors calculé sans arrondir SP en float32.
+SP est scindé en sa valeur float32 et un reste exact, soustraits l'un après
+l'autre ; de même pour LP et HP. Sans cette séparation, l'arrondi de SP
+multiplié par la pente d'une courbe raide atteint `6e-5` (D=10, B=15,
+SP=0,2). Avec elle, l'écart mesuré à la référence float64 est d'au plus `1.01e-6`.
+Les tests de la courbe appliquent une tolérance de `2e-6`. Le contrôle
+d'installation macOS l'applique aussi à un étirement RGB, pour le seul cas
+D=2, B=15, SP=0,12.
+Le chemin float64 n'utilise pas cette séparation et reste inchangé.
+
+Sur l'image RGB, l'écart float32 a été mesuré pour D de 0,25 à 6 et pour les
+quatre concentrations de la [recherche RANGE](#recherche-et-convergence)
+(B = 15, 5, 2 puis 0). Il reste sous `1.1e-5` pour B = 15, 5 et 2 ; il vient
+alors de l'arrondi de la luminance près de SP. Pour B = 0, utilisé à partir du
+quatrième passage, il atteint `3.7e-3` (D=6) sur environ 3 pixels sur 100 000.
+Ces pixels ont un canal dont l'étirement lié touche la saturation. Le poids
+RGBBlend `(1 - I) / (L - I)`, où L est le canal lié et I le canal indépendant,
+y est mal conditionné : L et I sont tous deux proches de 1, et l'arrondi
+float32 de L, de l'ordre de `6e-8`, est amplifié par `1 / (L - I)`. Le
+conditionnement est le même en float64, mais son arrondi, environ `1e-16`,
+y rend l'erreur négligeable. Cet écart est accepté sur MPS.
+
+### Opérations tableau
+
+PyTorch n'intercepte pas les appels `np.*` sur ses tenseurs. Le moteur appelle
+donc l'espace de noms `xp` du backend : NumPy sur CPU, `TorchArrayAPI` sur GPU.
+Une opération absente de `TorchArrayAPI` échoue au lieu d'être convertie
+implicitement vers NumPy. Ses conventions (histogrammes, recherche triée,
+interpolation, tris stables) sont décrites dans les
+[contrats numériques PyTorch](torch-compute.md#3-contrats-numériques).
+
+### Mémoire hôte et vérifications
 
 La mémoire CPU peut dépasser plusieurs copies du FITS et de ses extensions.
 Les mesures des finalistes impliquent des parcours complets de l'image ; le
-nombre de candidats pleinement évalués reste limité. La parité matérielle
-CuPy n'est pas validée dans un environnement sans CuPy/CUDA fonctionnel.
+nombre de candidats pleinement évalués reste limité.
+
+Les tests exécutent le chemin PyTorch sur des tenseurs CPU, en interdisant
+toute conversion implicite vers NumPy. Ils retrouvent les décisions du chemin
+NumPy et ses rendus à `1e-6` près. Les tests de la courbe float32 appliquent une
+tolérance absolue de `2e-6` par rapport à la référence float64 ; elle ne couvre
+pas le rendu RGB général, dont les écarts mesurés sont détaillés dans la
+section [Précision](#précision). Un essai complet sur CUDA (image RGB d'environ
+31 mégapixels, carte de 8 Go) prend les mêmes décisions que l'ancien moteur
+CuPy, à l'ordre près de deux validations. Les rendus finaux y diffèrent au plus
+de `3.3e-5`, en moyenne de `1e-6`. L'étape a duré 1131 s, dont 626 s pour la
+recherche de la droite logarithmique. Aucune exécution MPS n'a été faite sur
+matériel Apple dans ces validations. Le contrôle d'installation macOS compare
+une courbe GHS MPS à la référence CPU (voir [installation Mac](../install_macos/README.md)).
 
 Références : [étirements Siril](https://siril.readthedocs.io/en/stable/processing/stretching.html),
 [tutoriel GHS](https://siril.org/fr/tutorials/ghs/),
