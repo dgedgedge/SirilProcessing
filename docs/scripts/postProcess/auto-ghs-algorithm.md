@@ -224,10 +224,12 @@ FWHM `3,4` pixels : médiane sur les 50 étoiles les plus brillantes de la couch
 avec correction du gradient et étalonnage photométrique, et « sans
 étalonnage », sans l'une ni l'autre ; correction des aberrations,
 déconvolution et débruitage étaient désactivés dans les deux cas. Aucune n'a
-donc reçu la restauration, active par défaut. Les chromaticités normalisées
-d'un pixel sont `R/(R+G+B)`, `G/(R+G+B)` et `B/(R+G+B)` ; l'écart entre la
-plus grande et la plus petite mesure sa saturation. Un pixel noir (`R+G+B` nul) a un écart nul
-(dénominateur porté à `1e-6`) et entre dans la médiane. Cette médiane, sur tous
+donc reçu la restauration, active par défaut. Une troisième entrée, restaurée,
+provient d'un composite HOO (puce « composite HOO » ci-dessous). Les
+chromaticités normalisées d'un pixel sont `R/(R+G+B)`, `G/(R+G+B)` et
+`B/(R+G+B)` ; l'écart entre la plus grande et la plus petite mesure sa
+saturation. Un pixel noir (`R+G+B` nul) a un écart nul (dénominateur porté à
+`1e-6`) et entre dans la médiane. Cette médiane, sur tous
 les pixels de l'image, vaut `0,10` après étalonnage photométrique et `0,42`
 sans étalonnage (forte dominante).
 
@@ -242,6 +244,21 @@ sans étalonnage (forte dominante).
   borne. La part des pixels dont un canal vaut `0` ou `1` est de `0,100 %` à
   l'entrée et avec la borne à mi-distance, et, avec la seule borne du gamut,
   de `0,103 %` en `enhanced` et `0,101 %` en `balanced` ;
+- **composite HOO** (fond neutralisé par décalage, sans SPCC ni gain, voir
+  [la photométrie](photometry.md#composite-rgb-des-filtres-etroits)) : les
+  bornes y agissent aussi peu que dans le cas courant, mais surtout parce que
+  la chroma y agit peu. Sur l'entrée restaurée d'une mosaïque réelle de
+  nébuleuse en émission, l'intensité médiane de l'image vaut `0,008` (`0,045`
+  pour l'entrée M33 étalonnée) : `95,5 %` de l'image est sous le seuil de 2 %,
+  garde un gain unité et reste inchangée. Les `4,5 %` restants sont presque
+  tous (`99,95 %`) dans la rampe de 2 % à 10 %, où le gain ajouté moyen vaut
+  `0,017` (`balanced`) et `0,041` (`enhanced`), environ un sixième du gain
+  nominal `0,10` / `0,25`. La médiane de l'écart max−min vaut `0,06` sur tous
+  les pixels et `0,13` sur ceux d'intensité supérieure à 2 %. Sur ces
+  derniers, la borne à mi-distance n'agit que sur
+  `0,050 %` (`balanced`) et `0,066 %` (`enhanced`) des pixels, la seule borne
+  du gamut sur `0,037 %` et `0,055 %` ; sur tous les pixels, ces parts tombent
+  à `0,002 %` ou `0,003 %` ;
 - **sans correction du gradient ni étalonnage photométrique** : en
   `enhanced`, la seule borne du gamut fixe un canal à `0` sur la moitié des
   pixels. La borne à mi-distance n'en fixe aucun. Elle garde `75 %` de l'écart
