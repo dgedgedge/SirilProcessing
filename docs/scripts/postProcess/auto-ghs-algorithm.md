@@ -220,9 +220,13 @@ Mesures sur l'entrée de cette étape, capturée pour une image réelle (M33,
 FWHM `3,4` pixels : médiane sur les 50 étoiles les plus brillantes de la couche
 étoiles linéaire, déduite de l'aire au-dessus de la mi-hauteur, qui vaut
 `π (FWHM/2)²` pour une étoile gaussienne ; l'ajustement PSF de Siril donne
-`4` à `4,5` pixels). Les chromaticités normalisées d'un pixel sont
-`R/(R+G+B)`, `G/(R+G+B)` et `B/(R+G+B)` ; l'écart entre la plus grande et la
-plus petite mesure sa saturation. Un pixel noir (`R+G+B` nul) a un écart nul
+`4` à `4,5` pixels). Deux entrées ont été capturées : « après étalonnage »,
+avec correction du gradient et étalonnage photométrique, et « sans
+étalonnage », sans l'une ni l'autre ; correction des aberrations,
+déconvolution et débruitage étaient désactivés dans les deux cas. Aucune n'a
+donc reçu la restauration, active par défaut. Les chromaticités normalisées
+d'un pixel sont `R/(R+G+B)`, `G/(R+G+B)` et `B/(R+G+B)` ; l'écart entre la
+plus grande et la plus petite mesure sa saturation. Un pixel noir (`R+G+B` nul) a un écart nul
 (dénominateur porté à `1e-6`) et entre dans la médiane. Cette médiane, sur tous
 les pixels de l'image, vaut `0,10` après étalonnage photométrique et `0,42`
 sans étalonnage (forte dominante).
@@ -232,14 +236,17 @@ sans étalonnage (forte dominante).
   sur environ `0,03 %` des pixels. Les deux bornes donnent alors, aux arrondis
   de mesure près, le même écart chromatique ajouté. La texture du canal faible,
   rapportée à sa valeur d'entrée, vaut avec chacune des deux bornes `97,1 %` en
-  `enhanced` et `98,8 %` en `balanced`. La part des pixels dont un canal vaut
-  `0` ou `1` est de `0,100 %` à l'entrée et avec la borne à mi-distance, et,
-  avec la seule borne du gamut, de `0,103 %` en `enhanced` et `0,101 %` en
-  `balanced` ;
-- **sans étalonnage photométrique** : en `enhanced`, la seule borne du gamut
-  fixe un canal à `0` sur la moitié des pixels. La borne à mi-distance n'en
-  fixe aucun. Elle garde `75 %` de l'écart chromatique ajouté par la seule
-  borne du gamut en `enhanced` et `92 %` en `balanced`. La texture du canal
+  `enhanced` et `98,8 %` en `balanced` : cette perte vient de la variation du
+  gain avec l'intensité dans la rampe de 2 % à 10 %, où se trouvent la
+  quasi-totalité des pixels mesurés (intensité médiane `0,035`), et non de la
+  borne. La part des pixels dont un canal vaut `0` ou `1` est de `0,100 %` à
+  l'entrée et avec la borne à mi-distance, et, avec la seule borne du gamut,
+  de `0,103 %` en `enhanced` et `0,101 %` en `balanced` ;
+- **sans correction du gradient ni étalonnage photométrique** : en
+  `enhanced`, la seule borne du gamut fixe un canal à `0` sur la moitié des
+  pixels. La borne à mi-distance n'en fixe aucun. Elle garde `75 %` de l'écart
+  chromatique ajouté par la seule borne du gamut en `enhanced` et `92 %` en
+  `balanced`. La texture du canal
   faible vaut `50 %` en `enhanced` (`11 %` avec la seule borne du gamut) et
   `58 %` en `balanced` (`74 %` avec la seule borne du gamut : la borne à
   mi-distance est atteinte avant celle du gamut et limite donc davantage de
@@ -250,10 +257,15 @@ Grandeurs mesurées :
 - **écart chromatique ajouté** : `chroma_mean_change` de `color_drift`,
   moyenne de l'augmentation de l'écart max−min des chromaticités normalisées,
   sur les pixels que la seule borne du gamut ne limitait pas ;
-- **texture du canal faible** : écart-type du plus petit canal diminué de son
-  lissage gaussien (σ = 3 pixels), rapporté à sa valeur d'entrée, sur les
-  pixels d'intensité supérieure à 2 % dont l'écart max−min des chromaticités
-  normalisées dépasse son 90e centile sur l'image.
+- **texture du canal faible** : écart-type du minimum RGB de chaque pixel,
+  recalculé dans chaque image, diminué de son lissage gaussien (σ = 3 pixels),
+  rapporté à la même grandeur sur l'entrée. Le masque est calculé une fois sur
+  l'entrée et sert à toutes les variantes comme au dénominateur : intensité
+  (moyenne RGB) supérieure à 2 % et écart max−min des chromaticités
+  normalisées supérieur à son 90e centile sur l'image d'entrée. Sur ces
+  entrées non débruitées, cette grandeur comprend aussi le bruit du canal
+  faible : elle ne permet pas, à elle seule, de distinguer la conservation des
+  détails de celle du bruit.
 
 Un gain calculé sur l'image lissée a aussi été essayé sur la même entrée pour
 garder davantage de texture du canal faible : lissage gaussien de σ = 1 FWHM,
