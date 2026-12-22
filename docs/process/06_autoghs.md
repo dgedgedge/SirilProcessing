@@ -89,6 +89,12 @@ Références : [courbe stellaire](../scripts/postProcess/stellar-selection.md),
 
 ### 2.4. 03_ghs_starless — étirement du fond
 
+Le GHS (*Generalized Hyperbolic Stretch*, étirement hyperbolique généralisé),
+repris de Siril, est une famille de courbes qui éclaircissent l’image en
+renforçant surtout le contraste autour d’un niveau d’intensité choisi. Le noir
+et le blanc restent en place, et les ombres comme les hautes lumières peuvent
+être épargnées.
+
 Le fond est étiré par une succession de transformations appliquées à toute
 l’image, dans cet ordre :
 
@@ -97,7 +103,7 @@ l’image, dans cet ordre :
 | 1. Recherche RANGE | Élargir l’histogramme par plusieurs étirements GHS, avec contrôle du bruit, de l’écrêtage et des bosses |
 | 2. Égalisation partielle | Mieux répartir les intensités, sans viser un histogramme plat |
 | 3. Expansion linéaire | Utiliser toute la plage disponible, avec le même gain pour les trois couleurs |
-| 4. Renforcement chromatique | Facultatif, désactivé par défaut et remplacé par 07 lorsque la couleur est active |
+| 4. Renforcement chromatique | Facultatif, désactivé par défaut et remplacé par 07 lorsque la couleur est active ; chaque canal parcourt au plus la moitié de sa distance à 0 ou à 1 : un canal faible n’est pas mis à 0 et garde une partie de sa texture, au prix d’un renforcement moindre des couleurs très saturées |
 | 5. Présentation protégée | Améliorer la lisibilité du fond en protégeant les nuances brillantes |
 | 6. Recherche de forme | Essayer plusieurs suites de courbes et conserver l’allure de l’histogramme |
 
@@ -203,6 +209,14 @@ touche la saturation, car le mélange des couleurs y amplifie l’arrondi. Cet
 règles de MPS, deux images réelles ont donné les mêmes décisions que le calcul
 habituel du processeur, et un rendu publié écarté d’au plus 2,6e-5. Aucun
 traitement complet n’a encore été exécuté sur un GPU Apple.
+
+Le renforcement chromatique (phase 4), facultatif et appliqué seulement quand
+la couleur finale est désactivée, calcule lui aussi en simple précision. Il
+ne fait sortir aucune couleur de [0, 1], puisque chacune ne parcourt qu’une
+partie de sa distance à ces bornes. Seul un dépassement de l’ordre de
+l’arrondi, déjà présent à son entrée, est retiré à la fin ; un écart plus
+grand arrête l’étape au lieu d’être corrigé
+([chroma optionnelle](../scripts/postProcess/auto-ghs-algorithm.md#chroma-optionnelle)).
 
 Si la mémoire du GPU s’épuise pendant le calcul, et seulement quand le moteur a
 été choisi automatiquement (réglage par défaut), l’étirement du fond reprend

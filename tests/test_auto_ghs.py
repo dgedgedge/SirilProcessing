@@ -6,7 +6,7 @@ import re
 import weakref
 from contextlib import nullcontext
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -246,7 +246,7 @@ def test_chroma_rgb_direction_and_gamut(policy: str) -> None:
     output = render_chroma(data, policy)
     light = data.mean(axis=0)
     np.testing.assert_allclose(output.mean(axis=0), light, atol=2e-7)
-    assert output.min() >= -1e-7 and output.max() <= 1 + 1e-7
+    assert output.min() >= 0 and output.max() <= 1
     if policy == "off":
         np.testing.assert_array_equal(output, data)
     else:
@@ -257,6 +257,71 @@ def test_chroma_rgb_direction_and_gamut(policy: str) -> None:
         assert np.ptp(output, axis=0).mean() >= np.ptp(data, axis=0).mean()
         gray = np.full_like(data, 0.2)
         np.testing.assert_allclose(render_chroma(gray, policy), gray, atol=1e-7)
+
+
+@pytest.mark.parametrize("policy", ["balanced", "enhanced"])
+def test_chroma_at_gamut_bounds_stays_in_unit_range(policy: str) -> None:
+    """Un gain limité par une borne ne laisse aucun arrondi hors de [0,1].
+
+    Un canal nul ou saturé impose un gain unité. L'ancienne forme
+    light + gain·delta donnait environ -6e-8 ou 1+1e-7, refusés par
+    validate_rgb avant le GHS de présentation (#288).
+    """
+    from lib.auto_ghs import render_chroma
+    from lib.star_separation import validate_rgb
+
+    data = np.random.default_rng(288).uniform(0, 1, (3, 200, 200)).astype(np.float32)
+    data[0, :, :100] = 0
+    data[1, :100] = 1
+    output = render_chroma(data, policy)
+    assert output.min() >= 0 and output.max() <= 1
+    validate_rgb(output)
+
+
+@pytest.mark.parametrize("policy", ["balanced", "enhanced"])
+def test_chroma_keeps_half_of_channel_headroom(policy: str) -> None:
+    """Un canal faible d'une zone saturée garde sa texture, jamais fixé à 0.
+
+    Zone rouge bruitée : l'ancienne borne dure mettait le bleu exactement à 0
+    sur 46 % des pixels en enhanced. Chaque canal parcourt désormais au plus
+    la moitié de sa distance à 0 ou à 1.
+    """
+    from lib.auto_ghs import render_chroma
+
+    rng = np.random.default_rng(301)
+    color = np.array([0.30, 0.20, 0.03])[:, None, None]
+    data = np.clip(color + rng.normal(0, 0.01, (3, 200, 200)), 0, 1).astype(np.float32)
+    output = render_chroma(data, policy)
+    tolerance = 4 * np.finfo(np.float32).eps
+    assert (output >= 0.5 * data - tolerance).all()
+    assert (1 - output >= 0.5 * (1 - data) - tolerance).all()
+    assert np.count_nonzero(output == 0) == np.count_nonzero(data == 0)
+    assert np.ptp(output, axis=0).mean() > np.ptp(data, axis=0).mean()
+
+
+@pytest.mark.parametrize("engine", ["numpy", "torch"])
+def test_chroma_projection_refuses_more_than_roundoff(engine: str) -> None:
+    """La projection n'écrête que l'arrondi : une entrée à 1+1e-3 est refusée."""
+    from lib.auto_ghs import render_chroma
+
+    xp, convert = np, np.asarray
+    if engine == "torch":
+        torch = pytest.importorskip("torch")
+        from lib.torch_backend import TorchArrayAPI
+
+        xp = TorchArrayAPI(SimpleNamespace(torch=torch, name="cpu", device=torch.device("cpu")))
+        convert = torch.from_numpy
+    data = np.random.default_rng(302).uniform(0, 1, (3, 200, 200)).astype(np.float32)
+    data[0, :, :100] = 0
+    data[1, :100] = 1
+    output = render_chroma(convert(data.copy()), "enhanced", xp=xp)
+    assert float(output.min()) >= 0 and float(output.max()) <= 1
+    data[2, 0, 0] = 1 + 1e-3
+    with pytest.raises(ValueError, match="hors de \\[0,1\\]"):
+        render_chroma(convert(data.copy()), "enhanced", xp=xp)
+    data[2, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="hors de \\[0,1\\]"):
+        render_chroma(convert(data), "enhanced", xp=xp)
 
 
 def test_auto_cuda_selection_vram_guard_and_fatal_runtime(monkeypatch: pytest.MonkeyPatch) -> None:

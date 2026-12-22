@@ -55,6 +55,12 @@ CDF_MAX_PEAK_SHIFT = .05
 GHS_RESIDENT_FLOAT32_BUFFERS = 16
 GHS_TRANSFORM_FLOAT64_BUFFERS = 12
 LOG_PEAK_HEIGHT_FRACTION = 0.5
+# Même limite que la couleur finale : huit epsilon float32 couvrent l'arrondi
+# de l'entrée et de data + (g-1)·delta ; au-delà, l'entrée ou le gain sont faux.
+CHROMA_ROUNDOFF_TOLERANCE = 8 * float(np.finfo(np.float32).eps)
+# Fraction de la distance à 0 ou à 1 qu'un canal peut parcourir sous l'effet de
+# la chroma : à 0,5, un canal faible c reste au moins à c/2, jamais fixé à 0.
+CHROMA_HEADROOM_FRACTION = 0.5
 LOG_PEAK_PROMINENCE_FRACTION = 0.12
 
 
@@ -264,11 +270,20 @@ def render_chroma(
     maximaux 1.10/1.25, atténués dans les faibles intensités et les hautes
     lumières. La direction RGB par rapport au gris est conservée. Il ne s'agit
     pas d'une conversion perceptuelle : les primaires FITS restent inconnues.
+    Le gain est borné pour qu'aucun canal ne parcoure plus de
+    CHROMA_HEADROOM_FRACTION de sa distance à 0 ou à 1 : un canal faible garde
+    au moins la moitié de sa valeur (à l'arrondi près), sans être fixé à la
+    borne ; un canal déjà à 0 ou à 1 impose un gain unité et reste inchangé.
+    La projection finale ne retire donc que l'arrondi éventuel de l'entrée, que
+    validate_rgb refuserait avant le GHS de présentation. Un dépassement de
+    [0,1] supérieur à CHROMA_ROUNDOFF_TOLERANCE, en entrée ou avant la
+    projection, lève ValueError au lieu d'être écrêté en silence.
     """
     if policy == "off":
         return xp.copy(data)
     if policy not in ("balanced", "enhanced"):
         raise ValueError("Politique de chroma inconnue")
+    _check_chroma_excursion(data, "entrée")
     light = data.mean(axis=0)
     delta = data - light[None]
     amplitude = 0.10 if policy == "balanced" else 0.25
@@ -277,8 +292,23 @@ def render_chroma(
     gain = 1 + amplitude * weight
     upper = xp.where(delta > 0, (1 - light)[None] / xp.maximum(delta, 1e-30), xp.inf)
     lower = xp.where(delta < 0, light[None] / xp.maximum(-delta, 1e-30), xp.inf)
-    gain = xp.minimum(gain, xp.minimum(xp.min(upper, axis=0), xp.min(lower, axis=0)))
-    return light[None] + gain[None] * delta
+    limit = xp.minimum(xp.min(upper, axis=0), xp.min(lower, axis=0))
+    gain = xp.minimum(gain, 1 + CHROMA_HEADROOM_FRACTION * (limit - 1))
+    # La forme data + (g-1)·delta laisse exactement inchangés les pixels sans gain.
+    output = data + (gain - 1)[None] * delta
+    _check_chroma_excursion(output, "sortie")
+    return xp.clip(output, 0, 1)
+
+
+def _check_chroma_excursion(data: np.ndarray, stage: str) -> None:
+    """Refuse un dépassement de [0,1] plus ample qu'un arrondi float32, ou un NaN."""
+    # min et max propagent NaN ; placé en tête, il reste le résultat de max().
+    excursion = max(-float(data.min()), float(data.max()) - 1, 0.0)
+    if not excursion <= CHROMA_ROUNDOFF_TOLERANCE:
+        raise ValueError(
+            f"Chroma : {stage} hors de [0,1], écart maximal={excursion:.9g} ; "
+            f"limite numérique={CHROMA_ROUNDOFF_TOLERANCE:.9g}"
+        )
 
 
 @dataclass

@@ -206,8 +206,88 @@ figures distinguent les deux boucles.
 
 `off` conserve le rendu de référence Siril. `balanced/enhanced` renforcent la
 distance au gris moyen RGB d'au plus 10 % / 25 %, avec rampe entre 2 % et 10 %
-d'intensité et atténuation des hautes lumières. Un gain commun borné par le
-gamut `[0,1]` préserve la direction des écarts RGB au gris et la moyenne RGB.
+d'intensité et atténuation des hautes lumières. Un gain commun préserve la
+direction des écarts RGB au gris et la moyenne RGB. Il est borné pour qu'aucun
+canal ne parcoure plus de la moitié de sa distance à `0` ou à `1` : un canal
+faible `c` reste au moins à `c/2`, à l'arrondi float32 près, et un pixel dont
+un canal vaut déjà `0` ou `1` garde un gain unité et reste inchangé. Avec la
+seule borne du gamut (gain réduit jusqu'à ce qu'un canal touche `0` ou `1`),
+le canal faible des régions très colorées serait fixé exactement à `0` et
+perdrait sa texture avant la présentation.
+
+L'écart entre les deux bornes dépend de la dominante colorée de l'entrée.
+Mesures sur l'entrée de cette étape, capturée pour une image réelle (M33,
+FWHM `3,4` pixels : médiane sur les 50 étoiles les plus brillantes de la couche
+étoiles linéaire, déduite de l'aire au-dessus de la mi-hauteur, qui vaut
+`π (FWHM/2)²` pour une étoile gaussienne ; l'ajustement PSF de Siril donne
+`4` à `4,5` pixels). Deux entrées ont été capturées : « après étalonnage »,
+avec correction du gradient et étalonnage photométrique, et « sans
+étalonnage », sans l'une ni l'autre ; correction des aberrations,
+déconvolution et débruitage étaient désactivés dans les deux cas. Aucune n'a
+donc reçu la restauration, active par défaut. Les chromaticités normalisées
+d'un pixel sont `R/(R+G+B)`, `G/(R+G+B)` et `B/(R+G+B)` ; l'écart entre la
+plus grande et la plus petite mesure sa saturation. Un pixel noir (`R+G+B` nul) a un écart nul
+(dénominateur porté à `1e-6`) et entre dans la médiane. Cette médiane, sur tous
+les pixels de l'image, vaut `0,10` après étalonnage photométrique et `0,42`
+sans étalonnage (forte dominante).
+
+- **après étalonnage photométrique** (cas courant : l'étape est active par
+  défaut dans `postProcess`) : la seule borne du gamut ne limite le gain que
+  sur environ `0,03 %` des pixels. Les deux bornes donnent alors, aux arrondis
+  de mesure près, le même écart chromatique ajouté. La texture du canal faible,
+  rapportée à sa valeur d'entrée, vaut avec chacune des deux bornes `97,1 %` en
+  `enhanced` et `98,8 %` en `balanced` : cette perte vient de la variation du
+  gain avec l'intensité dans la rampe de 2 % à 10 %, où se trouvent la
+  quasi-totalité des pixels mesurés (intensité médiane `0,035`), et non de la
+  borne. La part des pixels dont un canal vaut `0` ou `1` est de `0,100 %` à
+  l'entrée et avec la borne à mi-distance, et, avec la seule borne du gamut,
+  de `0,103 %` en `enhanced` et `0,101 %` en `balanced` ;
+- **sans correction du gradient ni étalonnage photométrique** : en
+  `enhanced`, la seule borne du gamut fixe un canal à `0` sur la moitié des
+  pixels. La borne à mi-distance n'en fixe aucun. Elle garde `75 %` de l'écart
+  chromatique ajouté par la seule borne du gamut en `enhanced` et `92 %` en
+  `balanced`. La texture du canal
+  faible vaut `50 %` en `enhanced` (`11 %` avec la seule borne du gamut) et
+  `58 %` en `balanced` (`74 %` avec la seule borne du gamut : la borne à
+  mi-distance est atteinte avant celle du gamut et limite donc davantage de
+  pixels).
+
+Grandeurs mesurées :
+
+- **écart chromatique ajouté** : `chroma_mean_change` de `color_drift`,
+  moyenne de l'augmentation de l'écart max−min des chromaticités normalisées,
+  sur les pixels que la seule borne du gamut ne limitait pas ;
+- **texture du canal faible** : écart-type du minimum RGB de chaque pixel,
+  recalculé dans chaque image, diminué de son lissage gaussien (σ = 3 pixels),
+  rapporté à la même grandeur sur l'entrée. Le masque est calculé une fois sur
+  l'entrée et sert à toutes les variantes comme au dénominateur : intensité
+  (moyenne RGB) supérieure à 2 % et écart max−min des chromaticités
+  normalisées supérieur à son 90e centile sur l'image d'entrée. Sur ces
+  entrées non débruitées, cette grandeur comprend aussi le bruit du canal
+  faible : elle ne permet pas, à elle seule, de distinguer la conservation des
+  détails de celle du bruit.
+
+Un gain calculé sur l'image lissée a aussi été essayé sur la même entrée pour
+garder davantage de texture du canal faible : lissage gaussien de σ = 1 FWHM,
+borne à mi-distance prise au minimum local, et par pixel une borne de sécurité
+proche du gamut. Après étalonnage, la texture passe à `101 %` en `enhanced` et
+`100 %` en `balanced`, contre `97 %` et `99 %` avec la borne à mi-distance.
+Sans étalonnage, elle passe à `78 %` et `79 %`, contre `50 %` et `58 %` :
+l'objectif de `95 %` fixé avant l'essai n'est pas atteint. Ces deux mesures ne
+garantissent rien pour d'autres images. La variante n'est pas retenue, vu son
+coût : l'étape deviendrait spatiale, la FWHM devrait être acheminée jusqu'à
+l'AutoGHS, et le minimum local de la borne serait indispensable. Sans lui, sur
+un bord net synthétique rouge/gris (FWHM `3` pixels, et non sur M33), un halo
+de sursaturation apparaît en `enhanced` jusqu'à 2 FWHM du côté coloré du bord.
+
+Comme chaque canal garde au moins la moitié de sa marge, une entrée dans
+`[0,1]` donne une sortie dans `[0,1]` : la projection finale sur `[0,1]` ne
+retire que l'arrondi éventuellement présent à l'entrée, que la validation RGB
+refuserait avant le GHS de présentation. Comme pour la couleur finale, un écart
+à `[0,1]` de plus de huit epsilon float32 (`9.5e-7`), en entrée ou avant la
+projection, arrête l'étape avec une erreur au lieu d'être écrêté. Le remplacement de cette
+chroma par la couleur finale, et le cas d'une reprise `--color-only`, sont
+décrits avec [la couleur finale](final-color.md#4-algorithme-et-limites).
 C'est une saturation **dans les coordonnées RGB du FITS**, expérimentale,
 non une conversion OKLab, sRGB ou une restitution perceptuelle calibrée.
 Les tests vérifient gris, direction, gamut et diagnostic de chromaticité ;
