@@ -206,13 +206,43 @@ figures distinguent les deux boucles.
 
 `off` conserve le rendu de référence Siril. `balanced/enhanced` renforcent la
 distance au gris moyen RGB d'au plus 10 % / 25 %, avec rampe entre 2 % et 10 %
-d'intensité et atténuation des hautes lumières. Un gain commun borné par le
-gamut `[0,1]` préserve la direction des écarts RGB au gris et la moyenne RGB.
-Une projection finale sur `[0,1]` retire seulement les arrondis float32 aux
-bornes (de `6e-8` à `1.2e-7`), que la validation RGB refuserait à l'entrée du
-GHS de présentation. Le remplacement de cette chroma par la couleur finale,
-et le cas d'une reprise `--color-only`, sont décrits avec
-[la couleur finale](final-color.md#4-algorithme-et-limites). C'est une saturation **dans les coordonnées RGB du FITS**, expérimentale,
+d'intensité et atténuation des hautes lumières. Un gain commun préserve la
+direction des écarts RGB au gris et la moyenne RGB. Il est borné pour qu'aucun
+canal ne parcoure plus de la moitié de sa distance à `0` ou à `1` : un canal
+faible `c` reste au moins à `c/2`, à l'arrondi float32 près, et un pixel dont
+un canal vaut déjà `0` ou `1` garde un gain unité et reste inchangé. Avec la
+seule borne du gamut (gain réduit jusqu'à ce qu'un canal touche `0` ou `1`),
+le canal faible des régions très colorées serait fixé exactement à `0`
+(jusqu'à la moitié des pixels d'une image réelle en `enhanced`) et perdrait sa
+texture avant la présentation.
+
+Ce choix réduit le renforcement des couleurs très saturées et ne conserve
+qu'une partie de la texture du canal faible. Mesures sur l'entrée de cette
+étape capturée pour une image réelle (M33), comparées à la seule borne du
+gamut :
+
+- **écart chromatique ajouté** : `chroma_mean_change` de `color_drift`,
+  moyenne sur les pixels de l'augmentation de l'écart entre la plus grande et
+  la plus petite chromaticité normalisée (`R/(R+G+B)`, `G/(R+G+B)`,
+  `B/(R+G+B)`). Sur les pixels que la seule borne du gamut ne limitait pas, il
+  garde `75 %` de sa valeur en `enhanced` et `92 %` en `balanced` ;
+- **texture du canal faible** : écart-type du plus petit canal diminué de son
+  lissage gaussien (σ = 3 pixels), rapporté à sa valeur d'entrée, sur les
+  pixels d'intensité supérieure à 2 % dont l'écart max−min des chromaticités
+  normalisées dépasse son 90e centile sur l'image. Ce rapport
+  vaut `50 %` en `enhanced` (`11 %` avec la seule borne du gamut) et `58 %`
+  en `balanced` (`74 %` avec la seule borne du gamut : la borne à mi-distance
+  limite davantage de pixels, puisqu'elle est atteinte avant celle du gamut).
+
+Comme chaque canal garde au moins la moitié de sa marge, une entrée dans
+`[0,1]` donne une sortie dans `[0,1]` : la projection finale sur `[0,1]` ne
+retire que l'arrondi éventuellement présent à l'entrée, que la validation RGB
+refuserait avant le GHS de présentation. Comme pour la couleur finale, un écart
+à `[0,1]` de plus de huit epsilon float32 (`9.5e-7`), en entrée ou avant la
+projection, arrête l'étape avec une erreur au lieu d'être écrêté. Le remplacement de cette
+chroma par la couleur finale, et le cas d'une reprise `--color-only`, sont
+décrits avec [la couleur finale](final-color.md#4-algorithme-et-limites).
+C'est une saturation **dans les coordonnées RGB du FITS**, expérimentale,
 non une conversion OKLab, sRGB ou une restitution perceptuelle calibrée.
 Les tests vérifient gris, direction, gamut et diagnostic de chromaticité ;
 le défaut reste `off` en attente de qualification visuelle plus étendue.
