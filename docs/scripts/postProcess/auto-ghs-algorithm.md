@@ -245,11 +245,17 @@ sans étalonnage (forte dominante).
   l'entrée et avec la borne à mi-distance, et, avec la seule borne du gamut,
   de `0,103 %` en `enhanced` et `0,101 %` en `balanced` ;
 - **composite HOO** (fond neutralisé par décalage, sans SPCC ni gain, voir
-  [la photométrie](photometry.md#composite-rgb-des-filtres-etroits)) : il se
-  comporte comme le cas courant. Sur l'entrée restaurée d'une mosaïque réelle
-  de nébuleuse en émission, la médiane de l'écart max−min vaut `0,06` sur
-  tous les pixels et `0,13` sur ceux d'intensité supérieure à 2 %, soit
-  `4,5 %` de l'image. Sur ces derniers, la borne à mi-distance n'agit que sur
+  [la photométrie](photometry.md#composite-rgb-des-filtres-etroits)) : les
+  bornes y agissent aussi peu que dans le cas courant, mais surtout parce que
+  la chroma y agit peu. Sur l'entrée restaurée d'une mosaïque réelle de
+  nébuleuse en émission, l'intensité médiane de l'image vaut `0,008` (`0,045`
+  pour l'entrée M33 étalonnée) : `95,5 %` de l'image est sous le seuil de 2 %,
+  garde un gain unité et reste inchangée. Les `4,5 %` restants sont presque
+  tous (`99,95 %`) dans la rampe de 2 % à 10 %, où le gain ajouté moyen vaut
+  `0,017` (`balanced`) et `0,041` (`enhanced`), environ un sixième du gain
+  nominal `0,10` / `0,25`. La médiane de l'écart max−min vaut `0,06` sur tous
+  les pixels et `0,13` sur ceux d'intensité supérieure à 2 %. Sur ces
+  derniers, la borne à mi-distance n'agit que sur
   `0,050 %` (`balanced`) et `0,066 %` (`enhanced`) des pixels, la seule borne
   du gamut sur `0,037 %` et `0,055 %` ; sur tous les pixels, ces parts tombent
   à `0,002 %` ou `0,003 %` ;
