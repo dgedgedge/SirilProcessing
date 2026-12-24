@@ -196,8 +196,9 @@ def test_complete_orchestrator_recurses_and_caches_reference_catalog(
     assert [child['stage'] for child in stellar['children']] == ['star_detection', 'star_comparison']
     pixels = first['processing']['children'][2]
     assert [child['stage'] for child in pixels['children']] == [
-        'legacy_noise', 'rings', 'stellar_halos', 'chromatic_fringes', 'reference_evaluation']
-    assert len(pixels['children'][4]['children']) == 5
+        'legacy_noise', 'rings', 'stellar_halos', 'chromatic_fringes', 'stellar_ghosts',
+        'reference_evaluation']
+    assert len(pixels['children'][5]['children']) == 5
     assert first['artifacts']['max_noise_ratio'] == pytest.approx(.5, abs=1e-5)
     second = step.post_process(context.candidate_path, None)
     assert second['reference_preparation_reused'] is True
@@ -508,7 +509,7 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
     from types import SimpleNamespace
     from lib.quality_processors import (
         ArtifactQualityProcessor, ChromaticFringeProcessor, LegacyNoiseProcessor,
-        StellarHaloProcessor, StellarRingProcessor,
+        StellarGhostProcessor, StellarHaloProcessor, StellarRingProcessor,
     )
 
     keys = ('dark_halo_fraction', 'bright_ring_fraction', 'brightest_ring_sigma',
@@ -519,12 +520,15 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
         StellarRingProcessor: dict(channels=[dict(ring_fraction=0.)] * 3),
         StellarHaloProcessor: dict(channels=halos),
         ChromaticFringeProcessor: dict(chromatic_fringe_added=.04),
+        StellarGhostProcessor: dict(max_stellar_ghost=.05, min_stellar_peak_ratio=.9),
     }
     fake = SimpleNamespace(children=lambda args, calls: [children[cls] for cls, _ in calls])
     result = ArtifactQualityProcessor._process(fake, argparse.Namespace(quality_mode='legacy'))
     assert all(result[f'max_{key}'] == .5 for key in keys)
     assert result['max_ring_fraction'] == 0.
     assert result['max_chromatic_fringe'] == .04
+    assert result['max_stellar_ghost'] == .05
+    assert result['min_stellar_peak_ratio'] == .9
 
 
 def _gaussian_star(size: int, x: float, y: float, fwhm: float, peak: float) -> np.ndarray:
@@ -589,3 +593,62 @@ def test_chromatic_fringe_processor_median_and_mono() -> None:
     assert result['chromatic_fringe_added'] > .03
     rgb.context.before, rgb.context.candidate = _rgb(4.0)[:1], _rgb(3.0)[:1]
     assert P._process(rgb, argparse.Namespace())['chromatic_fringe_added'] is None
+
+
+def _star_field(fwhm: float, seed: int = 3) -> tuple[np.ndarray, list[dict[str, float]]]:
+    """Champ 384² d'étoiles gaussiennes de flux conservé, ciel bruité, et ses paires."""
+    rng = np.random.default_rng(seed)
+    shape, sigma = (384, 384), fwhm / 2.3548
+    rows, cols = rng.uniform(40, 344, (2, 60))
+    fluxes = 20 * rng.lognormal(0, .8, 60)
+    yy, xx = np.indices(shape)
+    image = np.full(shape, .01)
+    for r, c, f in zip(rows, cols, fluxes):
+        image += f / (2 * np.pi * sigma ** 2) * np.exp(-((yy - r) ** 2 + (xx - c) ** 2)
+                                                        / (2 * sigma ** 2))
+    image += np.random.default_rng(seed + 1).normal(0, .002, shape)
+    pairs = [dict(x_before=c + .5, y_before=r + .5, fwhm_before_px=3.2, reference_id=i)
+             for i, (r, c) in enumerate(zip(rows, cols))]
+    return image.astype(np.float32), pairs
+
+
+@pytest.mark.parametrize('case', ['sharpened', 'ghost', 'unchanged'])
+def test_stellar_ghost_detects_shifted_copy_and_peak_loss(case) -> None:
+    """Copie décalée de (−7, +6) px à 15 % : excès > 0,02 et pics en baisse ;
+    étoiles resserrées à flux conservé : excès faible et pics en hausse."""
+    from lib.quality_processors import QualityContext, StellarGhostProcessor
+
+    before, pairs = _star_field(3.2)
+    after = {
+        'sharpened': _star_field(2.6)[0],
+        'ghost': .85 * before + .15 * np.roll(before, (-7, 6), axis=(0, 1)),
+        'unchanged': before,
+    }[case]
+    context = QualityContext(Path('before.fits'), None, before[None], after[None], pairs=pairs)
+    result = StellarGhostProcessor(context)._process(argparse.Namespace())
+    assert result['peak_star_count'] >= StellarGhostProcessor.MIN_BRIGHT_STARS
+    if case == 'ghost':
+        assert result['max_stellar_ghost'] > .02
+        assert (result['ghost']['dy_px'], result['ghost']['dx_px']) in [(-7, 6), (7, -6)]
+        assert result['min_stellar_peak_ratio'] < .9
+    elif case == 'sharpened':
+        assert result['max_stellar_ghost'] < .02
+        assert result['min_stellar_peak_ratio'] > 1.2
+    else:
+        assert result['max_stellar_ghost'] == pytest.approx(0, abs=1e-6)
+        assert result['min_stellar_peak_ratio'] == pytest.approx(1)
+
+
+def test_stellar_ghost_without_pairs_or_with_saturation_is_unknown() -> None:
+    """Sans paire : mesures None ; étoile au maximum de l'image : exclue des pics."""
+    from lib.quality_processors import QualityContext, StellarGhostProcessor
+
+    before, pairs = _star_field(3.2)
+    empty = StellarGhostProcessor(QualityContext(Path('b'), None, before[None], before[None]))
+    result = empty._process(argparse.Namespace())
+    assert result['max_stellar_ghost'] is None and result['min_stellar_peak_ratio'] is None
+    flat = np.minimum(before, .9 * before.max())
+    peaks = StellarGhostProcessor(QualityContext(
+        Path('b'), None, flat[None], flat[None], pairs=pairs))._process(argparse.Namespace())
+    assert len(peaks['peak_stars']) < len(pairs)
+    assert all(s['ratio'] == pytest.approx(1) for s in peaks['peak_stars'])

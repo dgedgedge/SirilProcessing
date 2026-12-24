@@ -86,6 +86,12 @@ MIN_EMPIRICAL_PSF_STARS = 3
 PSF_HALF_WIDTH_FWHM = 2.0
 PSF_MIN_SIZE = 7
 PSF_MAX_SIZE = 255
+# Côté minimal du fichier PSF transmis à rl, complété de zéros (contenu
+# inchangé). Siril 1.4.6 : avec une PSF de 13 px, rl ajoute à chaque étoile
+# une copie décalée de 5 à 9 px ; de 15 px, la même PSF complétée ne la
+# produit plus (M 31, Luc M45). Contournement partiel : une PSF aveugle de
+# 19 px a aussi produit une copie (M 51) ; StellarGhostProcessor la rejette.
+SIRIL_RL_MIN_PSF_SIZE = 15
 # PSF des étoiles choisies (empirical_psf), en FWHM : cœur empirique jusqu'à
 # PSF_CORE_FWHM[0], raccord cosinus jusqu'à PSF_CORE_FWHM[1], ailes de Moffat
 # ajustées sur le profil jusqu'à PSF_WING_FIT_FWHM, fond des vignettes dans
@@ -135,6 +141,20 @@ def psf_kernel_size(fwhm_px: float, half_width_fwhm: float = PSF_HALF_WIDTH_FWHM
         raise ValueError(f"FWHM invalide pour la taille de PSF : {fwhm_px}")
     size = 2 * int(np.ceil(half_width_fwhm * fwhm_px)) + 1
     return int(min(PSF_MAX_SIZE, max(PSF_MIN_SIZE, size)))
+
+
+def pad_psf(kernel: np.ndarray, size: int = SIRIL_RL_MIN_PSF_SIZE) -> np.ndarray:
+    """Complète de zéros, symétriquement, une PSF carrée impaire de côté < size.
+
+    Le contenu et la normalisation sont inchangés ; une PSF de côté au moins
+    égal est rendue telle quelle. Lève ValueError pour une PSF non carrée ou
+    de côté pair, ou une taille cible paire.
+    """
+    height, width = kernel.shape
+    if height != width or height % 2 != 1 or size % 2 != 1:
+        raise ValueError(f"PSF non carrée ou de côté pair : {kernel.shape} -> {size}")
+    margin = (size - height) // 2
+    return np.pad(kernel, margin) if margin > 0 else kernel
 
 
 def psf_size_option(value: str) -> str | int:
@@ -922,6 +942,12 @@ class _DeconvolutionExecution:
             float(np.median([star["fwhm"] for star in selection["stars"]])),
             self.psf_half_width_fwhm))
         kernel, construction = empirical_psf(source, selection["stars"], self.layer, size)
+        kernel = pad_psf(kernel)
+        construction["file_size_px"] = int(kernel.shape[0])
+        if kernel.shape[0] != size:
+            logging.info("PSF %s : %d px complétée de zéros à %d px (rl de Siril 1.4.6 "
+                         "duplique les étoiles avec une PSF plus petite)",
+                         label, size, kernel.shape[0])
         fits.writeto(psf, kernel, overwrite=True)
         selection["psf_construction"] = construction
         logging.info(

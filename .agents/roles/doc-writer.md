@@ -12,6 +12,12 @@ son travail, ne crée pas d'agent.
    signalées par `board impact`. Lire les sections utiles, pas tout le manuel.
 3. Tirer chaque fait du code, des tests ou d'une exécution. Corriger la page de
    référence ; remplacer les copies par des liens.
+   Un algorithme que nous implémentons (ou dont nous reprenons la méthode)
+   cite à sa page de référence les articles qui le fondent, s'ils existent :
+   auteurs, année, titre, revue ou conférence, et DOI ou lien de l'éditeur.
+   Ne citer qu'une référence vérifiée à sa source ; préciser ce qui en
+   diffère dans notre implémentation. Sans article connu, l'écrire
+   (méthode propre au projet) plutôt que d'en inventer un.
 4. Exécuter les commandes et exemples ajoutés. Lancer `board doccheck <pages>`.
 5. Remarques du `process-reviewer` (relecture indiquée, verdict `changes`) :
    lire son constat (`board_query id`) et, pour une relecture de Codex, la

@@ -194,3 +194,67 @@ def test_luminance_floor_adds_difference():
     assert luminance[0] <= RL_LUMINANCE_FLOOR
     np.testing.assert_allclose(out[:, 0, 0], .003)
     np.testing.assert_allclose(out[:, 0, 1], [.3, .6, .9], rtol=1e-6)
+
+
+def test_tv_zero_is_plain_rl_and_tv_smooths_noise():
+    """λ = 0 : itération inchangée ; λ > 0 : bruit du fond réduit, pics toujours relevés,
+    flux à 1 % près, fond plat intact (div nulle)."""
+    image, psf = blurred_stars(noise=.002, seed=4)
+    sigma = channel_sigma(image)
+    plain = cpu().deconvolve(image, psf, [20], sigma, 0.)[20]
+    np.testing.assert_array_equal(cpu().deconvolve(image, psf, [20], sigma, 0., 0.)[20], plain)
+    tv = cpu().deconvolve(image, psf, [20], sigma, 0., .01)[20]
+    sky = np.s_[2:20, 2:94]
+    assert np.std(tv[sky]) < .8 * np.std(plain[sky])
+    assert tv[30, 30] > 1.2 * image[30, 30]
+    assert abs(tv.sum() / plain.sum() - 1) < 1e-2
+    # Fond lisse : stable sous λ < σ / (4u) = 0,0125 (|∇u| régularisé par σ).
+    flat = np.full((64, 80), .2, dtype='float32')
+    np.testing.assert_allclose(cpu().deconvolve(flat, psf, [40], .01, 0., .01)[40], .2, rtol=1e-4)
+
+
+@pytest.mark.parametrize('tv,sigma,message', [
+    (-.01, 1., 'Poids TV'), (.25, 1., 'Poids TV'), (float('nan'), 1., 'Poids TV'),
+    (.01, 0., 'régularisation TV'), (.01, float('nan'), 'régularisation TV')])
+def test_tv_weight_out_of_range_is_rejected(tv, sigma, message):
+    """λ hors de [0 ; 0,25[ (dénominateur possiblement nul ou négatif) ou σ
+    invalide pour régulariser |∇u| : refusé."""
+    image, psf = blurred_stars()
+    with pytest.raises(ValueError, match=message):
+        cpu().deconvolve(image, psf, [2], sigma, 0., tv)
+
+
+def test_gpu_tv_matches_cpu():
+    """Régularisation TV : même résultat sur CUDA ou MPS que sur CPU."""
+    gpu = RichardsonLucyBackend('auto', 10**7, tv=True)
+    if gpu.name == 'cpu':
+        pytest.skip('Aucun GPU PyTorch disponible')
+    image, psf = blurred_stars(noise=.002)
+    sigma = channel_sigma(image)
+    reference = cpu().deconvolve(image, psf, [10], sigma, 1., .01)[10]
+    result = gpu.deconvolve(image, psf, [10], sigma, 1., .01)[10]
+    np.testing.assert_allclose(result, reference, rtol=1e-4, atol=10 * RL_FLOOR)
+
+
+def test_exponent_doses_a_fraction_of_an_iteration():
+    """γ = 1 : Lucy inchangé ; 4 sous-itérations à γ = 0,25 ≈ 1 itération ;
+    une sous-itération à γ = 0,25 relève moins le pic qu'une itération complète."""
+    image, psf = blurred_stars()
+    full = cpu().deconvolve(image, psf, [1], 1., 0.)[1]
+    np.testing.assert_array_equal(cpu().deconvolve(image, psf, [1], 1., 0., 0., 1.)[1], full)
+    quarter = cpu().deconvolve(image, psf, [1, 4], 1., 0., 0., .25)
+    assert image[30, 30] < quarter[1][30, 30] < full[30, 30]
+    assert abs(quarter[4][30, 30] / full[30, 30] - 1) < .02
+    assert abs(quarter[1].sum() / image.sum() - 1) < 1e-2
+
+
+@pytest.mark.parametrize('exponent', [0., -.5, 1.5, float('nan')])
+def test_invalid_exponent_is_rejected(exponent):
+    image, psf = blurred_stars()
+    with pytest.raises(ValueError, match='Exposant'):
+        cpu().deconvolve(image, psf, [2], 1., 0., 0., exponent)
+
+
+def test_rl_label_names_fractional_doses():
+    from lib.richardson_lucy import rl_label
+    assert [rl_label(d) for d in (5., 40, .25, 1.5)] == ['it005', 'it040', 'it000p25', 'it001p50']

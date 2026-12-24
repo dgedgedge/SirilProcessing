@@ -1475,6 +1475,167 @@ class ChromaticFringeProcessor(QualityProcessor):
         )
 
 
+class StellarGhostProcessor(QualityProcessor):
+    """Qualité — copie décalée des étoiles et baisse de leurs pics.
+
+    Siril 1.4.6 (``rl -loadpsf``) peut ajouter à chaque étoile une copie
+    décalée de quelques FWHM, à la même position relative partout dans
+    l'image. Les contrôles par étoile ne la voient pas : la copie est faible
+    et tombe hors de leurs couronnes, et le catalogue mesure toujours une FWHM
+    plus petite.
+
+    Copie décalée : autocorrélation du champ d'étoiles, normalisée à 1 au
+    décalage nul, après moins avant. Champ d'étoiles : luminance (moyenne des
+    canaux) moins son flou gaussien de σ = HIGHPASS_FWHM FWHM, borné à
+    [0, centile CLIP_QUANTILE] (les étoiles les plus brillantes ne dominent
+    pas). Une copie commune à toutes les étoiles crée un pic à son décalage ;
+    une netteté légitime ne fait que resserrer le pic central. Valeur
+    retenue : maximum de l'excès dans la couronne GHOST_RING_FWHM.
+    FWHM : médiane des étoiles appariées avant traitement.
+
+    Pics : pic de la luminance dans le disque PEAK_CORE_FWHM, moins la
+    médiane de l'anneau FAR_FWHM, après sur avant, pour chaque étoile
+    appariée non saturée de pic ≥ MIN_PEAK_SIGMA σ du ciel. Valeur
+    retenue : médiane du quart le plus brillant. Une netteté conserve le
+    flux et resserre le cœur : le pic monte.
+
+    Calibrage (rapport sur les sorties rl de Siril et de notre moteur) :
+    excès ≤ 0,011 sans copie, ≥ 0,032 avec ; rapport des pics ≥ 1,006 sans
+    copie, 0,78 à 1,008 avec. None sans étoile appariée ou jugeable.
+    """
+
+    stage_key = 'stellar_ghosts'
+    stage_label = 'Qualité — copie décalée des étoiles et pics stellaires'
+
+    HIGHPASS_FWHM = 2.0
+    CLIP_QUANTILE = 99.9
+    GHOST_RING_FWHM = (1.5, 6.0)
+    PEAK_CORE_FWHM = 0.5
+    FAR_FWHM = StellarHaloProcessor.HALO_FAR_FWHM
+    MIN_PEAK_SIGMA = StellarHaloProcessor.HALO_MIN_PEAK_SIGMA
+    BRIGHT_STAR_QUANTILE = StellarHaloProcessor.BRIGHT_STAR_QUANTILE
+    MIN_BRIGHT_STARS = StellarHaloProcessor.MIN_BRIGHT_STARS
+    # Pic avant d'au moins cette fraction du maximum : étoile saturée, exclue.
+    SATURATION_FRACTION = 0.95
+
+    @classmethod
+    def autocorrelation(cls, luminance: np.ndarray, fwhm: float) -> np.ndarray:
+        """Autocorrélation centrée du champ d'étoiles, 1 au décalage nul.
+
+        Parameters
+        ----------
+        luminance : numpy.ndarray
+            Plan 2D fini.
+        fwhm : float
+            FWHM des étoiles, en pixels, strictement positive.
+
+        Returns
+        -------
+        numpy.ndarray
+            Fenêtre carrée de demi-côté ceil(GHOST_RING_FWHM[1] × fwhm),
+            décalage nul au centre (ligne, colonne). Nulle si le champ est
+            constant.
+        """
+        from scipy import fft
+
+        plane = np.asarray(luminance, dtype=np.float32)
+        field = plane - gaussian_filter(plane, cls.HIGHPASS_FWHM * fwhm)
+        field = np.clip(field, 0, np.percentile(field, cls.CLIP_QUANTILE))
+        field -= field.mean()
+        power = np.abs(fft.rfft2(field, workers=-1)) ** 2
+        correlation = fft.irfft2(power, s=field.shape, workers=-1)
+        radius = int(np.ceil(cls.GHOST_RING_FWHM[1] * fwhm))
+        rows = np.arange(-radius, radius + 1) % field.shape[0]
+        cols = np.arange(-radius, radius + 1) % field.shape[1]
+        window = correlation[np.ix_(rows, cols)]
+        zero = float(correlation[0, 0])
+        return window / zero if zero > 0 else np.zeros_like(window)
+
+    @classmethod
+    def ghost_excess(
+        cls, before: np.ndarray, after: np.ndarray, fwhm: float,
+    ) -> dict[str, float]:
+        """Plus fort excès d'autocorrélation dans la couronne, et son décalage."""
+        excess = cls.autocorrelation(after, fwhm) - cls.autocorrelation(before, fwhm)
+        radius = excess.shape[0] // 2
+        dy, dx = np.mgrid[-radius:radius + 1, -radius:radius + 1]
+        rr = np.hypot(dy, dx)
+        ring = (rr >= cls.GHOST_RING_FWHM[0] * fwhm) & (rr <= cls.GHOST_RING_FWHM[1] * fwhm)
+        masked = np.where(ring, excess, -np.inf)
+        k = np.unravel_index(int(np.argmax(masked)), masked.shape)
+        return dict(excess=float(masked[k]), dy_px=int(dy[k]), dx_px=int(dx[k]),
+                    distance_fwhm=float(rr[k] / fwhm))
+
+    @classmethod
+    def star_peak(
+        cls, plane: np.ndarray, x: float, y: float, fwhm: float,
+    ) -> tuple[float, float, float] | None:
+        """Pic au-dessus du fond, pic brut et σ du ciel ; None si non jugeable.
+
+        x, y : centre en pixels du tableau (colonne, ligne) ; fwhm en pixels.
+        None au bord, pour des valeurs non finies ou un σ non positif.
+        """
+        if not np.isfinite(fwhm) or fwhm <= 0:
+            return None
+        radius = int(np.ceil(cls.FAR_FWHM[1] * fwhm))
+        cx, cy = int(round(x)), int(round(y))
+        if (min(cx, cy) < radius or cx + radius >= plane.shape[1]
+                or cy + radius >= plane.shape[0]):
+            return None
+        stamp = np.asarray(plane[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1],
+                           dtype=np.float64)
+        if not np.isfinite(stamp).all():
+            return None
+        yy, xx = np.indices(stamp.shape)
+        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
+        far = stamp[(rr >= cls.FAR_FWHM[0] * fwhm) & (rr < cls.FAR_FWHM[1] * fwhm)]
+        sky = float(np.median(far))
+        sigma = 1.4826 * float(np.median(np.abs(far - sky)))
+        if sigma <= 0:
+            return None
+        top = float(stamp[rr <= max(1.0, cls.PEAK_CORE_FWHM * fwhm)].max())
+        return top - sky, top, sigma
+
+    def _process(self, args: argparse.Namespace) -> JSONReport:
+        """Mesure la copie décalée et le rapport des pics des étoiles appariées."""
+        before = np.mean(self.context.before, axis=0)
+        after = np.mean(self.context.candidate, axis=0)
+        pairs = self.context.pairs
+        if not pairs:
+            return dict(ghost=None, max_stellar_ghost=None, peak_stars=[],
+                        peak_star_count=0, min_stellar_peak_ratio=None)
+        fwhm = float(np.median([p['fwhm_before_px'] for p in pairs]))
+        ghost = self.ghost_excess(before, after, fwhm)
+        ceiling = self.SATURATION_FRACTION * float(np.max(before))
+        height = before.shape[0]
+        stars = []
+        for pair in pairs:
+            x = pair['x_before'] - .5
+            y = (height - pair['y_before'] - .5 if self.context.top_down
+                 else pair['y_before'] - .5)
+            star_fwhm = pair['fwhm_before_px']
+            b = self.star_peak(before, x, y, star_fwhm)
+            a = self.star_peak(after, x, y, star_fwhm)
+            if (b is None or a is None or b[0] <= 0 or b[1] >= ceiling
+                    or b[0] / b[2] < self.MIN_PEAK_SIGMA):
+                continue
+            stars.append(dict(reference_id=pair['reference_id'], peak_sigma=b[0] / b[2],
+                              ratio=a[0] / b[0]))
+        bright = stars
+        if len(stars) >= self.MIN_BRIGHT_STARS:
+            limit = float(np.quantile([s['peak_sigma'] for s in stars],
+                                      self.BRIGHT_STAR_QUANTILE))
+            bright = [s for s in stars if s['peak_sigma'] >= limit]
+            if len(bright) < self.MIN_BRIGHT_STARS:
+                bright = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.MIN_BRIGHT_STARS]
+        return dict(
+            ghost=dict(ghost, fwhm_px=fwhm), max_stellar_ghost=ghost['excess'],
+            peak_stars=stars, peak_star_count=len(bright),
+            min_stellar_peak_ratio=float(np.median([s['ratio'] for s in bright]))
+            if bright else None,
+        )
+
+
 def _measured_max(channels: list[JSONReport], key: str) -> float | None:
     """Maximum des canaux mesurés ; None seulement si aucun ne l'est.
 
@@ -1508,7 +1669,7 @@ class ArtifactQualityProcessor(QualityProcessor):
     def parameter_children(cls) -> tuple[type[processor], ...]:
         """Déclare le graphe complet des mesures selon le mode scientifique."""
         return (LegacyNoiseProcessor, StellarRingProcessor, StellarHaloProcessor,
-                ChromaticFringeProcessor, ReferenceEvaluationProcessor)
+                ChromaticFringeProcessor, StellarGhostProcessor, ReferenceEvaluationProcessor)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Assemble les diagnostics indépendants en conservant les champs historiques."""
@@ -1519,13 +1680,14 @@ class ArtifactQualityProcessor(QualityProcessor):
         calls: list[tuple[type[QualityProcessor], QualityContext | None]] = [
             (LegacyNoiseProcessor, None), (StellarRingProcessor, None),
             (StellarHaloProcessor, None), (ChromaticFringeProcessor, None),
+            (StellarGhostProcessor, None),
         ]
         reliable = getattr(args, 'quality_mode', 'reliable') != 'legacy'
         if reliable:
             reference = reference_for(self.context.source, args)
             calls.append((ReferenceEvaluationProcessor,
                           replace(self.context, before=reference.data, reference=reference)))
-        noise, rings, halos, fringes, *reference_reports = self.children(args, calls)
+        noise, rings, halos, fringes, ghosts, *reference_reports = self.children(args, calls)
         channels = [
             dict(before, **ring, **halo) for before, ring, halo
             in zip(noise['channels'], rings['channels'], halos['channels'])
@@ -1543,6 +1705,9 @@ class ArtifactQualityProcessor(QualityProcessor):
             max_flat_ring_fraction=_measured_max(channels, 'flat_ring_fraction'),
             chromatic_fringes=fringes,
             max_chromatic_fringe=fringes['chromatic_fringe_added'],
+            stellar_ghosts=ghosts,
+            max_stellar_ghost=ghosts['max_stellar_ghost'],
+            min_stellar_peak_ratio=ghosts['min_stellar_peak_ratio'],
             legacy_noise_ratio=max(c['noise_ratio'] for c in channels),
             high_frequency_residual=channels,
             quality_mode=getattr(args, 'quality_mode', 'reliable'),
