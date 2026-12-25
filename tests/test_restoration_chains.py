@@ -560,3 +560,41 @@ def test_score_does_not_present_missing_noise_gain_as_measured_zero() -> None:
     assert details['useful_noise_gain'] is None
     assert details['contributions']['useful_noise_gain'] == 0
     assert details['total'] == 0
+
+
+@pytest.mark.parametrize("operations,rejected", [
+    (("denoise", "sharpen"), False),
+    (("sharpen",), True),
+])
+def test_final_ghost_check_skipped_after_denoising(tmp_path, monkeypatch, operations, rejected):
+    """Contre la référence non débruitée, l'excès d'autocorrélation d'une chaîne
+    débruitée n'est pas jugé (débruitage seul : 0,066 sur M 51) ; sans débruitage, si."""
+    from lib.quality_processors import RestorationEvaluationProcessor
+
+    comparison = dict(status="validated", pairs=[])
+    artifacts = dict(max_noise_ratio=0.5, max_ring_fraction=0, max_stellar_ghost=0.06,
+                     min_stellar_peak_ratio=1.05, noise={"proven_gain": 0.4})
+    monkeypatch.setattr(RestorationEvaluationProcessor, "post_process", lambda *a, **k: dict(
+        comparison=comparison, artifacts=artifacts, processing={}))
+    seen = {}
+
+    def assess(comparison, judged, **kwargs):
+        seen["ghost"] = judged.get("max_stellar_ghost")
+        reasons = [] if seen["ghost"] is None else ["stellar_ghosts"]
+        return dict(reasons=reasons, criteria={})
+
+    monkeypatch.setattr("lib.deconvolution_quality.assess_quality", assess)
+    monkeypatch.setattr(RestorationChainProcessor, "score_details",
+                        lambda self, *a: dict(total=0.5))
+    reference = argparse.Namespace(data=None, top_down=False)
+    monkeypatch.setattr("lib.restoration_quality.normalized_planes", lambda path: None)
+    result = RestorationChainProcessor()._final_evaluation(
+        tmp_path / "in.fits", tmp_path / "out.fits", reference, tmp_path / "work",
+        argparse.Namespace(), operations)
+    assert (result["status"] == "rejected") is rejected
+    assert seen["ghost"] == (0.06 if rejected else None)
+    if not rejected:
+        ghost = result["criteria"]["stellar_ghosts"]
+        assert ghost["status"] == "UNKNOWN" and ghost["value"] == 0.06
+        assert ghost["reason"] == "JUDGED_AT_SHARPEN_STEP"
+    assert result["artifacts"]["max_stellar_ghost"] == 0.06
