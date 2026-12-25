@@ -200,9 +200,11 @@ sous 1 000 paires ; à partir de 1 000 paires, la référence est le taux global
 réel pour ne pas réintroduire un seuil relatif bloquant.
 Les règles Clarity auto historiques restent disponibles en mode `legacy`.
 Le gain FWHM de 2 %, la rondeur à 0,01, le bruit amplifié de 15 %, les anneaux
-sur au plus 10 % des étoiles et la frange colorée ajoutée de 0,03
+sur au plus 10 % des étoiles, la frange colorée ajoutée de 0,03
 ([`chromatic_fringes`](deconvolution.md#contrôles-dacceptation), étalonnée sur
-quatre images) restent des critères heuristiques. L’incertitude
+quatre images), l'excès d'autocorrélation de 0,02 et le rapport des pics
+stellaires de 1 ([copie décalée](deconvolution.md#stellar-ghosts), étalonnés
+sur quatre images) restent des critères heuristiques. L’incertitude
 FWHM par blocs d’étoiles de 128 pixels est diagnostique, sans nouveau rejet strict.
 
 ## Paramètres
@@ -334,7 +336,10 @@ aucun n'est accepté avec un score strictement positif).
 
 Chaque opération passe ses contrôles locaux. Chaque chaîne admissible est
 ensuite réévaluée contre l’image commune : les gains stellaires et de bruit ne
-sont comptés qu’une fois. Un résultat nul ne bat pas l’identité. Les opérations
+sont comptés qu’une fois. Une chaîne débruitage + netteté n’y est pas jugée
+sur la copie décalée des étoiles, jugée au contrôle local de la netteté
+(UNKNOWN `JUDGED_AT_SHARPEN_STEP` ; voir
+[copie décalée et pics](deconvolution.md#stellar-ghosts)). Un résultat nul ne bat pas l’identité. Les opérations
 identiques sont partagées selon l’empreinte de l’entrée effective, l’opération,
 la classe, les paramètres et les empreintes des dépendances présentes au début de cet appel. Sans échec ni recherche
 interne, 15/24 exécutions de moteurs suffisent pour les 16/25 variantes. Le cache n’est

@@ -568,7 +568,7 @@ def test_score_does_not_present_missing_noise_gain_as_measured_zero() -> None:
 ])
 def test_final_ghost_check_skipped_after_denoising(tmp_path, monkeypatch, operations, rejected):
     """Contre la référence non débruitée, l'excès d'autocorrélation d'une chaîne
-    débruitée n'est pas jugé (débruitage seul : 0,066 sur M 51) ; sans débruitage, si."""
+    débruitée n'est pas jugé (le débruitage seul le fait monter) ; sans débruitage, si."""
     from lib.quality_processors import RestorationEvaluationProcessor
 
     comparison = dict(status="validated", pairs=[])
@@ -580,6 +580,7 @@ def test_final_ghost_check_skipped_after_denoising(tmp_path, monkeypatch, operat
 
     def assess(comparison, judged, **kwargs):
         seen["ghost"] = judged.get("max_stellar_ghost")
+        seen["thresholds"] = (kwargs["max_stellar_ghost"], kwargs["min_stellar_peak_ratio"])
         reasons = [] if seen["ghost"] is None else ["stellar_ghosts"]
         return dict(reasons=reasons, criteria={})
 
@@ -590,7 +591,9 @@ def test_final_ghost_check_skipped_after_denoising(tmp_path, monkeypatch, operat
     monkeypatch.setattr("lib.restoration_quality.normalized_planes", lambda path: None)
     result = RestorationChainProcessor()._final_evaluation(
         tmp_path / "in.fits", tmp_path / "out.fits", reference, tmp_path / "work",
-        argparse.Namespace(), operations)
+        argparse.Namespace(deconvolution_max_stellar_ghost=.03,
+                           deconvolution_min_stellar_peak_ratio=.98), operations)
+    assert seen["thresholds"] == (.03, .98)
     assert (result["status"] == "rejected") is rejected
     assert seen["ghost"] == (0.06 if rejected else None)
     if not rejected:

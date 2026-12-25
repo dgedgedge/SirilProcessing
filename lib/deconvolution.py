@@ -89,8 +89,8 @@ PSF_MAX_SIZE = 255
 # Côté minimal du fichier PSF transmis à rl, complété de zéros (contenu
 # inchangé). Siril 1.4.6 : avec une PSF de 13 px, rl ajoute à chaque étoile
 # une copie décalée de 5 à 9 px ; de 15 px, la même PSF complétée ne la
-# produit plus (M 31, Luc M45). Contournement partiel : une PSF aveugle de
-# 19 px a aussi produit une copie (M 51) ; StellarGhostProcessor la rejette.
+# produit plus (deux champs vérifiés). Contournement partiel : une PSF
+# aveugle de 19 px a aussi produit une copie ; StellarGhostProcessor la rejette.
 SIRIL_RL_MIN_PSF_SIZE = 15
 # PSF des étoiles choisies (empirical_psf), en FWHM : cœur empirique jusqu'à
 # PSF_CORE_FWHM[0], raccord cosinus jusqu'à PSF_CORE_FWHM[1], ailes de Moffat
@@ -699,6 +699,8 @@ class _DeconvolutionExecution:
             min_gain=self._option("min_gain", 0.02),
             max_noise=self._option("max_noise", 1.15),
             max_rings=self._option("max_rings", 0.1),
+            max_stellar_ghost=self._option("max_stellar_ghost", 0.02),
+            min_stellar_peak_ratio=self._option("min_stellar_peak_ratio", 1.0),
         )
         if not isinstance(self.iterations, int) or not 1 <= self.iterations <= 1000:
             raise ValueError("deconvolution-iterations doit être entre 1 et 1000")
@@ -731,6 +733,8 @@ class _DeconvolutionExecution:
             or not 0 < self.quality_settings["min_gain"] < 1
             or self.quality_settings["max_noise"] < 1
             or not 0 <= self.quality_settings["max_rings"] <= 1
+            or not 0 < self.quality_settings["max_stellar_ghost"] <= 1
+            or not 0 < self.quality_settings["min_stellar_peak_ratio"] <= 2
         ):
             raise ValueError(
                 "Paramètres de sélection, de comparaison ou de recherche du pas invalides"
@@ -1595,7 +1599,8 @@ class SirilDeconvolutionProcessor(processor):
             default="auto",
             help="Taille impaire de la PSF en pixels, ou auto (défaut) : "
                  f"{2 * PSF_HALF_WIDTH_FWHM:g} FWHM médianes des étoiles mesurées, "
-                 "adaptée à l'instrument",
+                 "adaptée à l'instrument ; le fichier transmis à Siril est complété "
+                 f"de zéros jusqu'à {SIRIL_RL_MIN_PSF_SIZE} px",
         )
         parser.add_argument(
             "--deconvolution-dering",
@@ -1671,6 +1676,20 @@ class SirilDeconvolutionProcessor(processor):
             type=float,
             default=0.1,
             help="Fraction maximale d’étoiles avec un halo nouveau",
+        )
+        parser.add_argument(
+            "--deconvolution-max-stellar-ghost",
+            type=float,
+            default=0.02,
+            help="Excès maximal d’autocorrélation du champ d’étoiles (copie décalée "
+                 "des étoiles), dans ]0 ; 1]",
+        )
+        parser.add_argument(
+            "--deconvolution-min-stellar-peak-ratio",
+            type=float,
+            default=1.0,
+            help="Rapport minimal des pics des étoiles brillantes, après sur avant, "
+                 "dans ]0 ; 2]",
         )
         parser.add_argument(
             "--deconvolution-output",

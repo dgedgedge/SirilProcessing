@@ -258,3 +258,5 @@ def test_invalid_exponent_is_rejected(exponent):
 def test_rl_label_names_fractional_doses():
     from lib.richardson_lucy import rl_label
     assert [rl_label(d) for d in (5., 40, .25, 1.5)] == ['it005', 'it040', 'it000p25', 'it001p50']
+    # Doses fines distinctes : noms distincts (0,008 et 0,012 donnaient it000p01).
+    assert [rl_label(d) for d in (.008, .012, .125)] == ['it000p008', 'it000p012', 'it000p125']

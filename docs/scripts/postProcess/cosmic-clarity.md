@@ -88,7 +88,9 @@ sauvegardées qu'avec `-S`. `--disable-deconvolution` et `--disable-denoise`
 s'appliquent aussi aux réseaux. Les seuils `--deconvolution-min-gain`,
 `--deconvolution-max-noise`, `--deconvolution-max-rings`, les réglages
 d'appariement, `--deconvolution-layer`, `--deconvolution-output` et
-`--denoise-max-blur` restent actifs. Les paramètres du solveur Siril (`iterations`,
+`--denoise-max-blur` restent actifs, ainsi que
+`--deconvolution-max-stellar-ghost` et `--deconvolution-min-stellar-peak-ratio`.
+Les paramètres du solveur Siril (`iterations`,
 `psf-size`, `psf-method`, `alpha`, `step`, `adaptive`, etc.) et
 `--denoise-modulation` n'agissent pas sur les réseaux.
 

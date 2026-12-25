@@ -201,7 +201,11 @@ Les contrôles locaux comparent l'entrée effective et le candidat du moteur.
 Les contrôles finaux comparent volontairement le dernier candidat à la
 **référence initiale commune**, pour mesurer le gain total de la chaîne sans
 additionner les scores locaux. L'usage de cette référence par le contrôle final
-ne signifie pas que les moteurs repartent de l'image d'origine.
+ne signifie pas que les moteurs repartent de l'image d'origine. La copie
+décalée des étoiles (`max_stellar_ghost`) compare deux images au même bruit :
+pour une chaîne associant débruitage et netteté, `_final_evaluation` ne la
+juge pas, elle l'est au contrôle local de la netteté ; voir
+[copie décalée et pics](deconvolution.md#stellar-ghosts).
 
 La publication copie le candidat final gagnant vers `restoration.fits`.
 La séquence de post-traitement affecte ensuite cette sortie à `current_path`

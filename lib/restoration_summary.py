@@ -30,6 +30,8 @@ class RestorationSummary:
         "deconvolution_min_gain",
         "deconvolution_max_noise",
         "deconvolution_max_rings",
+        "deconvolution_max_stellar_ghost",
+        "deconvolution_min_stellar_peak_ratio",
         "denoise_max_blur",
         "quality_min_noise_gain",
         "quality_max_flux_loss",

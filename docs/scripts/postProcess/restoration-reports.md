@@ -100,8 +100,14 @@ admise, négative) à côté du critère bilatéral `stellar_flux`. Un FAIL ajou
 le motif de rejet `stellar_flux_loss`, toujours bloquant pour une netteté en
 mode fiable (non mesuré en mode `legacy`) ;
 les diagnostics d'étoiles brillantes ajoutent de même `dark_halos`,
-`bright_rings`, `ring_rebounds`, `flat_rings` et `chromatic_fringes`. Voir les
-[contrôles d'acceptation](deconvolution.md#contrôles-dacceptation). Les
+`bright_rings`, `ring_rebounds`, `flat_rings` et `chromatic_fringes`, et le
+contrôle de copie décalée `stellar_ghosts` et celui des pics
+`stellar_peak_loss`, dont le critère s'appelle `stellar_peaks`. Au contrôle final d'une chaîne
+associant débruitage et netteté, le critère `stellar_ghosts` vaut UNKNOWN,
+raison `JUDGED_AT_SHARPEN_STEP`, avec la valeur mesurée et sans motif de
+rejet : la copie y est jugée au contrôle local de la netteté. Voir les
+[contrôles d'acceptation](deconvolution.md#contrôles-dacceptation) et la
+[copie décalée et les pics](deconvolution.md#stellar-ghosts). Les
 dossiers d'essai du moteur Richardson-Lucy amorti contiennent `richardson_lucy`
 dans leur nom, par exemple `…_sharpen_richardson_lucy/`, et l'index HTML le
 présente comme la déconvolution du projet (PyTorch).

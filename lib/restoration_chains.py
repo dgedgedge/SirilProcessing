@@ -295,6 +295,8 @@ class RestorationChainProcessor(processor):
                 min_gain=getattr(args, "deconvolution_min_gain", 0.02),
                 max_noise=getattr(args, "deconvolution_max_noise", 1.15),
                 max_rings=getattr(args, "deconvolution_max_rings", 0.1),
+                max_stellar_ghost=getattr(args, "deconvolution_max_stellar_ghost", 0.02),
+                min_stellar_peak_ratio=getattr(args, "deconvolution_min_stellar_peak_ratio", 1.0),
             )
             reasons = verdict["reasons"]
             criteria = dict(verdict["criteria"])

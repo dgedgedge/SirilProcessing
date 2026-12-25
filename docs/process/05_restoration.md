@@ -76,8 +76,12 @@ débruitage seul n'est accepté avec un score strictement positif. Voir
   l’image d’origine de l’étape.
 
 Les mesures portent sur la finesse et la rondeur des étoiles, les étoiles
-retrouvées, le bruit, les anneaux et halos autour des étoiles brillantes et le
-signal diffus. En mode fiable, une netteté qui retire de la lumière aux
+retrouvées, le bruit, les anneaux et halos autour des étoiles brillantes, les
+copies décalées des étoiles et la hauteur de leurs pics, et le signal diffus.
+Une netteté qui dédouble les étoiles est rejetée ; dans une chaîne qui
+associe débruitage et netteté, ce dédoublement est jugé au contrôle local de
+la netteté, pas au contrôle final
+([détail](../scripts/postProcess/deconvolution.md#stellar-ghosts)). En mode fiable, une netteté qui retire de la lumière aux
 étoiles est rejetée.
 Par défaut, les autres mesures de conservation du flux et du signal diffus
 sont des diagnostics, sans rejet.

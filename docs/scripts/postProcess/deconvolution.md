@@ -15,7 +15,7 @@ moteurs de netteté sur la même entrée et ne garde qu'un candidat accepté :
 | Moteur | Module | Calcul |
 |---|---|---|
 | Siril | `lib/deconvolution.py`, `SirilDeconvolutionProcessor` | Commande `rl` de Siril : Richardson-Lucy par descente de gradient, régularisation TV |
-| Richardson-Lucy amorti | `lib/richardson_lucy.py`, `RichardsonLucyDeconvolutionProcessor` | Richardson-Lucy multiplicatif du projet, amortissement de Lucy (1994), PyTorch CUDA/MPS ou NumPy/SciPy CPU |
+| Richardson-Lucy amorti | `lib/richardson_lucy.py`, `RichardsonLucyDeconvolutionProcessor` | Richardson-Lucy multiplicatif du projet, à exposant γ et amortissement de White (1994), PyTorch CUDA/MPS ou NumPy/SciPy CPU |
 | Cosmic Clarity | `lib/cosmic_clarity/processors.py` | Modèle neuronal de netteté ; voir [Cosmic Clarity](cosmic-clarity.md) |
 
 Richardson-Lucy est actif par défaut, sauf en mode `--quality-mode legacy` ;
@@ -34,11 +34,16 @@ dossier de l'opération.
 
 `--deconvolution-psf-size auto` (défaut) fixe le côté impair de la PSF à
 `2 × ceil(2 × FWHM) + 1` pixels, FWHM médiane des étoiles mesurées, borné à
-[7 ; 255]. La taille suit donc l'échantillonnage de chaque instrument. Une
+[7 ; 255]. La FWHM (largeur à mi-hauteur) est la largeur du profil lumineux
+d'une étoile là où il vaut la moitié de son pic, en pixels ; elle sert d'unité
+aux tailles de PSF, de fenêtres et d'anneaux de cette page. La taille de la
+PSF suit donc l'échantillonnage de chaque instrument. Une
 valeur entière impaire entre 3 et 255 l'impose au moteur Siril. Le `rl` de
 Siril dépend de la taille du fichier PSF à contenu égal : une PSF trop large
 élargit les étoiles, d'où la limite à 2 FWHM. Le moteur
-Richardson-Lucy amorti ignore cette option et couvre 5 FWHM (ailes comprises).
+Richardson-Lucy amorti ignore cette option : il essaie les demi-côtés de
+`--deconvolution-rl-psf-widths` (2 et 5 FWHM, voir
+[sa recherche](#rl-recherche)).
 
 ### 2.2. PSF aveugle et PSF des étoiles
 
@@ -60,6 +65,22 @@ choisies, en multiples de leur FWHM médiane :
 Il faut au moins trois vignettes exploitables. Une PSF dont la FWHM
 équivalente dépasse 1,5 fois la FWHM médiane des étoiles choisies est
 refusée. Chaque PSF a un aperçu PNG et une planche des étoiles retenues.
+
+<a id="siril-psf-padding"></a>
+
+**Fichier PSF d'au moins 15 px.** Une PSF des étoiles de côté inférieur à
+15 px (`SIRIL_RL_MIN_PSF_SIZE`) est complétée de zéros, symétriquement, avant
+d'être écrite (`pad_psf`) : contenu et normalisation sont inchangés. Avec
+Siril 1.4.6, `rl -loadpsf` et une PSF de 13 px ajoutaient, d'un lancement à
+l'autre et sans changement d'entrée, une copie de chaque étoile décalée de 5 à
+9 px, au même décalage dans toute l'image ; la même PSF complétée à 15 px ne
+l'a plus produite sur les images essayées. La cause dans Siril n'est pas
+établie, et le contournement est partiel : la PSF aveugle de Siril
+(`makepsf blind`), qui n'est pas complétée, a aussi produit une copie avec
+19 px. Le [contrôle des copies décalées](#stellar-ghosts) rejette ces
+résultats. L'audit `psf_construction.file_size_px` donne le côté écrit, et le
+journal signale chaque complément. Le moteur Richardson-Lucy du projet lit le
+même fichier ; les zéros ajoutés ne changent pas ses convolutions.
 
 ### 2.3. Choix des étoiles
 
@@ -148,7 +169,8 @@ un gain inconnu (essai Siril en échec) le facteur prudent 2. Par exemple,
 Un refus pour gain insuffisant poursuit la montée. Le premier défaut
 d'artefact, sur la zone centrale ou sur la zone brillante, l'arrête. Sont des
 artefacts : rondeur dégradée, bruit amplifié, anneaux, halos sombres, anneaux
-brillants, rebonds, anneaux aplatis, perte de flux stellaire, appariement
+brillants, rebonds, anneaux aplatis, franges colorées, copie décalée des
+étoiles, baisse des pics stellaires, perte de flux stellaire, appariement
 insuffisant ou absence d'étoile détectée sur le candidat.
 
 ### 4.3. Dichotomie géométrique
@@ -180,6 +202,8 @@ le point remplacé par `p` (par exemple `central_a300_step_1p00`).
 
 ## 5. Moteur Richardson-Lucy amorti
 
+<a id="rl-iteration"></a>
+
 ### 5.1. Itération
 
 Une image monochrome est déconvoluée telle quelle. Une image RGB est
@@ -194,15 +218,32 @@ d'un côté de l'étoile, orangé de l'autre, mesuré par le critère
 [`chromatic_fringes`](#contrôles-dacceptation).
 
 Le calcul se fait en float32, sur le plan étendu par réflexion du demi-côté de
-la PSF :
+la PSF ; les marges du rapport et de l'estimation sont réfléchies de nouveau à
+chaque sous-itération. `d` est le plan observé, `u` l'estimation, `P` la PSF et
+`P†` la PSF retournée :
 
 ```text
-u ← u · ((d / (u ⊛ P)) ⊛ P†)
+u ← u · ((d / (u ⊛ P)) ⊛ P†)^γ
 ```
+
+Avec `γ = 1`, c'est l'itération de Richardson (1972) et Lucy (1974) ; la forme
+à exposant reprend celle de Meinel (1986). Ici `γ` ≤ 1
+(`--deconvolution-rl-exponent`, défaut 0,25) : l'exposant fractionne la
+correction au lieu de l'amplifier. Une sous-itération applique à peu près la
+fraction `γ` d'une itération complète ; quatre sous-itérations à `γ = 0,25`
+valent environ une itération. Les instantanés sont exprimés en **itérations
+équivalentes** `n · γ` pour `n` sous-itérations. Ce dosage est plus fin qu'une
+itération entière : à 1 itération, le gain de FWHM mesuré atteint déjà 4 à 8 %,
+à 2 itérations 8 à 13 %, et les étoiles brillantes y rebondissent
+([`ring_rebounds`](#contrôles-dacceptation)). Le `rl` de Siril, en descente de
+gradient, dose de même par son pas. Le défaut 0,25 est un arbitrage : sur
+quatre images, `γ = 0,5` gagnait sur l'une, perdait sur une autre et égalait
+sur les deux dernières.
 
 Le rapport `d / (u ⊛ P)` est ramené vers 1 par le facteur
 `U^(N−1) · (N − (N−1) · U)`, avec `U = min(1, ((d − u ⊛ P) / (T · σ))²)` et
-`N = 10`. Là où le modèle reproduit déjà les données à moins de `T·σ` (fond,
+`N = 10` : c'est l'amortissement de White (1994), transposé à un bruit
+gaussien. Là où le modèle reproduit déjà les données à moins de `T·σ` (fond,
 nébulosité), la correction s'éteint. `T` vaut `--deconvolution-rl-damping`
 (1 ; 0 rend Richardson-Lucy classique). σ est la MAD normalisée du plan
 déconvolué (luminance ou plan mono) sur la **zone de recherche** ; ce seuil absolu est réutilisé tel quel sur
@@ -214,40 +255,135 @@ important, et l'amortissement laisse surtout les étoiles
 corrigées ; sur une image non débruitée, c'est le contrôle du bruit qui arrête
 la recherche.
 
-La PSF des étoiles couvre 5 FWHM, sans la dépendance à la taille du fichier
-du `rl` de Siril. Les fichiers FITS entiers sont ramenés à [0 ; 1] ; l'en-tête
-et `ROWORDER` sont conservés.
+Les fichiers FITS entiers sont ramenés à [0 ; 1] ; l'en-tête et `ROWORDER`
+sont conservés.
 
-### 5.2. Recherche des itérations
+**Écarts aux références.** L'amortissement de White est dérivé d'une
+vraisemblance de Poisson ; il est écrit ici avec l'écart gaussien
+`((d − u ⊛ P) / (T · σ))²` et σ mesuré sur la zone de recherche. L'exposant,
+fixe et au plus égal à 1, sert à doser la netteté. Le calcul porte sur la
+luminance, pas sur chaque canal.
 
-Avec la même PSF et les mêmes zones que Siril, les instantanés
-`--deconvolution-rl-iterations` (défaut `2 3 5 10 15 20 30 40`, entiers de 1 à
-1000) sont calculés en une passe puis évalués dans l'ordre. Le premier défaut
-d'artefact, sur la zone centrale ou brillante, arrête la recherche. Les
-nombres d'itérations acceptés sont ensuite essayés sur l'image entière, du plus
-grand au plus petit, trois au plus. Un artefact sur l'image entière fait
-replier vers moins d'itérations ; un candidat sur lequel findstar ne retrouve
-plus aucune étoile compte comme un artefact, comme pour Siril. Un refus sans
-artefact (gain insuffisant) arrête le repli, moins d'itérations ne gagnant pas
-davantage. Les valeurs 2 et
-3 servent à ce repli, quand 5 itérations sont refusées pour le bruit ou
-acceptées sur la zone puis refusées sur l'image entière.
+<a id="rl-tv"></a>
+
+### 5.2. Régularisation par variation totale (facultative)
+
+`--deconvolution-rl-tv λ` (défaut 0 : sans régularisation) ajoute au
+dénominateur le terme de variation totale de Rudin, Osher et Fatemi (1992),
+sous la forme multiplicative RL-TV de Dey et al. (2006) :
+
+```text
+u ← u · ((d / (u ⊛ P)) ⊛ P†)^γ / (1 − γ · λ · div(∇u / √(|∇u|² + σ²)))
+```
+
+- `∇` en différences avant, avec dernière différence nulle, et `div` en
+  différences arrière, opposée de l'adjoint de `∇`, sur l'estimation étendue ;
+- `λ` est multiplié par `γ` : la régularisation par itération équivalente ne
+  dépend pas de l'exposant ;
+- `|∇u|` est régularisé par σ, la MAD normalisée du plan sur la zone de
+  recherche, déjà utilisée par l'amortissement (§ 5.1) ; cette dispersion
+  n'est pas une estimation du bruit des pixels. Ce choix atténue les
+  variations du champ de directions là où le gradient est faible devant σ.
+  Sans ce terme, le schéma explicite oscille sur un fond lisse (damier d'amplitude ≈ 2,5 λu, visible
+  après étirement d'une image débruitée) ;
+- chaque composante de `∇u / √(|∇u|² + σ²)` est bornée par 1, donc
+  `|div| ≤ 4` : `λ < 0,25` (`RL_TV_MAX`) garde le dénominateur strictement
+  positif. Une valeur hors de [0 ; 0,25[ est refusée ;
+- le lissage d'un écart sous le bruit est stable si `λ < σ / (4u)` : un `λ`
+  trop fort fait osciller les zones brillantes et lisses.
+
+Écarts à Dey et al. : `|∇u|` régularisé par σ (choix du projet), `λ` pondéré
+par `γ`, calcul en 2D sur la luminance, avec l'amortissement de White.
+
+La valeur par défaut reste 0, choisie sur mesure : à 2 itérations entières,
+la TV n'a pas levé le refus pour rebonds des étoiles brillantes ; à
+`λ = 0,01`, le bruit baissait légèrement (rapport 1,00 → 0,97) mais le gain
+de FWHM tombait de 4,2 % à 1,9 %, sous le gain minimal. Le coût mesuré sur GPU
+était de +25 à 35 % (mesure bruitée, GPU partagé). L'option sert donc à
+comparer, pas à la recherche par défaut.
+
+<a id="rl-recherche"></a>
+
+### 5.3. Recherche des itérations et de la largeur de PSF
+
+La zone centrale, son catalogue et les étoiles de la PSF sont ceux de Siril.
+Une recherche sur les zones est faite pour chaque demi-côté de PSF de
+`--deconvolution-rl-psf-widths` (défaut `2 5`, en FWHM des étoiles choisies) :
+seule la largeur de la PSF change. La PSF de la première largeur est celle
+de la zone (par exemple `central_moffat_psf.fits`) ; les suivantes sont
+construites sur les mêmes étoiles, avec le suffixe de leur largeur
+(`central_moffat_w5_psf.fits`). Les deux largeurs par défaut ont des forces
+complémentaires, mesurées à gain égal :
+
+- sur une galaxie, à 1 itération sans amortissement, la remontée du profil des
+  étoiles les plus brillantes vaut 0,01 σ avec 2 FWHM, comme le `rl` de Siril,
+  contre 0,31 σ avec 5 FWHM ;
+- sur un amas d'étoiles brillantes à larges halos, 2 FWHM est refusé dès
+  1 itération pour rebonds ; 5 FWHM, qui couvre les ailes de Moffat, y est
+  accepté.
+
+Pour chaque largeur, les instantanés `--deconvolution-rl-iterations` sont
+calculés en une passe puis évalués dans l'ordre. Par défaut, chaque valeur de
+`0.25 0.5 0.75 1 1.25 1.5 2 3 5 10 20 40` est arrondie au multiple de `γ` le
+plus proche (moitié vers le haut, `γ` au moins) ; les doublons sont retirés,
+ainsi que les instantanés de plus de 1000 sous-itérations. Avec `γ = 0,25`
+(défaut), la liste est inchangée ; avec `γ = 0,5`, elle devient
+`0.5 1 1.5 2 3 5 10 20 40` ; avec `γ = 1`, `1 2 3 5 10 20 40`. Une liste
+explicite ne doit contenir que des multiples positifs de `γ`, distincts à
+10⁻⁶ près, d'au plus 1000 sous-itérations. Le premier défaut d'artefact, sur
+la zone centrale ou
+brillante, arrête la recherche de cette largeur. Le score de zone d'une
+largeur est le [score de sélection](#deconvolution-selection-score) de son
+essai sur la zone centrale à la plus grande dose acceptée.
+
+Les largeurs ayant au moins une dose acceptée passent ensuite sur l'image
+entière une à une, par score de zone décroissant (la première demandée à
+égalité). Pour une largeur, les doses acceptées sont essayées de la plus
+grande à la plus petite, trois au plus. Un artefact sur l'image entière fait replier vers une dose
+plus faible ; un candidat sur lequel findstar ne retrouve plus aucune étoile
+compte comme un artefact, comme pour Siril. Un refus sans artefact (gain
+insuffisant) arrête le repli, une dose plus faible ne gagnant pas davantage.
+Le dosage fin jusqu'à 2 itérations couvre la zone où les rebonds apparaissent.
+
+Le premier essai accepté sur l'image entière est retenu : les largeurs
+suivantes ne sont pas calculées sur l'image entière. Si aucune de ses doses
+n'y est acceptée, la largeur suivante est essayée. Ce choix sur la zone évite un
+calcul et une évaluation de l'image entière par largeur ; sur quatre images
+essayées, la zone a désigné la même largeur que la comparaison sur l'image
+entière. Si la construction de la zone
+centrale et de la PSF de la première largeur, ou la préparation de la zone
+brillante, lève une erreur, toute la recherche est abandonnée (une zone
+brillante simplement absente n'arrête rien) : l'erreur est consignée dans
+`adaptive_psf_error` et aucune largeur n'est essayée. L'échec de construction
+de la PSF d'une largeur suivante est enregistré comme essai en échec, avec le
+libellé de cette largeur ; une erreur pendant la recherche d'une largeur est
+consignée dans `psf_search_errors[]`. Ces échecs n'empêchent pas les autres
+largeurs d'être essayées.
 
 Ce moteur n'a pas d'essai simple et n'utilise ni l'alpha, ni le pas, ni
-`--deconvolution-adaptive`. L'audit conserve `damping_sigma`, `channel_sigma`
-(liste d'une seule valeur, celle du plan déconvolué), `deconvolved_plane`
-(`luminance` ou `mono`), `compute_backend`, `adaptive_searches[0]` (`accepted_iterations`,
-`stopped_at_iterations`, `selected_iterations`), `selected_iterations` et
-`timings.rl_seconds`. Les instantanés sont nommés `central_rl_it005`,
-`bright_rl_it005`, `full_rl_it005`…
+`--deconvolution-adaptive`. L'audit conserve `exponent`, `damping_sigma`,
+`tv_lambda`, `regularization` (`tv` ou `null`), `channel_sigma` (liste d'une
+seule valeur, celle du plan déconvolué), `deconvolved_plane` (`luminance` ou
+`mono`), `compute_backend`, `adaptive_searches[]` (par largeur :
+`psf_half_width_fwhm`, `psf_path`, `trials`, `accepted_iterations`,
+`stopped_at_iterations`, `zone_score` (`null` sans dose acceptée),
+`full_trial` (largeur essayée sur l'image entière), `selected_iterations`,
+`full_score`, présent seulement si la largeur est acceptée sur l'image entière),
+`selected_psf_half_width_fwhm`, `selected_iterations`, `psf_search_errors[]`
+(`psf_half_width_fwhm`, `error`), `adaptive_psf_error` en cas d'abandon
+et `timings.rl_seconds`. Chaque essai donne aussi `iterations` (équivalentes),
+`sub_iterations` et `psf_half_width_fwhm`. Les instantanés sont nommés
+`central_w2_rl_it000p25`, `bright_w5_rl_it001`, `full_w2_rl_it001p25`… (la
+virgule devient `p`, deux à six décimales) ; les essais sur l'image entière `full_trial_w2`,
+`full_trial_w2_2`…
 
-### 5.3. Calcul
+### 5.4. Calcul
 
 `--deconvolution-rl-backend` (`auto`, `cpu`, `cuda`, `mps`) surcharge
 `--compute-backend` pour ce moteur. Le moteur et la mémoire (96 octets par
-pixel de la plus grande FFT prévue) sont contrôlés avant tout calcul ; il n'y
-a pas de reprise sur CPU après une panne GPU. Voir la
-[politique CPU/GPU](compute-backend.md).
+pixel de la plus grande FFT prévue, 120 avec la régularisation TV) sont
+contrôlés avant tout calcul ; il n'y a pas de reprise sur CPU après une panne
+GPU. Voir la [politique CPU/GPU](compute-backend.md).
 
 <a id="deconvolution-dering"></a>
 
@@ -287,7 +423,8 @@ Les mêmes étoiles sont appariées avant et après : au moins
 `--deconvolution-min-match-fraction` (70 %) des étoiles, soit au moins 1 000
 paires, rayon `--deconvolution-match-radius` (1 px), sur le canal
 `--deconvolution-layer`. Puis `assess_quality` applique les critères suivants.
-Les seuils des diagnostics d'étoiles brillantes sont fixes dans le code.
+Les seuils des diagnostics d'étoiles brillantes (halos, anneaux, franges)
+sont fixes dans le code.
 
 | Motif de rejet | Condition | Artefact |
 |---|---|---|
@@ -300,6 +437,8 @@ Les seuils des diagnostics d'étoiles brillantes sont fixes dans le code.
 | `ring_rebounds` | Remontée du profil après un creux, mêmes seuils que l'anneau brillant | oui |
 | `flat_rings` | Plus de 10 % du quart brillant gardent moins de la moitié du grain de l'anneau 1,3–3 FWHM | oui |
 | `chromatic_fringes` | Écart de teinte ajouté au bord des étoiles (médiane du quart brillant) > 0,03, RGB seulement | oui |
+| `stellar_ghosts` | Excès d'autocorrélation du champ d'étoiles (copie décalée) > `--deconvolution-max-stellar-ghost` (0,02), voir ci-dessous | oui |
+| `stellar_peak_loss` | Rapport des pics stellaires (médiane du quart brillant) < `--deconvolution-min-stellar-peak-ratio` (1) | oui |
 | `stellar_flux_loss` | Perte de flux stellaire significative, voir ci-dessous | oui |
 
 Les diagnostics d'étoiles brillantes (`StellarHaloProcessor`) sont mesurés en
@@ -313,6 +452,55 @@ UNKNOWN sur une image monochrome, avec la raison `NO_JUDGEABLE_STAR`. Un diagnos
 (`NO_JUDGEABLE_STAR`), sans rejet. Le seuil de frange de 0,03 sépare une
 netteté qui conserve la forme commune des canaux d'une déconvolution canal
 par canal aux franges visibles.
+
+<a id="stellar-ghosts"></a>
+
+**Copie décalée et pics des étoiles.** `StellarGhostProcessor` mesure deux
+valeurs, définies dans
+[Processeurs des contrôles](quality-processors.md#stellar-ghost-processor) :
+
+- `max_stellar_ghost`, excès d'autocorrélation du champ d'étoiles après
+  traitement sur celui d'avant, entre 1,5 et 6 FWHM du décalage nul ; critère
+  `stellar_ghosts` (raison `STELLAR_GHOST_LIMIT`), rejet au-delà de
+  `--deconvolution-max-stellar-ghost` (0,02) ;
+- `min_stellar_peak_ratio`, médiane du rapport des pics après/avant sur le
+  quart le plus brillant des étoiles non saturées ; critère `stellar_peaks`
+  (raison `STELLAR_PEAK_LIMIT`), rejet sous
+  `--deconvolution-min-stellar-peak-ratio` (1) : une netteté qui conserve le
+  flux resserre le cœur et fait monter le pic. Les étoiles sont classées par
+  pic avant traitement, en σ du ciel local. Le quart supérieur (pic au moins
+  égal au quantile 0,75) est complété jusqu'aux cinq plus brillantes
+  (`MIN_BRIGHT_STARS = 5`) s'il en compte moins ; sous cinq étoiles jugées,
+  la médiane porte sur toutes.
+
+Ce contrôle vise la copie de chaque étoile, au même décalage de quelques FWHM
+dans toute l'image, qu'ajoute parfois le `rl` de Siril 1.4.6
+([PSF complétée](#siril-psf-padding)). Les contrôles par étoile ne la voient
+pas : la copie est faible, tombe hors de leurs couronnes, et le catalogue
+mesure toujours une FWHM plus petite. Sur les sorties de `rl` de Siril et du
+moteur du projet de quatre images, l'excès valait au plus 0,011 sans copie et
+au moins 0,032 avec ; le rapport des pics au moins 1,006 sans copie, de 0,78 à
+1,008 avec. Le seuil de 0,02 sépare donc les deux groupes ; celui des pics,
+seul, ne les sépare pas et complète le premier. Les deux seuils sont réglables
+(`--deconvolution-max-stellar-ghost` dans ]0 ; 1],
+`--deconvolution-min-stellar-peak-ratio` dans ]0 ; 2]) ; ils valent pour les
+contrôles locaux de Siril, de Richardson-Lucy et de Cosmic Clarity, et pour le
+contrôle final des chaînes. Sans étoile appariée ou jugeable, la valeur reste `null` et le critère
+UNKNOWN (`NO_MATCHED_STAR`, `NO_JUDGEABLE_STAR`), sans rejet.
+
+Les deux critères s'appliquent à toute netteté (Siril, Richardson-Lucy,
+Cosmic Clarity) en contrôle local, et au contrôle final d'une chaîne
+comprenant une netteté. Exception : quand la chaîne comprend aussi un
+débruitage, le contrôle final ne juge pas `stellar_ghosts`. Contre la
+référence commune, non débruitée, le débruitage seul fait monter l'excès
+(0,017 à 0,066 mesurés avec GraXpert, sans netteté) : le bruit ne contribue
+à l'autocorrélation qu'au décalage nul, où elle est normalisée à 1 ; le
+retirer fait monter en proportion toutes les autres valeurs. Le critère y vaut UNKNOWN, raison `JUDGED_AT_SHARPEN_STEP`,
+avec la valeur mesurée ; la copie est jugée au contrôle local de la netteté,
+contre l'entrée de cette étape, au même bruit. Le rapport des pics reste jugé
+au contrôle final. Le journal annonce « copie décalée des étoiles (excès
+d'autocorrélation) » et « rapport des pics stellaires (médiane du quart
+brillant) », avec valeur, seuil et verdict.
 
 <a id="stellar-flux-loss"></a>
 
@@ -384,9 +572,14 @@ défauts).
 | `--deconvolution-min-gain` | `0.02` | Gain relatif minimal de finesse |
 | `--deconvolution-max-noise` | `1.15` | Rapport maximal de bruit après/avant |
 | `--deconvolution-max-rings` | `0.1` | Fraction maximale d'étoiles à nouvel anneau |
+| `--deconvolution-max-stellar-ghost` | `0.02` | Excès maximal d'autocorrélation du champ d'étoiles ([copie décalée](#stellar-ghosts)), dans ]0 ; 1] |
+| `--deconvolution-min-stellar-peak-ratio` | `1` | Rapport minimal des pics des étoiles brillantes, après sur avant, dans ]0 ; 2] |
 | `--deconvolution-rl` / `--no-deconvolution-rl` | activé | Évaluer aussi le moteur Richardson-Lucy amorti |
-| `--deconvolution-rl-iterations` | `2 3 5 10 15 20 30 40` | Instantanés évalués, entiers de 1 à 1000 |
+| `--deconvolution-rl-iterations` | `0.25 0.5 0.75 1 1.25 1.5 2 3 5 10 20 40`, arrondis au multiple de l'exposant le plus proche, dédoublonnés, au plus 1000 sous-itérations ([détail](#rl-recherche)) | Instantanés évalués, en itérations équivalentes : multiples positifs et distincts de l'exposant, au plus 1000 sous-itérations |
+| `--deconvolution-rl-psf-widths` | `2 5` | Demi-côtés de PSF essayés, en FWHM des étoiles, valeurs > 0 ; image entière par score de zone décroissant, la première acceptée l'emporte |
+| `--deconvolution-rl-exponent` | `0.25` | Exposant γ de la correction, dans ]0 ; 1] (1 : Richardson-Lucy classique) |
 | `--deconvolution-rl-damping` | `1.0` | Seuil d'amortissement T en σ du plan déconvolué (luminance ou mono), ≥ 0 |
+| `--deconvolution-rl-tv` | `0` | Poids λ de la [régularisation TV](#rl-tv), dans [0 ; 0,25[ ; 0 : sans régularisation |
 | `--deconvolution-rl-backend` | non définie | Surcharge `auto`, `cpu`, `cuda` ou `mps` de `--compute-backend` |
 | `--deconvolution-output` | dossier du rapport | FITS accepté ; non mémorisé |
 
@@ -403,6 +596,22 @@ défauts).
   recherche adaptative a utilisé la PSF des étoiles ; voir `psf_selections[]`.
 - L'amortissement de Richardson-Lucy freine aussi la correction des étoiles
   faibles, proches du seuil `T·σ` : le gain FWHM médian en est limité.
+- Le dosage fin multiplie les essais, deux largeurs de PSF les doublent sur
+  les zones. Le choix de la largeur sur la zone centrale peut écarter une
+  largeur qui aurait eu un meilleur score sur l'image entière, quand les
+  scores de zone sont proches. Le
+  résultat dépend aussi de `γ` : à dose égale, le découpage en
+  sous-itérations change le profil des étoiles, et `γ = 0,5` a accepté sur une
+  image 1,5 itération alors que `γ = 0,25` s'arrêtait à 1,25.
+- La complétion de la PSF à 15 px contourne un défaut de Siril 1.4.6 dont la
+  cause n'est pas établie ; une copie reste possible avec d'autres PSF.
+  Le contrôle des copies décalées, propre au projet, a été étalonné sur
+  quatre images et n'est pas validé au-delà. Son calcul est une
+  autocorrélation par FFT de l'image entière par candidat, celle de l'image
+  avant étant [réutilisée](quality-processors.md). Il prend environ une
+  seconde par essai sur une image de galaxie. En parallèle des autres
+  contrôles sur une grande image, plusieurs dizaines de secondes ont été
+  mesurées, avant la mise en cache.
 - Les contrôles mesurent des étoiles, du bruit et des anneaux ; ils ne
   remplacent pas l'inspection visuelle des étoiles brillantes et des
   nébulosités.
@@ -412,8 +621,42 @@ défauts).
 ```bash
 PIP_NO_INDEX=1 .venv/bin/python -m pytest -q \
   tests/test_deconvolution.py tests/test_deconvolution_quality.py \
-  tests/test_richardson_lucy.py
+  tests/test_richardson_lucy.py tests/test_quality_processors.py \
+  tests/test_restoration_chains.py
 ```
 
 Ces tests utilisent des images synthétiques et un Siril simulé pour
 l'orchestration ; ils ne constituent pas une validation sur des images réelles.
+
+## 12. Références
+
+- W. H. Richardson, « Bayesian-Based Iterative Method of Image
+  Restoration », *Journal of the Optical Society of America* 62(1), 55–59,
+  1972, [doi:10.1364/JOSA.62.000055](https://doi.org/10.1364/JOSA.62.000055).
+- L. B. Lucy, « An iterative technique for the rectification of observed
+  distributions », *The Astronomical Journal* 79, 745, 1974,
+  [doi:10.1086/111605](https://doi.org/10.1086/111605).
+- E. S. Meinel, « Origins of linear and nonlinear recursive restoration
+  algorithms », *Journal of the Optical Society of America A* 3(6), 787–799,
+  1986, [doi:10.1364/JOSAA.3.000787](https://doi.org/10.1364/JOSAA.3.000787) :
+  forme à exposant de l'itération ([§ 5.1](#rl-iteration)).
+- R. L. White, « Image Restoration Using the Damped Richardson-Lucy Method »,
+  dans R. J. Hanisch et R. L. White (éd.), *The Restoration of HST Images and
+  Spectra II*, Space Telescope Science Institute, 104–110, 1994,
+  [texte de l'éditeur](https://www.stsci.edu/stsci/meetings/irw/proceedings/whiter_damped.html) :
+  amortissement, écrit ici pour un bruit gaussien.
+- L. I. Rudin, S. Osher, E. Fatemi, « Nonlinear total variation based noise
+  removal algorithms », *Physica D* 60(1–4), 259–268, 1992,
+  [doi:10.1016/0167-2789(92)90242-F](https://doi.org/10.1016/0167-2789%2892%2990242-F) :
+  variation totale.
+- N. Dey, L. Blanc-Féraud, C. Zimmer, P. Roux, Z. Kam, J.-C. Olivo-Marin,
+  J. Zerubia, « Richardson-Lucy algorithm with total variation regularization
+  for 3D confocal microscope deconvolution », *Microscopy Research and
+  Technique* 69(4), 260–266, 2006,
+  [doi:10.1002/jemt.20294](https://doi.org/10.1002/jemt.20294) : forme
+  multiplicative RL-TV ([§ 5.2](#rl-tv)).
+
+Les écarts de l'implémentation à ces articles sont indiqués dans les
+sections citées. Le [contrôle des copies décalées](#stellar-ghosts) et la
+complétion de la PSF à 15 px sont des méthodes propres au projet, sans
+article de référence.

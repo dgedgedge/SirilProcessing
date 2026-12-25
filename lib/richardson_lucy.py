@@ -23,7 +23,7 @@ entière : à 1 itération, le gain de FWHM atteint déjà 4 à 8 %, à 2
 itérations 8 à 13 %, et les étoiles brillantes y rebondissent. Le rl de
 Siril, en descente de gradient, dose de même par son pas.
 
-Amortissement de Lucy (1994), en bruit gaussien : le rapport d / (u ⊛ P) est
+Amortissement de White (1994), en bruit gaussien : le rapport d / (u ⊛ P) est
 ramené vers 1 par le facteur U^(N−1) · (N − (N−1) · U), avec
 U = min(1, ((d − u ⊛ P) / (T · σ))²) et N = RL_DAMPING_ORDER. Là où le modèle
 reproduit déjà les données à moins de T σ (fond, nébulosité), la correction
@@ -81,6 +81,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import scipy.fft
@@ -264,7 +265,7 @@ class RichardsonLucyBackend(TorchComputeBackend):
 
             def tv_denominator(values):
                 # 1 − λ·div(∇u/|∇u|) : différences avant (dernière nulle),
-                # divergence par différences arrière, adjointe du gradient.
+                # divergence par différences arrière, opposée de l’adjoint du gradient.
                 gx, gy = zeros(values), zeros(values)
                 gx[:, :-1] = values[:, 1:] - values[:, :-1]
                 gy[:-1] = values[1:] - values[:-1]
@@ -384,8 +385,15 @@ def deconvolve_fits(
 
 
 def rl_label(dose: float) -> str:
-    """Suffixe d'instantané : it005 pour 5 itérations, it000p25 pour 0,25."""
-    return f'it{int(dose):03d}' if float(dose).is_integer() else f'it{dose:06.2f}'.replace('.', 'p')
+    """Suffixe d'instantané : it005 pour 5 itérations, it000p25 pour 0,25.
+
+    Partie fractionnaire de deux à six décimales, zéros finaux retirés au-delà
+    de la deuxième.
+    """
+    if float(dose).is_integer():
+        return f'it{int(dose):03d}'
+    whole, fraction = f'{dose:.6f}'.split('.')
+    return f'it{int(whole):03d}p{fraction[:2] + fraction[2:].rstrip("0")}'
 
 
 class _RichardsonLucyExecution(_DeconvolutionExecution):
@@ -401,7 +409,7 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         super().__init__(input_path, output_path, args)
         # La taille fixe de --deconvolution-psf-size vise le rl de Siril.
         self.size = 'auto'
-        checkpoints = self._option('rl_iterations', list(RL_CHECKPOINTS))
+        checkpoints = self._option('rl_iterations', None)
         exponent = self._option('rl_exponent', RL_EXPONENT)
         widths = self._option('rl_psf_widths', list(RL_PSF_HALF_WIDTHS_FWHM))
         if (not isinstance(widths, (list, tuple)) or not widths or any(
@@ -414,6 +422,12 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         if (isinstance(exponent, bool) or not isinstance(exponent, (int, float))
                 or not np.isfinite(exponent) or not 0 < exponent <= 1):
             raise ValueError('deconvolution-rl-exponent doit être dans ]0 ; 1]')
+        if checkpoints is None:
+            # Instantanés par défaut arrondis au multiple de γ le plus proche
+            # (γ au moins), dédoublonnés, dans la limite des sous-itérations.
+            steps = sorted({max(1, int(np.floor(round(n / exponent, 9) + .5)))
+                            for n in RL_CHECKPOINTS})
+            checkpoints = [round(k * exponent, 12) for k in steps if k <= RL_MAX_ITERATIONS]
         if (not isinstance(checkpoints, (list, tuple)) or not checkpoints or any(
                 isinstance(n, bool) or not isinstance(n, (int, float)) or not np.isfinite(n)
                 or n <= 0 or abs(n / exponent - round(n / exponent)) > 1e-6
@@ -421,6 +435,8 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             raise ValueError(
                 f'deconvolution-rl-iterations : multiples positifs de l\'exposant '
                 f'{exponent:g}, au plus {RL_MAX_ITERATIONS} sous-itérations')
+        if len({rl_label(float(n)) for n in checkpoints}) < len(set(map(float, checkpoints))):
+            raise ValueError('deconvolution-rl-iterations : doses distinctes à 10⁻⁶ près requises')
         if (isinstance(damping, bool) or not isinstance(damping, (int, float))
                 or not np.isfinite(damping) or damping < 0):
             raise ValueError('deconvolution-rl-damping doit être un nombre positif ou nul')
@@ -436,7 +452,7 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             int(np.prod(fft_shape(*self.shape[-2:], PSF_MAX_SIZE))), tv=bool(self.tv),
         )
         self.result.update(
-            method='Richardson-Lucy amorti (Lucy 1994)'
+            method='Richardson-Lucy amorti (White 1994)'
                    + (', régularisé TV (Dey et al. 2006)' if self.tv else ''),
             iterations=self.checkpoints, exponent=self.exponent,
             damping_sigma=self.damping, tv_lambda=self.tv,
@@ -490,14 +506,14 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             return self._record_failure(label, error, candidate=True)
 
     def _select_candidate(self, before: Path) -> JSONReport | None:
-        """Recherche pour chaque largeur de PSF, puis meilleur score de sélection.
+        """Recherche sur la zone pour chaque largeur de PSF, puis image entière.
 
         La zone centrale, son catalogue et les étoiles de la PSF sont communs ;
         seule la largeur de la PSF (RL_PSF_HALF_WIDTHS_FWHM) change. Chaque
-        recherche contrôle ses instantanés sur l'image entière
-        (_search_psf) ; parmi les essais acceptés, le meilleur score de
-        sélection l'emporte (premier à égalité), comme entre les alphas de
-        Siril.
+        largeur est d'abord cherchée sur les zones (_search_zone). Les
+        largeurs sont ensuite contrôlées sur l'image entière dans l'ordre
+        décroissant de leur score de zone (premier à égalité) ; la première
+        acceptée est retenue et les suivantes ne sont pas calculées.
         """
         try:
             self.psf_half_width_fwhm = self.psf_widths[0]
@@ -517,25 +533,34 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             except (ValueError, RuntimeError) as error:
                 self._record_failure(f'{label}_w{width:g}', error)
         self.result['adaptive_searches'] = []
-        best = None
-        for width, psf in psfs.items():
-            best = self._better(best, self._search_psf(
-                crop, crop_before, psf, width, bright, before))
-        if best is not None:
-            self.result['selected_psf_half_width_fwhm'] = best['psf_half_width_fwhm']
-        return best
+        zones = [zone for width, psf in psfs.items()
+                 if (zone := self._search_zone(crop, crop_before, psf, width, bright))]
+        # sorted est stable : à score égal, l'ordre des largeurs demandées ;
+        # un score non fini passe en dernier.
+        def rank(zone: dict[str, Any]) -> float:
+            score = zone['search']['zone_score']
+            return -score if np.isfinite(score) else np.inf
 
-    def _search_psf(
+        for zone in sorted(zones, key=rank):
+            accepted = self._search_full(zone, psfs[zone['search']['psf_half_width_fwhm']], before)
+            if accepted is not None:
+                self.result['selected_psf_half_width_fwhm'] = accepted['psf_half_width_fwhm']
+                return accepted
+        return None
+
+    def _search_zone(
         self, crop: Path, crop_before: Path, psf: Path, width: float,
-        bright: tuple[Path, Path] | None, before: Path,
-    ) -> JSONReport | None:
-        """Doses croissantes sur la zone, puis image entière, pour une largeur de PSF.
+        bright: tuple[Path, Path] | None,
+    ) -> dict[str, Any] | None:
+        """Doses croissantes sur la zone centrale, pour une largeur de PSF.
 
         Chaque instantané sans artefact sur la zone centrale est contrôlé sur
-        la zone brillante, avec le même seuil d'amortissement absolu. Sur
-        l'image entière, les doses acceptées sont essayées de la plus grande à
-        la plus petite (RL_MAX_FULL_TRIALS) ; un refus sans artefact arrête le
-        repli. Rend l'essai accepté sur l'image entière, ou None.
+        la zone brillante, avec le même seuil d'amortissement absolu. Rend la
+        recherche (consignée dans adaptive_searches), les doses à essayer sur
+        l'image entière, de la plus grande à la plus petite
+        (RL_MAX_FULL_TRIALS), et l'écart type du plan ; None sans dose
+        acceptée ou en cas d'erreur. zone_score est le score de l'essai
+        central à la plus grande dose acceptée, la première essayée ensuite.
         """
         tag = f'w{width:g}'
         try:
@@ -547,7 +572,7 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
                 bright_outputs = {n: self.work / f'{self.tag}bright_{tag}_rl_{rl_label(n)}.fits'
                                   for n in self.checkpoints}
                 bright_run = self._run_rl(bright[0], psf, bright_outputs, run['channel_sigma'])
-            accepted, stopped, labels = [], None, []
+            accepted, stopped, labels, scores = [], None, [], {}
             for n in self.checkpoints:
                 attempt = self._rl_trial(crop, crop_before, psf, outputs[n], n,
                                          f'central_{tag}_rl_{rl_label(n)}', run, width)
@@ -565,21 +590,39 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
                     break
                 if attempt['quality']['accepted']:
                     accepted.append(n)
+                    scores[n] = self._score(attempt)
+            candidates = sorted(accepted, reverse=True)[:RL_MAX_FULL_TRIALS]
             search = dict(
                 psf_half_width_fwhm=width, psf_path=str(psf),
                 damping_sigma=self.damping, tv_lambda=self.tv, trials=labels,
                 accepted_iterations=accepted, stopped_at_iterations=stopped,
-                selected_iterations=None,
+                zone_score=scores[candidates[0]] if candidates else None,
+                full_trial=False, selected_iterations=None,
             )
             self.result['adaptive_searches'].append(search)
             self._save_report()
-            candidates = sorted(accepted, reverse=True)[:RL_MAX_FULL_TRIALS]
-            if not candidates:
-                return None
+        except (ValueError, RuntimeError) as error:
+            self._search_error(width, error)
+            return None
+        if not candidates:
+            return None
+        return dict(search=search, candidates=candidates, channel_sigma=run['channel_sigma'])
+
+    def _search_full(self, zone: dict[str, Any], psf: Path, before: Path) -> JSONReport | None:
+        """Doses acceptées sur la zone, essayées sur l'image entière.
+
+        De la plus grande à la plus petite ; un refus sans artefact arrête le
+        repli. Rend l'essai accepté sur l'image entière, ou None.
+        """
+        search, candidates = zone['search'], zone['candidates']
+        width = search['psf_half_width_fwhm']
+        tag = f'w{width:g}'
+        search['full_trial'] = True
+        try:
             outputs = {n: self.work / f'{self.tag}full_{tag}_rl_{rl_label(n)}.fits'
                        for n in candidates}
             # Même seuil absolu que sur la zone (voir le docstring du module).
-            run = self._run_rl(self.snapshot, psf, outputs, run['channel_sigma'])
+            run = self._run_rl(self.snapshot, psf, outputs, zone['channel_sigma'])
             for rank, n in enumerate(candidates, start=1):
                 full = self._rl_trial(self.snapshot, before, psf, outputs[n], n,
                                       f'full_trial_{tag}' + ('' if rank == 1 else f'_{rank}'),
@@ -595,11 +638,16 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
                     break
                 logging.info('Richardson-Lucy (PSF %g FWHM) : artefacts à %g itérations sur '
                              'l\'image entière ; repli vers moins d\'itérations', width, n)
+            self._save_report()
         except (ValueError, RuntimeError) as error:
-            self.result.setdefault('psf_search_errors', []).append(
-                dict(psf_half_width_fwhm=width, error=str(error)))
-            self._record_failure(f'central_{tag}', error)
+            self._search_error(width, error)
         return None
+
+    def _search_error(self, width: float, error: Exception) -> None:
+        """Consigne l'erreur d'une recherche ; les autres largeurs continuent."""
+        self.result.setdefault('psf_search_errors', []).append(
+            dict(psf_half_width_fwhm=width, error=str(error)))
+        self._record_failure(f'central_w{width:g}', error)
 
     def _publish_accepted(self, accepted: JSONReport) -> JSONReport:
         """Publie comme Siril, avec le nombre d'itérations retenu."""
@@ -623,17 +671,18 @@ class RichardsonLucyDeconvolutionProcessor(SirilDeconvolutionProcessor):
                  '--no-deconvolution-rl pour ne garder que Siril et Cosmic Clarity',
         )
         parser.add_argument(
-            '--deconvolution-rl-iterations', type=float, nargs='+',
-            default=list(RL_CHECKPOINTS),
+            '--deconvolution-rl-iterations', type=float, nargs='+', default=None,
             help='Instantanés évalués dans l\'ordre, en itérations équivalentes '
                  '(multiples de --deconvolution-rl-exponent) ; le premier défaut '
-                 'd\'artefact arrête la recherche',
+                 'd\'artefact arrête la recherche. Défaut : '
+                 + ', '.join(f'{n:g}' for n in RL_CHECKPOINTS)
+                 + ', arrondis au multiple de l\'exposant le plus proche',
         )
         parser.add_argument(
             '--deconvolution-rl-psf-widths', type=float, nargs='+',
             default=list(RL_PSF_HALF_WIDTHS_FWHM),
-            help='Demi-côtés de la PSF essayés, en FWHM des étoiles ; '
-                 'le meilleur score de sélection accepté l\'emporte',
+            help='Demi-côtés de la PSF essayés, en FWHM des étoiles ; image '
+                 'entière par score de zone décroissant, la première acceptée l\'emporte',
         )
         parser.add_argument(
             '--deconvolution-rl-exponent', type=float, default=RL_EXPONENT,

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from abc import abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from copy import deepcopy
 import json
@@ -45,6 +45,65 @@ class ChildOutcome:
     report: JSONReport | None
     processing: JSONReport | None
     error: Exception | None = None
+
+
+class BoundedCache:
+    """Petit cache LRU partagé entre fils, pour les mesures de l'image avant.
+
+    Une recherche de netteté évalue des dizaines de candidats contre la même
+    image avant : ses mesures, déterministes, ne sont calculées qu'une fois.
+    Les valeurs sont rendues telles quelles : l'appelant ne les modifie pas.
+    Le calcul se fait hors verrou : deux fils qui demandent la même clé
+    absente peuvent la calculer chacun, avec le même résultat ; le dernier
+    rangé reste. Instance portée par une classe : état partagé par tout le
+    processus, borné et sans effet sur les résultats.
+    """
+
+    def __init__(self, size: int) -> None:
+        """Fixe le nombre d'entrées conservées."""
+        from collections import OrderedDict
+        from threading import Lock
+
+        self.size, self._entries, self._lock = size, OrderedDict(), Lock()
+
+    def get(self, key: object, compute: Callable[[], object]) -> object:
+        """Rend la valeur de key, calculée par compute() au premier appel."""
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+                return self._entries[key]
+        value = compute()
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.size:
+                self._entries.popitem(last=False)
+        return value
+
+    def clear(self) -> None:
+        """Vide le cache."""
+        with self._lock:
+            self._entries.clear()
+
+
+def array_key(array: np.ndarray) -> tuple:
+    """Clé de contenu d'un tableau : forme, type et empreinte BLAKE2 des octets.
+
+    Un tableau déjà contigu est haché sans copie.
+    """
+    import hashlib
+
+    data = np.ascontiguousarray(array)
+    digest = hashlib.blake2b(memoryview(data).cast('B'), digest_size=16).digest()
+    return data.shape, str(data.dtype), digest
+
+
+def file_key(path: Path | str) -> tuple:
+    """Clé d'un fichier : chemin résolu, inode, taille, dates de modification
+    et de changement d'état (ns) ; un fichier remplacé ou réécrit change de clé."""
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    return str(resolved), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 @dataclass(frozen=True)
@@ -1517,6 +1576,8 @@ class StellarGhostProcessor(QualityProcessor):
     MIN_BRIGHT_STARS = StellarHaloProcessor.MIN_BRIGHT_STARS
     # Pic avant d'au moins cette fraction du maximum : étoile saturée, exclue.
     SATURATION_FRACTION = 0.95
+    # Autocorrélations de l'image avant, par contenu et FWHM.
+    _BEFORE_CACHE = BoundedCache(8)
 
     @classmethod
     def autocorrelation(cls, luminance: np.ndarray, fwhm: float) -> np.ndarray:
@@ -1554,9 +1615,24 @@ class StellarGhostProcessor(QualityProcessor):
     @classmethod
     def ghost_excess(
         cls, before: np.ndarray, after: np.ndarray, fwhm: float,
-    ) -> dict[str, float]:
-        """Plus fort excès d'autocorrélation dans la couronne, et son décalage."""
-        excess = cls.autocorrelation(after, fwhm) - cls.autocorrelation(before, fwhm)
+    ) -> dict[str, float] | None:
+        """Plus fort excès d'autocorrélation dans la couronne, et son décalage.
+
+        Masque commun : pixels finis dans les deux images. Hors masque, chaque
+        image est complétée par la médiane de ses propres pixels sur ce
+        masque : un seul NaN rendrait sinon tout le champ non fini. None sans
+        pixel fini commun.
+        """
+        finite = np.isfinite(before) & np.isfinite(after)
+        if not finite.any():
+            return None
+        if not finite.all():
+            before = np.where(finite, before, np.median(before[finite]))
+            after = np.where(finite, after, np.median(after[finite]))
+        # L'image avant est la même pour tous les candidats d'une recherche.
+        reference = cls._BEFORE_CACHE.get(
+            (array_key(before), float(fwhm)), lambda: cls.autocorrelation(before, fwhm))
+        excess = cls.autocorrelation(after, fwhm) - reference
         radius = excess.shape[0] // 2
         dy, dx = np.mgrid[-radius:radius + 1, -radius:radius + 1]
         rr = np.hypot(dy, dx)
@@ -1606,7 +1682,7 @@ class StellarGhostProcessor(QualityProcessor):
                         peak_star_count=0, min_stellar_peak_ratio=None)
         fwhm = float(np.median([p['fwhm_before_px'] for p in pairs]))
         ghost = self.ghost_excess(before, after, fwhm)
-        ceiling = self.SATURATION_FRACTION * float(np.max(before))
+        ceiling = self.SATURATION_FRACTION * float(np.nanmax(before))
         height = before.shape[0]
         stars = []
         for pair in pairs:
@@ -1629,7 +1705,8 @@ class StellarGhostProcessor(QualityProcessor):
             if len(bright) < self.MIN_BRIGHT_STARS:
                 bright = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.MIN_BRIGHT_STARS]
         return dict(
-            ghost=dict(ghost, fwhm_px=fwhm), max_stellar_ghost=ghost['excess'],
+            ghost=None if ghost is None else dict(ghost, fwhm_px=fwhm),
+            max_stellar_ghost=None if ghost is None else ghost['excess'],
             peak_stars=stars, peak_star_count=len(bright),
             min_stellar_peak_ratio=float(np.median([s['ratio'] for s in bright]))
             if bright else None,

@@ -652,3 +652,43 @@ def test_stellar_ghost_without_pairs_or_with_saturation_is_unknown() -> None:
         Path('b'), None, flat[None], flat[None], pairs=pairs))._process(argparse.Namespace())
     assert len(peaks['peak_stars']) < len(pairs)
     assert all(s['ratio'] == pytest.approx(1) for s in peaks['peak_stars'])
+
+
+def test_stellar_ghost_ignores_non_finite_pixels() -> None:
+    """Un pixel non fini, avant ou après, ne fausse pas l'excès d'autocorrélation."""
+    from lib.quality_processors import StellarGhostProcessor
+
+    before, _ = _star_field(3.2)
+    reference = StellarGhostProcessor.ghost_excess(before, before.copy(), 3.2)['excess']
+    for side in (0, 1):
+        planes = [before.copy(), before.copy()]
+        planes[side][5, 7] = np.nan
+        excess = StellarGhostProcessor.ghost_excess(*planes, 3.2)['excess']
+        assert np.isfinite(excess) and abs(excess - reference) < .005
+    nan = np.full_like(before, np.nan)
+    assert StellarGhostProcessor.ghost_excess(nan, nan, 3.2) is None
+
+
+def test_bounded_cache_reuses_and_evicts() -> None:
+    """Cache des mesures avant : un calcul par clé, éviction de la plus ancienne."""
+    from lib.quality_processors import BoundedCache, array_key
+
+    cache, calls = BoundedCache(2), []
+    for key in ('a', 'b', 'a', 'c', 'b'):
+        cache.get(key, lambda key=key: calls.append(key) or key.upper())
+    # « a » réutilisé ; « c » évince « b » (le moins récent), recalculé ensuite.
+    assert calls == ['a', 'b', 'c', 'b']
+    data = np.arange(6, dtype='float32').reshape(2, 3)
+    assert array_key(data) == array_key(data.copy()) != array_key(data + 1)
+
+
+def test_stellar_ghost_cache_keeps_result() -> None:
+    """L'autocorrélation avant mise en cache rend le même excès qu'un calcul neuf."""
+    from lib.quality_processors import StellarGhostProcessor
+
+    before, _ = _star_field(3.2)
+    after = before + .5 * np.roll(before, (6, -7), axis=(0, 1))
+    StellarGhostProcessor._BEFORE_CACHE.clear()
+    first = StellarGhostProcessor.ghost_excess(before, after, 3.2)
+    second = StellarGhostProcessor.ghost_excess(before, after, 3.2)
+    assert first == second and first['excess'] > .02

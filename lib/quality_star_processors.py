@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from copy import deepcopy
+import json
 from collections.abc import Sequence
 import logging
 from pathlib import Path
@@ -17,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from lib.quality_processors import QualityContext, QualityProcessor
+from lib.quality_processors import BoundedCache, QualityContext, QualityProcessor, file_key
 from lib.siril import Siril
 from lib.type_defs import JSONReport, StarMeasurement
 from lib.siril_api import SirilCommand, command
@@ -30,6 +32,9 @@ class ReferenceStarMeasurementProcessor(QualityProcessor):
     stage_label = 'Qualité — ajustements stellaires aux positions initiales'
 
     CONFIG_DEFAULTS = {'deconvolution_reference_measurements': True}
+    # Ajustements de l'image avant, par fichier, canal, rayon et catalogue :
+    # identiques pour tous les candidats d'une recherche.
+    _BEFORE_CACHE = BoundedCache(8)
 
     @classmethod
     def add_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -49,30 +54,48 @@ class ReferenceStarMeasurementProcessor(QualityProcessor):
         super().__init__(context)
         self.stars, self.layer, self.radius = stars, layer, radius
 
+    @staticmethod
+    def _measure_before(
+        before_plane: np.ndarray, stars: list[StarMeasurement], radius: float,
+    ) -> tuple[tuple[int, ...], list[tuple[StarMeasurement | None, JSONReport]]]:
+        """Ajuste les étoiles isolées de l'image avant ; mesure fiable ou None, et audit."""
+        from lib.reference_stars import measure_star, MIN_REFERENCE_SNR
+
+        tree = cKDTree([[star['x'], star['y']] for star in stars]) if stars else None
+        results: list[tuple[StarMeasurement | None, JSONReport]] = []
+        for star in stars:
+            neighbors = tree.query_ball_point([star['x'], star['y']], 3*star['fwhm'])
+            if len(neighbors) > 1:
+                results.append((None, dict(reference_id=star['id'], stage='before',
+                                           reason='neighbor_contamination')))
+                continue
+            measured, audit = measure_star(before_plane, star, radius)
+            audit['stage'] = 'before'
+            if measured is not None and audit['snr'] < MIN_REFERENCE_SNR:
+                audit['reason'] = 'low_reference_snr'
+                measured = None
+            results.append((measured, audit))
+        return before_plane.shape, results
+
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Mesure les références isolées et les candidats sans nouvelle sélection après."""
         from lib.reference_stars import image_plane, measure_star, MIN_REFERENCE_SNR
 
         source, candidate = self.context.source, self.context.candidate_path
         stars, layer, radius = self.stars, self.layer, self.radius
-        before_plane, after_plane = image_plane(source, layer), image_plane(candidate, layer)
-        if before_plane.shape != after_plane.shape:
+        after_plane = image_plane(candidate, layer)
+        key = (file_key(source), layer, float(radius),
+               json.dumps(stars, sort_keys=True, default=str))
+        shape, before = self._BEFORE_CACHE.get(
+            key, lambda: self._measure_before(image_plane(source, layer), stars, radius))
+        if shape != after_plane.shape:
             raise ValueError('Dimensions différentes pour la mesure aux positions initiales')
-        tree = cKDTree([[star['x'], star['y']] for star in stars]) if stars else None
         reliable, measured_after, audits = [], [], []
-        for star in stars:
-            neighbors = tree.query_ball_point([star['x'], star['y']], 3*star['fwhm'])
-            if len(neighbors) > 1:
-                audits.append(dict(reference_id=star['id'], stage='before', reason='neighbor_contamination'))
-                continue
-            measured, audit = measure_star(before_plane, star, radius)
-            audit['stage'] = 'before'
-            audits.append(audit)
+        for measured, audit in before:
+            audits.append(deepcopy(audit))
             if measured is None:
                 continue
-            if audit['snr'] < MIN_REFERENCE_SNR:
-                audit['reason'] = 'low_reference_snr'
-                continue
+            measured = deepcopy(measured)
             reliable.append(measured)
             after, after_audit = measure_star(after_plane, measured, radius)
             after_audit['stage'] = 'after'

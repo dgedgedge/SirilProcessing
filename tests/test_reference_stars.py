@@ -1,5 +1,6 @@
 """Régression des mesures locales : signal fiable, positions et détection indépendante."""
 import csv
+import os
 from pathlib import Path
 
 import numpy as np
@@ -106,3 +107,31 @@ def test_bottom_up_orientation_matches_top_down(tmp_path: Path) -> None:
         assert second['fwhm'] == pytest.approx(first['fwhm'], abs=1e-5)
         assert second['x'] == pytest.approx(first['x'], abs=1e-5)
         assert second['y'] == pytest.approx(first['y'], abs=1e-5)
+
+
+def test_before_fits_are_cached_per_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deux candidats contre la même image avant : un seul ajustement avant par étoile,
+    mêmes résultats ; une image avant réécrite est mesurée de nouveau."""
+    import lib.reference_stars as module
+    from lib.quality_star_processors import ReferenceStarMeasurementProcessor
+
+    ReferenceStarMeasurementProcessor._BEFORE_CACHE.clear()
+    source = write_image(tmp_path/'source.fits', 2., .05)
+    calls = []
+    measure = module.measure_star
+    monkeypatch.setattr(module, 'measure_star', lambda plane, star, radius: (
+        calls.append(star['id']) or measure(plane, star, radius)))
+    results = []
+    for dx in (.3, .3):
+        candidate = write_image(tmp_path/f'candidate{len(results)}.fits', 1.6, .06, dx)
+        results.append(measure_reference_catalog(source, candidate, reference_stars(), 0, 1.))
+    assert results[0][:2] == results[1][:2]
+    assert results[0][2]['measurements'] == results[1][2]['measurements']
+    # Premier candidat : 3 avant + 3 après ; second : 3 après seulement.
+    assert len(calls) == 9
+    stat = source.stat()
+    source.unlink()
+    write_image(source, 2., .05)
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    measure_reference_catalog(source, candidate, reference_stars(), 0, 1.)
+    assert len(calls) == 15

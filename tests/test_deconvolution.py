@@ -1118,6 +1118,30 @@ def test_richardson_lucy_searches_iterations_then_checks_full_image(
     assert fits.getdata(image).shape == (3, 100, 100)   # source intacte
 
 
+def test_richardson_lucy_default_doses_follow_exponent(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock],
+) -> None:
+    """Exposant seul : instantanés par défaut arrondis à ses multiples (γ = 1 : RL classique)."""
+    from lib.richardson_lucy import RL_CHECKPOINTS, _RichardsonLucyExecution
+
+    image, _, _ = simulated_siril
+    classic = _RichardsonLucyExecution(image, tmp_path / 'rl.json', arguments(
+        '--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-exponent', '1'))
+    assert classic.checkpoints == [n for n in RL_CHECKPOINTS if float(n).is_integer()]
+    half = _RichardsonLucyExecution(image, tmp_path / 'rl.json', arguments(
+        '--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-exponent', '0.5'))
+    assert half.checkpoints == [.5, 1, 1.5, 2, 3, 5, 10, 20, 40]
+    odd = _RichardsonLucyExecution(image, tmp_path / 'rl.json', arguments(
+        '--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-exponent', '0.7'))
+    assert odd.checkpoints[:4] == [.7, 1.4, 2.1, 2.8] and odd._steps(odd.checkpoints[-1]) == 57
+    for gamma in ('0.0333333', '0.1234567'):
+        assert _RichardsonLucyExecution(image, tmp_path / 'rl.json', arguments(
+            '--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-exponent', gamma)).checkpoints
+    fine = _RichardsonLucyExecution(image, tmp_path / 'rl.json', arguments(
+        '--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-exponent', '0.02'))
+    assert max(fine.checkpoints) == 20 and fine._steps(20) == 1000
+
+
 def test_richardson_lucy_options_are_validated(
     tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock],
 ) -> None:
@@ -1131,6 +1155,11 @@ def test_richardson_lucy_options_are_validated(
                     ('--deconvolution-rl-exponent', '1.5'),
                     ('--deconvolution-rl-damping', '-1')):
         with pytest.raises(ValueError, match='deconvolution-rl'):
+            _RichardsonLucyExecution(image, tmp_path / 'rl.json',
+                                     arguments('--deconvolution-rl-backend', 'cpu', *options))
+    for options in (('--deconvolution-max-stellar-ghost', '0'),
+                    ('--deconvolution-min-stellar-peak-ratio', '3')):
+        with pytest.raises(ValueError, match='Paramètres'):
             _RichardsonLucyExecution(image, tmp_path / 'rl.json',
                                      arguments('--deconvolution-rl-backend', 'cpu', *options))
 
@@ -1247,8 +1276,8 @@ def test_richardson_lucy_doses_fractional_iterations(
 def test_richardson_lucy_keeps_best_score_among_psf_widths(
     tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Deux largeurs de PSF (2 et 5 FWHM), mêmes étoiles : une recherche chacune,
-    contrôle sur l'image entière, puis le meilleur score de sélection."""
+    """Deux largeurs de PSF (2 et 5 FWHM), mêmes étoiles : une recherche de zone
+    chacune, puis l'image entière pour la seule largeur au meilleur score de zone."""
     import lib.deconvolution as module
     from lib.richardson_lucy import _RichardsonLucyExecution
 
@@ -1269,12 +1298,80 @@ def test_richardson_lucy_keeps_best_score_among_psf_widths(
         lambda attempt: 1. if attempt['psf_half_width_fwhm'] == 5 else 0.))
     args = arguments('--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-iterations', '1')
     result = _RichardsonLucyExecution(image, tmp_path / 'rl.json', args).execute()
-    assert seen == ['central_w2_rl_it001', 'full_trial_w2', 'central_w5_rl_it001', 'full_trial_w5']
-    assert [s['psf_half_width_fwhm'] for s in result['adaptive_searches']] == [2, 5]
+    assert seen == ['central_w2_rl_it001', 'central_w5_rl_it001', 'full_trial_w5']
+    searches = result['adaptive_searches']
+    assert [s['psf_half_width_fwhm'] for s in searches] == [2, 5]
+    assert [s['zone_score'] for s in searches] == [0., 1.]
+    assert [s['full_trial'] for s in searches] == [False, True]
     assert result['selected_psf_half_width_fwhm'] == 5
     paths = [Path(s['psf_path']) for s in result['adaptive_searches']]
     assert paths[1].name.endswith('_w5_psf.fits') and paths[0] != paths[1]
     assert fits.getdata(paths[1]).shape[0] > fits.getdata(paths[0]).shape[0]
+
+
+def test_richardson_lucy_falls_back_to_next_psf_width(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Largeur au meilleur score de zone refusée sur l'image entière : la suivante
+    est essayée sur l'image entière et retenue."""
+    import lib.deconvolution as module
+    from lib.richardson_lucy import _RichardsonLucyExecution
+
+    image, _, _ = simulated_siril
+    no_bright_crop(monkeypatch)
+    rng = np.random.default_rng(2)
+    fits.writeto(image, (.1 + rng.normal(0, .01, (3, 100, 100))).astype('float32'), overwrite=True)
+    seen: list[str] = []
+    assess = module._DeconvolutionExecution._assess_candidate
+
+    def tracked(self, source, before, candidate, label, setting, fields):
+        seen.append(label)
+        attempt = assess(self, source, before, candidate, label, setting, fields)
+        if label == 'full_trial_w5':
+            attempt['quality'] = dict(WEAK)
+        return attempt
+
+    monkeypatch.setattr(module._DeconvolutionExecution, '_assess_candidate', tracked)
+    monkeypatch.setattr(module, 'assess_quality', lambda *a, **k: dict(OK))
+    monkeypatch.setattr(module._DeconvolutionExecution, '_score', staticmethod(
+        lambda attempt: 1. if attempt['psf_half_width_fwhm'] == 5 else 0.))
+    args = arguments('--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-iterations', '1')
+    result = _RichardsonLucyExecution(image, tmp_path / 'rl.json', args).execute()
+    assert seen == ['central_w2_rl_it001', 'central_w5_rl_it001', 'full_trial_w5', 'full_trial_w2']
+    assert result['selected_psf_half_width_fwhm'] == 2
+    searches = {s['psf_half_width_fwhm']: s for s in result['adaptive_searches']}
+    assert searches[5]['full_trial'] and searches[5]['selected_iterations'] is None
+    assert searches[2]['full_trial'] and searches[2]['selected_iterations'] == 1
+
+
+def test_richardson_lucy_full_image_error_falls_back(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Erreur du calcul sur l'image entière pour la meilleure largeur de zone :
+    consignée, puis la largeur suivante est essayée et retenue."""
+    import lib.deconvolution as module
+    from lib.richardson_lucy import _RichardsonLucyExecution
+
+    image, _, _ = simulated_siril
+    no_bright_crop(monkeypatch)
+    rng = np.random.default_rng(2)
+    fits.writeto(image, (.1 + rng.normal(0, .01, (3, 100, 100))).astype('float32'), overwrite=True)
+    run_rl = _RichardsonLucyExecution._run_rl
+
+    def failing(self, source, psf, outputs, *rest, **kwargs):
+        if any('full_w5' in Path(path).name for path in outputs.values()):
+            raise RuntimeError('panne simulée')
+        return run_rl(self, source, psf, outputs, *rest, **kwargs)
+
+    monkeypatch.setattr(_RichardsonLucyExecution, '_run_rl', failing)
+    monkeypatch.setattr(module, 'assess_quality', lambda *a, **k: dict(OK))
+    monkeypatch.setattr(module._DeconvolutionExecution, '_score', staticmethod(
+        lambda attempt: 1. if attempt['psf_half_width_fwhm'] == 5 else 0.))
+    args = arguments('--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-iterations', '1')
+    result = _RichardsonLucyExecution(image, tmp_path / 'rl.json', args).execute()
+    assert result['psf_search_errors'] == [dict(psf_half_width_fwhm=5, error='panne simulée')]
+    assert result['selected_psf_half_width_fwhm'] == 2
+    assert [a['label'] for a in result['attempts']][-1] == 'full_trial_w2'
 
 
 def test_richardson_lucy_trials_share_quality_reference(

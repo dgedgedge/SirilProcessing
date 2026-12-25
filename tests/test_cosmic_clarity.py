@@ -366,7 +366,9 @@ def test_sharpen_uses_auto_matching_by_default(
     ], []))
     monkeypatch.setattr(processors, 'compare_star_catalogs', compare)
     monkeypatch.setattr(processors, 'artifact_metrics', lambda *a, **k: {'max_noise_ratio': 1.0, 'max_ring_fraction': 0.0})
-    monkeypatch.setattr(processors, 'assess_quality', lambda *a, **k: {'reasons': []})
+    thresholds: dict[str, float] = {}
+    monkeypatch.setattr(processors, 'assess_quality',
+                        lambda *a, **k: thresholds.update(k) or {'reasons': []})
     monkeypatch.setattr(
         'lib.deconvolution.SirilDeconvolutionProcessor._execute',
         lambda source, report, args: {
@@ -377,6 +379,8 @@ def test_sharpen_uses_auto_matching_by_default(
     )
     result = CosmicClaritySharpenProcessor().post_process(source, tmp_path / 'report.json', arguments())
     assert captured == {'radius': 1.0, 'minimum': 10, 'fraction': 0.7}
+    # Seuils de copie décalée et de pics : mêmes options que les autres moteurs.
+    assert thresholds['max_stellar_ghost'] == .02 and thresholds['min_stellar_peak_ratio'] == 1
     assert result['matching']['mode'] == 'common'
     assert result['matching']['min_stars'] == 10
 

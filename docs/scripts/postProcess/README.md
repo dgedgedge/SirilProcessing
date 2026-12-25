@@ -448,8 +448,9 @@ sur la FWHM moyenne et le ratio médian apparié, sans perte de rondeur moyenne
 supérieure à `0.01`. Le bruit ne doit pas dépasser 1,15 fois son niveau initial,
 et la fraction de nouveaux anneaux ne doit pas dépasser 10 %. Les halos sombres,
 anneaux brillants, rebonds et anneaux aplatis autour des étoiles brillantes,
-ainsi qu’une perte significative de flux stellaire, rejettent aussi le
-candidat ; voir les [contrôles d’acceptation](deconvolution.md#contrôles-dacceptation).
+une copie décalée des étoiles (`stellar_ghosts`), une baisse du pic des
+étoiles brillantes (`stellar_peak_loss`), ainsi qu’une perte significative de
+flux stellaire, rejettent aussi le candidat ; voir les [contrôles d’acceptation](deconvolution.md#contrôles-dacceptation).
 Les contrôles d’artefacts portent sur tous les canaux.
 Le bruit est mesuré sur les masques fixes décrits dans
 [Qualité astrophotographique](quality.md). Un bruit `UNKNOWN` n’est pas validé,

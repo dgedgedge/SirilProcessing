@@ -28,6 +28,7 @@ RestorationEvaluationProcessor
     ├── StellarRingProcessor             profils radiaux et nouveaux anneaux
     ├── StellarHaloProcessor             halos sombres, anneaux brillants, rebonds, aplats
     ├── ChromaticFringeProcessor         franges colorées au bord des étoiles (RGB)
+    ├── StellarGhostProcessor            copie décalée des étoiles, rapport des pics
     └── ReferenceEvaluationProcessor
         ├── GeometryQualityProcessor    dimensions, finitude et métadonnées
         ├── SkyNoiseProcessor           dispersion et incertitude sur tuiles fixes
@@ -124,6 +125,56 @@ jugées) ; `ArtifactQualityProcessor` expose la valeur en
 l'éclat des étoiles. Seuil, étalonnage et motif de rejet : voir
 [contrôles d'acceptation](deconvolution.md#contrôles-dacceptation).
 
+<a id="stellar-ghost-processor"></a>
+
+### 1.3. Copie décalée des étoiles et rapport des pics
+
+`StellarGhostProcessor` voit une copie de chaque étoile, faible et au même
+décalage de quelques FWHM dans toute l'image, que le `rl` de Siril 1.4.6 peut
+ajouter. Les contrôles par étoile ne la voient pas : elle tombe hors de leurs
+couronnes, et la FWHM mesurée baisse quand même. Méthode propre au projet,
+sans article de référence. Sans étoile appariée, toutes les valeurs sont
+`null`.
+
+**Copie décalée.** FWHM : médiane des FWHM avant traitement des étoiles
+appariées, unique pour tout le champ. Sur la luminance (moyenne des canaux),
+avant puis après :
+
+1. champ d'étoiles : luminance moins son flou gaussien d'écart type
+   2 FWHM (passe-haut), borné à [0 ; centile 99,9] pour que les étoiles les
+   plus brillantes ne dominent pas, puis centré (moyenne nulle) ;
+2. autocorrélation de ce champ par FFT (circulaire), normalisée à 1 au
+   décalage nul, sur une fenêtre de demi-côté `⌈6 × FWHM⌉` ;
+3. excès : autocorrélation après moins avant ; valeur retenue,
+   `max_stellar_ghost` : son maximum dans la couronne de 1,5 à 6 FWHM du
+   décalage nul.
+
+Pixels non finis : le masque commun retient les pixels finis à la fois avant
+et après. Hors de ce masque, chaque image est complétée par la médiane de ses
+propres pixels sur ce masque (avant par la médiane d'avant, après par celle
+d'après). Sans pixel fini commun, l'excès vaut `null`.
+Une copie commune à toutes les étoiles crée un pic à son décalage ; une
+netteté légitime ne fait que resserrer le pic central, à moins de 1,5 FWHM.
+Le sous-rapport `stellar_ghosts.ghost` donne `excess`, le décalage `dy_px`,
+`dx_px`, `distance_fwhm` et `fwhm_px`.
+
+**Rapport des pics.** Pour chaque étoile appariée, à sa position avant
+traitement et avec sa propre FWHM avant traitement : pic = maximum dans le disque de rayon `max(1 px, 0,5 FWHM)`,
+moins le fond (médiane de l'anneau 6–8 FWHM) ; σ du ciel : MAD normalisée du
+même anneau. L'étoile est jugée si elle est entièrement dans l'image avec des
+pixels finis, si σ > 0, si son pic avant est positif, d'au moins 10 σ, et si
+son maximum avant reste sous 95 % du maximum de la luminance (étoile non
+saturée). Rapport : pic après / pic avant. Valeur retenue,
+`min_stellar_peak_ratio` : médiane sur le quart le plus brillant (en σ),
+complété aux cinq plus brillantes s'il en compte moins ; sous cinq étoiles
+jugées, sur toutes. Le sous-rapport contient `peak_stars` (`reference_id`,
+`peak_sigma`, `ratio`) et `peak_star_count` (étoiles de la médiane).
+
+`ArtifactQualityProcessor` expose `stellar_ghosts`, `max_stellar_ghost` et
+`min_stellar_peak_ratio`. Seuils, étalonnage, motifs de rejet et cas du
+contrôle final d'une chaîne avec débruitage : voir
+[copie décalée et pics](deconvolution.md#stellar-ghosts).
+
 ## 2. Interfaces et données partagées
 
 Les classes d'analyse d'image sont regroupées dans `lib.quality_processors` ;
@@ -213,6 +264,25 @@ mesurer son propre coût. Cela implique des appels Siril distincts, dont les
 temps de démarrage et de lecture sont inclus. La séparation ne garantit donc
 pas une accélération. Aucun cache entre lancements n'est introduit.
 
+Dans un même processus, une recherche de netteté évalue des dizaines de
+candidats contre la même image avant. Deux mesures de cette image, qui ne
+dépendent pas du candidat, sont calculées une fois puis réutilisées
+(`BoundedCache`, huit entrées par mesure, la plus anciennement lue sortant
+d'abord). Chaque cache est porté par la classe de son processeur : c'est un
+état partagé par tous les threads du processus (pas avec les processus fils),
+borné et sans effet sur les résultats. Deux threads qui demandent en même temps une mesure absente peuvent
+la calculer chacun, avec le même résultat :
+
+| Mesure de l'image avant | Clé |
+|---|---|
+| Ajustements aux positions initiales (`ReferenceStarMeasurementProcessor`) | fichier (chemin résolu, inode, taille, dates de modification et de changement d'état), canal, rayon, catalogue |
+| Autocorrélation du champ d'étoiles (`StellarGhostProcessor`) | contenu du plan (forme, type, empreinte BLAKE2 des octets), FWHM |
+
+Un fichier remplacé ou réécrit change d'inode ou de date, un plan modifié
+change d'empreinte : la mesure est alors recalculée. Les résultats sont identiques
+avec ou sans cache ; sur deux recherches Richardson-Lucy complètes, le temps
+a baissé d'environ 9 %.
+
 <a id="execution-simultanee"></a>
 
 ### 3.1. Exécution simultanée
@@ -223,7 +293,7 @@ contexte, référence scellée, GPU et journaux restent partagés en lecture.
 
 | Orchestrateur | Contrôles simultanés |
 |---|---|
-| `ArtifactQualityProcessor` | `LegacyNoiseProcessor`, `StellarRingProcessor`, `StellarHaloProcessor`, `ChromaticFringeProcessor` et, en mode `reliable`, `ReferenceEvaluationProcessor` |
+| `ArtifactQualityProcessor` | `LegacyNoiseProcessor`, `StellarRingProcessor`, `StellarHaloProcessor`, `ChromaticFringeProcessor`, `StellarGhostProcessor` et, en mode `reliable`, `ReferenceEvaluationProcessor` |
 | `ReferenceEvaluationProcessor` | après `GeometryQualityProcessor`, exécuté seul en premier : `SkyNoiseProcessor`, `DiffuseSignalProcessor`, `StellarFluxProcessor`, `SaturationQualityProcessor` |
 | `RestorationEvaluationProcessor` | `StellarAssessmentProcessor` (détection Siril, appariement, ajustements) en même temps que les contrôles sans paires d'étoiles : bruit historique, bruit sur tuiles, signal diffus et saturation |
 

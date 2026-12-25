@@ -309,12 +309,16 @@ class _CosmicClarityProcessor(processor):
             min_gain=getattr(args, 'deconvolution_min_gain', 0.02),
             max_noise=getattr(args, 'deconvolution_max_noise', 1.15),
             max_rings=getattr(args, 'deconvolution_max_rings', 0.1),
+            max_stellar_ghost=getattr(args, 'deconvolution_max_stellar_ghost', 0.02),
+            min_stellar_peak_ratio=getattr(args, 'deconvolution_min_stellar_peak_ratio', 1.0),
         )
         thresholds = [maximum_blur, *quality.values()]
         if (not np.isfinite(thresholds).all()
                 or not 0 <= maximum_blur <= 1
                 or not 0 < quality['min_gain'] < 1 or quality['max_noise'] < 1
-                or not 0 <= quality['max_rings'] <= 1):
+                or not 0 <= quality['max_rings'] <= 1
+                or not 0 < quality['max_stellar_ghost'] <= 1
+                or not 0 < quality['min_stellar_peak_ratio'] <= 2):
             raise ValueError('Seuils de contrôle de qualité invalides')
         with fits.open(source, memmap=False) as hdul:
             shape = hdul[0].shape
