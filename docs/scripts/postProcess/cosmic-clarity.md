@@ -8,8 +8,16 @@
 
 Cosmic Clarity, Siril et, pour la netteté hors mode `legacy`, le
 Richardson-Lucy amorti ([déconvolution](deconvolution.md)) sont activés par
-défaut. Les étapes de netteté et de débruitage évaluent séquentiellement leurs moteurs actifs ; GraXpert peut
-s’ajouter au débruitage lorsqu’il dispose de poids locaux valides. En mode fiable,
+défaut, ainsi que GraXpert pour le débruitage lorsqu’il dispose de poids
+locaux valides. Activé ne veut pas dire essayé : par défaut, la restauration
+n'essaie que GraXpert en débruitage et Richardson-Lucy amorti en netteté.
+Cosmic Clarity n'est essayé qu'avec `--restoration-all-engines`, en mode
+`legacy` (tous les moteurs activés), ou pour une opération dont le moteur par
+défaut n'est pas disponible (GraXpert sans poids ou désactivé,
+`--no-deconvolution-rl` pour la netteté) ;
+`--enable-clarity` seul ne suffit pas
+([moteurs essayés](restoration.md#restoration-default-engines)). Les étapes
+de netteté et de débruitage évaluent séquentiellement leurs moteurs essayés. En mode fiable,
 la meilleure sortie acceptée de score positif est retenue. Les étapes gradient et
 photométrie, ainsi que les options d’activation, restent inchangées.
 
@@ -17,12 +25,12 @@ photométrie, ainsi que les options d’activation, restent inchangées.
 # Installation séparée des dépendances et des modèles.
 bin/install_dependances.sh
 
-# Traitement avec les réseaux, après installation.
-bin/postProcess.sh image_RGB.fit rapports/ \
-  --enable-clarity --photometry-object M20
+# Traitement avec Cosmic Clarity parmi les moteurs essayés, après installation.
+bin/postProcess.sh image_RGB.fit rapports/ --restoration-all-engines
 
 # Revenir au mode Siril seul.
-bin/postProcess.sh image_RGB.fit --disable-clarity --no-enable-graxpert
+bin/postProcess.sh image_RGB.fit --disable-clarity --no-enable-graxpert \
+  --no-deconvolution-rl
 ```
 
 `bin/install_dependances.sh` sélectionne PyTorch CUDA sous Linux ou MPS sur
@@ -70,7 +78,7 @@ Le rapport et le FITS final restent au même niveau que ce dossier.
 
 | Option | Défaut | Rôle |
 |---|---|---|
-| `--enable-clarity` | activé | Active le mode comparatif Cosmic Clarity + Siril |
+| `--enable-clarity` | activé | Active Cosmic Clarity ; essayé seulement avec `--restoration-all-engines`, en mode `legacy` ou en l'absence du moteur par défaut de l'opération |
 | `--disable-clarity` | désactivé | Écarte Cosmic Clarity ; GraXpert peut rester actif en débruitage |
 | `--cosmic-model-dir` | `<projet>/tmp/cache/models/cosmicclarity` | Poids locaux vérifiés |
 | `--cosmic-device` | `null` (hérite du choix général `auto`) | Surcharge `auto`, `cuda`, `mps` ou `cpu` |
@@ -117,7 +125,10 @@ minimal demandé. Le débruitage sans amélioration rend l'image précédente.
 
 ## Déroulé comparatif des étapes 04 et 05
 
-Chaque étape de restauration évalue les moteurs actifs sur la même entrée :
+Chaque étape de restauration évalue les moteurs essayés sur la même entrée ;
+le déroulé ci-dessous suppose `--restoration-all-engines`, sans quoi seuls
+GraXpert et Richardson-Lucy amorti sont essayés
+([moteurs essayés](restoration.md#restoration-default-engines)) :
 
 1. **Cosmic Clarity** produit un candidat (`candidate.fits`) puis exécute
    exactement les mêmes mesures stellaires Siril que le pipeline classique.
@@ -167,7 +178,8 @@ Ce schéma décrit le mode fiable de comparaison des moteurs d’une opération
 isolée (`--no-restoration-compare-chains`). Chaque moteur actif reçoit la même
 entrée ; les flèches entre évaluations décrivent leur ordre d’exécution,
 pas une transmission de l’image produite au moteur suivant.
-Siril est essayé seulement si `--restoration-siril` reste actif.
+Siril est essayé seulement si `--restoration-siril` reste actif, avec
+`--restoration-all-engines` ou en l'absence du moteur par défaut de l'opération.
 Les erreurs isolées sont auditées et ne
 suppriment pas les autres candidats. Les [chaînes complètes](quality.md#chaînes-complètes)
 ajoutent un contrôle final commun après les contrôles de chaque opération.

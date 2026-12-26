@@ -1834,11 +1834,15 @@ class PostProcessingProcessor(processor):
             getattr(args, "compute_backend", "auto"),
         )
         logging.info(
-            "Restauration : comparaison %s ; ordre inverse=%s",
+            "Restauration : comparaison %s ; ordre inverse=%s ; moteurs %s",
             "des chaînes complètes"
             if getattr(args, "restoration_compare_chains", True)
             else "par étapes isolées",
             getattr(args, "restoration_reverse_order", False),
+            "tous activés (mode legacy)"
+            if getattr(args, "quality_mode", "reliable") == "legacy"
+            else "tous activés" if getattr(args, "restoration_all_engines", False)
+            else "par défaut (GraXpert, Richardson-Lucy)",
         )
 
     def _export_results(

@@ -229,7 +229,8 @@ Les options suivent CLI > JSON sauvegardé > défaut, avec sauvegarde explicite 
 | `--quality-enforce-diffuse` | faux | Rendre les contrôles photométriques bloquants |
 | `--restoration-compare-chains` | vrai | Comparer les chaînes complètes ; `--no-restoration-compare-chains` revient aux étapes séparées |
 | `--restoration-reverse-order` | faux | Inclure aussi netteté puis débruitage |
-| `--restoration-siril` | vrai | Ajouter le moteur Siril aux opérations concurrentes |
+| `--restoration-siril` | vrai | Ajouter le moteur Siril aux opérations concurrentes (essayé avec `--restoration-all-engines` ou sans moteur par défaut disponible) |
+| `--restoration-all-engines` | faux | Essayer tous les moteurs activés ; par défaut, GraXpert pour le débruitage et Richardson-Lucy amorti pour la netteté ([moteurs essayés](restoration.md#restoration-default-engines)) |
 
 Les options booléennes ci-dessus acceptent leur variante `--no-…`.
 
@@ -291,8 +292,9 @@ Le moteur conserve le dossier préparé pour ne pas effacer les produits.
 
 Le numéro du dossier reste celui du calcul distinct. Son nom indique
 l’enchaînement complet dans l’ordre, par exemple
-`09_denoise_graxpert_then_sharpen_siril/` pour une netteté Siril appliquée
-au débruitage GraXpert (le numéro dépend des moteurs actifs). En ordre inverse,
+`02_denoise_graxpert_then_sharpen_richardson_lucy/` pour une netteté
+Richardson-Lucy appliquée au débruitage GraXpert (le numéro dépend des moteurs
+actifs et des essais atteints). En ordre inverse,
 le nom commence par `sharpen_…_then_denoise_…`.
 Le cache réutilise ces mêmes fichiers lorsqu’une opération est commune à
 plusieurs chaînes, en conservant le nom de leur première exécution ; les erreurs restent auditées dans le rapport de l’opération.
@@ -322,11 +324,15 @@ deux traitements et ne répète aucun type : une netteté au plus, un débruitag
 plus. Les chaînes à trois traitements sont interdites, y compris avec l’ordre
 inverse.
 
-Avec trois débruiteurs et trois moteurs de netteté (Cosmic Clarity, Siril,
-Richardson-Lucy amorti), la liste contient 16 chaînes : identité, trois
-débruitages seuls, trois nettetés seules et neuf associations.
-`--restoration-reverse-order` ajoute les neuf associations inversées, soit 25.
-Sans Richardson-Lucy (`--no-deconvolution-rl`), on retrouve 12 et 18 chaînes.
+Pour D débruiteurs et N moteurs de netteté essayés, la liste contient
+1 + D + N + D × N chaînes : identité, débruitages seuls, nettetés seules et
+associations débruitage → netteté ; `--restoration-reverse-order` ajoute les
+D × N associations inversées. Par défaut, seuls GraXpert et Richardson-Lucy
+amorti sont essayés ([moteurs essayés](restoration.md#restoration-default-engines)) :
+4 chaînes, 5 avec l'ordre inverse. Avec `--restoration-all-engines`, trois
+débruiteurs (Cosmic Clarity, Siril, GraXpert) et trois nettetés (Cosmic
+Clarity, Siril, Richardson-Lucy amorti) donnent 16 chaînes, 25 avec l'ordre
+inverse ; sans Richardson-Lucy (`--no-deconvolution-rl`), 12 et 18.
 Les activations `--disable-denoise` / `--disable-deconvolution` sont respectées.
 Il n’existe pas de plafond de candidats ni de classement préalable top-N.
 Par défaut, la [recherche réduite](restoration.md#restoration-early-stop) limite
@@ -342,7 +348,9 @@ sur la copie décalée des étoiles, jugée au contrôle local de la netteté
 [copie décalée et pics](deconvolution.md#stellar-ghosts)). Un résultat nul ne bat pas l’identité. Les opérations
 identiques sont partagées selon l’empreinte de l’entrée effective, l’opération,
 la classe, les paramètres et les empreintes des dépendances présentes au début de cet appel. Sans échec ni recherche
-interne, 15/24 exécutions de moteurs suffisent pour les 16/25 variantes. Le cache n’est
+interne, D + N + D × N exécutions de moteurs suffisent, D + N + 2 × D × N
+avec l'ordre inverse : 3/4 pour les 4/5 variantes par défaut, 15/24 pour les 16/25
+variantes avec tous les moteurs. Le cache n’est
 pas persistant entre lancements ; modèles et exécutables doivent rester fixes
 pendant un appel. Versions et empreintes disponibles sont conservées dans les
 rapports enfants. Les opérations GPU ne sont jamais lancées en parallèle.

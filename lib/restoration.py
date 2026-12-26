@@ -21,6 +21,11 @@ from lib.restoration_preview import RestorationPreviewProcessor
 from lib.restoration_early_stop import RestorationEarlyStop
 
 
+# Moteur essayé par défaut pour chaque opération (--restoration-all-engines
+# pour tous) : ceux qui l'emportaient sur les images de référence.
+DEFAULT_ENGINES = {"denoise": "graxpert", "sharpen": "richardson_lucy"}
+
+
 class RestorationComparisonProcessor(processor):
     """Accepte les candidats avant classement ; conserve l’identité si nécessaire.
 
@@ -113,11 +118,20 @@ class RestorationComparisonProcessor(processor):
                 action=argparse.BooleanOptionalAction,
                 default=True,
             )
+            parser.add_argument(
+                "--restoration-all-engines",
+                action=argparse.BooleanOptionalAction,
+                default=False,
+                help="Essayer tous les moteurs activés (Cosmic Clarity, Siril, "
+                     "GraXpert, Richardson-Lucy) ; par défaut, GraXpert pour le "
+                     "débruitage et Richardson-Lucy pour la netteté seulement",
+            )
 
     @classmethod
     def engines(cls, args: argparse.Namespace) -> list[tuple[str, type[processor]]]:
         """Recense les moteurs, dont GraXpert automatique si ses poids sont locaux."""
         engines = []
+        legacy = getattr(args, "quality_mode", "reliable") == "legacy"
         if getattr(args, "enable_clarity", True):
             engines.append(("cosmic_clarity", cls.cosmic_processor()))
         if getattr(args, "restoration_siril", True):
@@ -125,7 +139,7 @@ class RestorationComparisonProcessor(processor):
         # Richardson-Lucy amorti : netteté seulement, hors mode legacy (contrat
         # historique Siril et Cosmic Clarity).
         if (cls.operation == "sharpen" and getattr(args, "deconvolution_rl", True)
-                and getattr(args, "quality_mode", "reliable") != "legacy"):
+                and not legacy):
             from lib.richardson_lucy import RichardsonLucyDeconvolutionProcessor
 
             engines.append(("richardson_lucy", RichardsonLucyDeconvolutionProcessor))
@@ -134,7 +148,23 @@ class RestorationComparisonProcessor(processor):
 
             if GraXpertDenoiseProcessor.is_enabled(args):
                 engines.append(("graxpert", GraXpertDenoiseProcessor))
-        return engines
+        # Mode legacy : comparaisons historiques par étape, tous moteurs activés.
+        if getattr(args, "restoration_all_engines", False) or legacy:
+            return engines
+        preferred = [engine for engine in engines if engine[0] == DEFAULT_ENGINES[cls.operation]]
+        if engines and not preferred:
+            # Moteur par défaut absent : tous les moteurs activés de l'opération.
+            # Avertissement si GraXpert manque (poids absents) ; simple
+            # information pour un choix explicite (--no-deconvolution-rl).
+            explicit = cls.operation == "sharpen" or getattr(args, "enable_graxpert", None) is False
+            logging.log(
+                logging.INFO if explicit else logging.WARNING,
+                "%s : moteur par défaut (%s) indisponible ; moteurs activés essayés : %s",
+                "Netteté" if cls.operation == "sharpen" else "Débruitage",
+                DEFAULT_ENGINES[cls.operation], ", ".join(name for name, _ in engines),
+            )
+            return engines
+        return preferred
 
     @staticmethod
     def score(report: JSONReport, operation: str) -> float:

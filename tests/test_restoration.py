@@ -158,3 +158,56 @@ def test_unknown_noise_cannot_reward_denoising():
                                  paired_ratio={'median': 1}),
                   artifacts=dict(max_noise_ratio=None, max_ring_fraction=0, noise={'proven_gain': None}))
     assert NoiseReductionProcessor.score(report, 'denoise') == 0
+
+
+@pytest.mark.parametrize(
+    "all_engines,graxpert,denoisers,sharpeners",
+    [
+        (False, True, ["graxpert"], ["richardson_lucy"]),
+        (True, True, ["cosmic_clarity", "siril", "graxpert"],
+         ["cosmic_clarity", "siril", "richardson_lucy"]),
+        # GraXpert écarté : tous les débruitages activés (information, choix explicite).
+        (False, False, ["cosmic_clarity", "siril"], ["richardson_lucy"]),
+    ],
+)
+def test_default_engines_are_graxpert_and_richardson_lucy(
+    all_engines: bool, graxpert: bool, denoisers: list[str], sharpeners: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Par défaut, GraXpert et Richardson-Lucy seuls ; --restoration-all-engines
+    rétablit tous les moteurs activés, repris aussi si le moteur par défaut manque."""
+    from lib.deconvolution import DeconvolutionProcessor
+
+    args = argparse.Namespace(restoration_all_engines=all_engines, enable_graxpert=graxpert)
+    with caplog.at_level("INFO"):
+        assert [name for name, _ in NoiseReductionProcessor.engines(args)] == denoisers
+        assert [name for name, _ in DeconvolutionProcessor.engines(args)] == sharpeners
+    fallback = [r for r in caplog.records if "moteur par défaut (graxpert)" in r.getMessage()]
+    assert [r.levelname for r in fallback] == ([] if all_engines or graxpert else ["INFO"])
+
+
+def test_missing_graxpert_weights_warn(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """GraXpert automatique sans poids locaux : avertissement, autres débruitages."""
+    from lib.graxpert import GraXpertDenoiseProcessor
+
+    monkeypatch.setattr(GraXpertDenoiseProcessor, "is_enabled", classmethod(lambda cls, args: False))
+    with caplog.at_level("INFO"):
+        names = [name for name, _ in NoiseReductionProcessor.engines(argparse.Namespace())]
+    assert names == ["cosmic_clarity", "siril"]
+    assert [r.levelname for r in caplog.records
+            if "moteur par défaut (graxpert)" in r.getMessage()] == ["WARNING"]
+
+
+def test_legacy_mode_keeps_historical_engines(caplog: pytest.LogCaptureFixture) -> None:
+    """Mode legacy : comparaisons historiques, tous les moteurs activés sans message."""
+    from lib.deconvolution import DeconvolutionProcessor
+
+    args = argparse.Namespace(quality_mode="legacy", enable_graxpert=True)
+    with caplog.at_level("INFO"):
+        assert [name for name, _ in DeconvolutionProcessor.engines(args)] == [
+            "cosmic_clarity", "siril"]
+        assert [name for name, _ in NoiseReductionProcessor.engines(args)] == [
+            "cosmic_clarity", "siril", "graxpert"]
+    assert "moteur par défaut" not in caplog.text

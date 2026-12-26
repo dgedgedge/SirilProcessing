@@ -60,7 +60,10 @@ sans étoiles étiré par GHS, puis le recompose avec les étoiles déjà rendue
 sur les couches existantes. Le [diagramme de séquence](principle.md#sequence-postprocessing-couleur)
 montre les deux couches, leurs recompositions et les exports de l'image complète.
 
-GraXpert est ajouté automatiquement à la comparaison lorsque des poids locaux
+Par défaut, la restauration n'essaie que GraXpert pour le débruitage et le
+Richardson-Lucy amorti du projet pour la netteté ; `--restoration-all-engines`
+ajoute Cosmic Clarity et Siril ([moteurs essayés](restoration.md#restoration-default-engines)).
+GraXpert est activé automatiquement lorsque des poids locaux
 valides sont présents, sauf désactivation explicite (`--no-enable-graxpert` ou
 configuration sauvegardée). ONNX Runtime s’installe avec
 `bin/install_dependances.sh`. `--enable-graxpert` force l’activation et
@@ -156,8 +159,11 @@ flowchart TD
 
 Le schéma décrit le mode `reliable`, avec les traitements linéaires actifs
 et le rendu AutoGHS facultatif, activé par défaut.
-Siril, Cosmic Clarity et, hors mode `legacy`, le Richardson-Lucy amorti
-produisent les candidats de netteté ; GraXpert peut s’ajouter au débruitage. Les activations des moteurs sont respectées.
+Par défaut, le Richardson-Lucy amorti produit les candidats de netteté et
+GraXpert ceux du débruitage ; avec `--restoration-all-engines`, ou si l'un
+d'eux n'est pas disponible (mode `legacy` pour Richardson-Lucy, poids absents
+pour GraXpert), Siril et Cosmic Clarity sont aussi essayés pour cette
+opération. Les activations des moteurs sont respectées.
 Une étape désactivée transmet l’image courante à la suivante. En mode fiable,
 une erreur technique d’un moteur est auditée, puis les autres sont essayés.
 Les erreurs de gradient, de photométrie, d’Aberration Remover ou de publication restent bloquantes.
@@ -279,15 +285,19 @@ Consulter la [référence des options de postProcess](OPTIONS.md). Les tableaux 
 
 ### 3.1. Moteur Cosmic Clarity optionnel
 
-Cosmic Clarity et Siril sont activés par défaut. Chaque étape de restauration
-évalue séquentiellement ses moteurs actifs sur la même entrée : trois moteurs
-de netteté (Siril, Cosmic Clarity et, hors mode `legacy`, le Richardson-Lucy
-amorti) et jusqu’à trois débruiteurs avec GraXpert. `--disable-clarity`
-désactive Cosmic Clarity ; `--no-restoration-siril` écarte Siril en mode fiable ;
-`--no-deconvolution-rl` écarte le Richardson-Lucy amorti. Pour utiliser
-uniquement le moteur Siril, désactiver aussi GraXpert avec
-`--no-enable-graxpert` et le Richardson-Lucy amorti avec
-`--no-deconvolution-rl`.
+Cosmic Clarity et Siril sont activés par défaut, mais ne sont essayés
+qu'avec `--restoration-all-engines`, en mode `legacy`, ou pour une opération
+dont le moteur par défaut (GraXpert en débruitage, Richardson-Lucy amorti en
+netteté) n'est pas disponible ([moteurs essayés](restoration.md#restoration-default-engines)).
+Chaque étape de restauration évalue alors séquentiellement ses moteurs
+essayés sur la même entrée : jusqu'à trois moteurs de netteté (Siril, Cosmic
+Clarity et, hors mode `legacy`, le Richardson-Lucy amorti) et jusqu’à trois
+débruiteurs avec GraXpert. `--disable-clarity` désactive Cosmic Clarity ;
+`--no-restoration-siril` écarte Siril en mode fiable ; `--no-deconvolution-rl`
+écarte le Richardson-Lucy amorti. Pour utiliser uniquement le moteur Siril,
+passer `--disable-clarity`, `--no-enable-graxpert` et `--no-deconvolution-rl` :
+les deux moteurs par défaut manquent et Siril reste le seul moteur activé de
+chaque opération.
 Si aucune déconvolution n’est acceptée, le statut reste
 `no_safe_improvement` et l’image reçue est conservée. Si aucun débruitage n’est
 accepté, l’image reçue est également conservée.
@@ -304,19 +314,19 @@ Algorithme appliqué en mode comparatif :
 
 ```bash
 bin/install_dependances.sh
-bin/postProcess.sh image_RGB.fit --enable-clarity
-bin/postProcess.sh image_RGB.fit --disable-clarity --no-enable-graxpert
+bin/postProcess.sh image_RGB.fit --restoration-all-engines
+bin/postProcess.sh image_RGB.fit --disable-clarity --no-enable-graxpert --no-deconvolution-rl
 ```
 
 L'installeur prépare séparément le venv et les poids vérifiés. Le lanceur
 `postProcess.sh` utilise ensuite ce venv sans installation ni mise à jour.
-`--enable-clarity` et `--disable-clarity` appartiennent au programme Python et
-peuvent être mémorisées avec `-S`.
+`--restoration-all-engines`, `--enable-clarity` et `--disable-clarity`
+appartiennent au programme Python et peuvent être mémorisées avec `-S`.
 Les noms des rapports, l'ordre et les contrôles d'acceptation restent les mêmes.
 Les algorithmes détaillés ci-dessous décrivent le moteur Siril.
-Quand Clarity est actif, un candidat Cosmic Clarity est ajouté à chaque étape
-de restauration. GraXpert ajoute son propre candidat de débruitage lorsque ses
-poids sont présents ou que son activation est forcée.
+Quand Clarity est actif et essayé, un candidat Cosmic Clarity est ajouté à
+chaque étape de restauration. GraXpert ajoute son propre candidat de
+débruitage lorsque ses poids sont présents ou que son activation est forcée.
 Voir [Cosmic Clarity](cosmic-clarity.md) pour les classes, modèles, paramètres,
 ressources, différences avec l'amont et limites de validation.
 
@@ -426,8 +436,10 @@ il ne tourne pas l’image vers le nord. SPCC ne réoriente pas l’image.
 ### 3.4. Déconvolution contrôlée (étape 04 en mode séparé)
 
 La déconvolution cherche à réduire l’étalement des étoiles et des détails, sur
-une copie de l’image reçue. Trois moteurs de netteté sont comparés sur la même
-entrée : la commande `rl` de **Siril** (Richardson–Lucy par descente de
+une copie de l’image reçue. Par défaut, seul le Richardson–Lucy amorti est
+essayé ; avec `--restoration-all-engines`, en mode `legacy` ou avec
+`--no-deconvolution-rl`, jusqu'à trois moteurs de netteté sont comparés sur
+la même entrée : la commande `rl` de **Siril** (Richardson–Lucy par descente de
 gradient, régularisation TV), le **Richardson–Lucy amorti** du projet (PyTorch
 sur CUDA/MPS, NumPy/SciPy sur CPU, hors mode `legacy`) et **Cosmic Clarity**. La
 [référence de la déconvolution](deconvolution.md) décrit la PSF, les zones de
@@ -492,7 +504,8 @@ invalide la recherche de ce moteur seulement. Les zones testées figurent dans
 `adaptive_crop_attempts` et `bright_crop`. Utiliser
 `--no-deconvolution-adaptive` pour limiter Siril à l’essai simple, et
 `--no-deconvolution-rl` pour retirer Richardson–Lucy amorti.
-En mode comparatif, le candidat Cosmic Clarity reste évalué et sélectionnable.
+Avec `--restoration-all-engines`, le candidat Cosmic Clarity reste évalué et
+sélectionnable.
 Pour les étapes de déconvolution et de débruitage, le journal `INFO` présente
 les évaluations actives, leurs mesures et verdicts, les scores des candidats
 acceptés puis le choix final. Voir le [détail du journal comparatif](cosmic-clarity.md#déroulé-comparatif-des-étapes-04-et-05).

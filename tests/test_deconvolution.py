@@ -1344,6 +1344,44 @@ def test_richardson_lucy_falls_back_to_next_psf_width(
     assert searches[2]['full_trial'] and searches[2]['selected_iterations'] == 1
 
 
+@pytest.mark.parametrize('full_w2_score,selected', [(0., (5, 1)), (2., (2, 2))])
+def test_richardson_lucy_dose_fallback_tries_next_psf_width(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+    full_w2_score: float, selected: tuple[float, float],
+) -> None:
+    """Meilleure largeur de zone acceptée sur l'image entière après un repli de
+    dose : la largeur suivante est aussi essayée, le meilleur score l'emporte,
+    qu'il soit celui de la première largeur ou de la suivante."""
+    import lib.deconvolution as module
+    from lib.richardson_lucy import _RichardsonLucyExecution
+
+    image, _, _ = simulated_siril
+    no_bright_crop(monkeypatch)
+    rng = np.random.default_rng(2)
+    fits.writeto(image, (.1 + rng.normal(0, .01, (3, 100, 100))).astype('float32'), overwrite=True)
+    seen: list[str] = []
+    assess = module._DeconvolutionExecution._assess_candidate
+
+    def tracked(self, source, before, candidate, label, setting, fields):
+        seen.append(label)
+        attempt = assess(self, source, before, candidate, label, setting, fields)
+        if label == 'full_trial_w5':
+            attempt['quality'] = dict(RINGS)
+        return attempt
+
+    monkeypatch.setattr(module._DeconvolutionExecution, '_assess_candidate', tracked)
+    monkeypatch.setattr(module, 'assess_quality', lambda *a, **k: dict(OK))
+    monkeypatch.setattr(module._DeconvolutionExecution, '_score', staticmethod(
+        lambda attempt: full_w2_score if attempt['label'] == 'full_trial_w2'
+        else 1. if attempt['psf_half_width_fwhm'] == 5 else 0.))
+    args = arguments('--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-iterations', '1', '2')
+    result = _RichardsonLucyExecution(image, tmp_path / 'rl.json', args).execute()
+    assert seen[-3:] == ['full_trial_w5', 'full_trial_w5_2', 'full_trial_w2']
+    assert (result['selected_psf_half_width_fwhm'], result['selected_iterations']) == selected
+    searches = {s['psf_half_width_fwhm']: s for s in result['adaptive_searches']}
+    assert searches[5]['selected_iterations'] == 1 and searches[2]['selected_iterations'] == 2
+
+
 def test_richardson_lucy_full_image_error_falls_back(
     tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
 ) -> None:

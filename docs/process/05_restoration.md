@@ -17,10 +17,9 @@ n’est pas obligée d’en retenir un.
 
 ```text
 05_restoration/
-  00_mask_origine/                                référence commune
-  01_denoise_cosmic_clarity/                      un débruitage seul
-  04_sharpen_cosmic_clarity/                      une netteté seule
-  11_denoise_graxpert_then_sharpen_siril/         un débruitage puis une netteté
+  00_mask_origine/                                    référence commune
+  01_denoise_graxpert/                                un débruitage seul
+  02_denoise_graxpert_then_sharpen_richardson_lucy/   un débruitage puis une netteté
   ...
   restoration.fits
 ```
@@ -52,10 +51,28 @@ les essais, pour que tous soient jugés de la même manière.
 
 ### 3.2. Essais
 
-| Famille | Moteurs possibles |
-|---|---|
-| Débruitage | Cosmic Clarity, Siril, GraXpert |
-| Netteté (déconvolution) | Cosmic Clarity, Siril, Richardson-Lucy amorti |
+| Famille | Moteur essayé par défaut | Autres moteurs, sur option |
+|---|---|---|
+| Débruitage | GraXpert | Cosmic Clarity, Siril |
+| Netteté (déconvolution) | Richardson-Lucy amorti | Cosmic Clarity, Siril |
+
+La déconvolution cherche à réduire l'étalement des étoiles et des détails, à
+partir d'un noyau qui représente cet étalement, appelé PSF. Richardson-Lucy
+procède par corrections successives ; l'amortissement freine ces corrections
+là où l'écart entre le modèle et les données est inférieur à un seuil fondé
+sur l'écart type robuste des intensités dans la zone de recherche. Cette
+dispersion inclut les structures de l'image et ne mesure pas seulement le
+bruit des pixels
+([méthode et recherche des réglages](../scripts/postProcess/deconvolution.md#moteur-richardson-lucy-amorti)).
+
+Ces deux moteurs ont été retenus à chaque comparaison de tous les moteurs
+sur les images d'essai du projet ; ce choix ne garantit pas qu'un autre moteur
+ne ferait pas mieux sur une autre image. `--restoration-all-engines` essaie
+aussi les autres moteurs activés, comme le mode `legacy`. Si le moteur par
+défaut d'une famille n'est pas disponible, par exemple GraXpert sans ses
+poids, les autres moteurs activés de cette famille sont essayés, et le journal
+le signale
+([détail](../scripts/postProcess/restoration.md#restoration-default-engines)).
 
 Les chaînes comparées sont : l’image inchangée, chaque moteur seul, et chaque
 débruitage suivi d’une netteté. L’ordre inverse est une option. Un résultat
@@ -64,7 +81,8 @@ signalé et les autres continuent.
 
 Par défaut, la recherche commence par les débruitages seuls, GraXpert en tête.
 Si GraXpert seul obtient un score suffisant, seules ses suites de netteté
-Siril et Richardson-Lucy sont encore essayées. Sinon, seules les suites du
+sont encore essayées (Richardson-Lucy par défaut, Siril aussi avec tous les
+moteurs). Sinon, seules les suites du
 meilleur débruitage seul sont essayées, ou les nettetés seules si aucun
 débruitage seul n'est accepté avec un score strictement positif. Voir
 [la recherche réduite](../scripts/postProcess/restoration.md#restoration-early-stop).

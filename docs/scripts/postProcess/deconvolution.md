@@ -18,8 +18,12 @@ moteurs de netteté sur la même entrée et ne garde qu'un candidat accepté :
 | Richardson-Lucy amorti | `lib/richardson_lucy.py`, `RichardsonLucyDeconvolutionProcessor` | Richardson-Lucy multiplicatif du projet, à exposant γ et amortissement de White (1994), PyTorch CUDA/MPS ou NumPy/SciPy CPU |
 | Cosmic Clarity | `lib/cosmic_clarity/processors.py` | Modèle neuronal de netteté ; voir [Cosmic Clarity](cosmic-clarity.md) |
 
-Richardson-Lucy est actif par défaut, sauf en mode `--quality-mode legacy` ;
-`--no-deconvolution-rl` le retire. Les deux moteurs Richardson-Lucy partagent
+Richardson-Lucy amorti est actif par défaut, sauf en mode
+`--quality-mode legacy` ; `--no-deconvolution-rl` le retire. C'est le seul
+moteur de netteté essayé par défaut : Siril et Cosmic Clarity ne le sont
+qu'avec `--restoration-all-engines`, en mode `legacy` (tous les moteurs
+activés), ou avec `--no-deconvolution-rl`, ce que le journal signale
+([moteurs essayés](restoration.md#restoration-default-engines)). Les deux moteurs Richardson-Lucy partagent
 la détection Siril, la construction de la PSF des étoiles, les zones de
 recherche, la [correction du halo sombre](#deconvolution-dering) et les
 [contrôles d'acceptation](#contrôles-dacceptation). Aucun essai ne modifie
@@ -129,7 +133,9 @@ la zone brillante ; un artefact sur l'une des deux arrête la montée.
 
 ## 3. Essai simple (Siril)
 
-Le moteur Siril commence toujours par un essai sur l'image entière : PSF
+Les sections 3 et 4 ne s'appliquent que lorsque Siril est essayé, avec
+`--restoration-all-engines` ou sans Richardson-Lucy amorti
+([§ 1](#1-rôle-et-moteurs)). Le moteur Siril commence toujours par un essai sur l'image entière : PSF
 aveugle (ou des étoiles), `--deconvolution-iterations` (10) itérations, pas
 `--deconvolution-step` (0,0003) et première valeur de `--deconvolution-alpha`.
 Il est conservé s'il est accepté. Avec `--deconvolution-adaptive` (défaut), la
@@ -345,12 +351,19 @@ compte comme un artefact, comme pour Siril. Un refus sans artefact (gain
 insuffisant) arrête le repli, une dose plus faible ne gagnant pas davantage.
 Le dosage fin jusqu'à 2 itérations couvre la zone où les rebonds apparaissent.
 
-Le premier essai accepté sur l'image entière est retenu : les largeurs
-suivantes ne sont pas calculées sur l'image entière. Si aucune de ses doses
-n'y est acceptée, la largeur suivante est essayée. Ce choix sur la zone évite un
-calcul et une évaluation de l'image entière par largeur ; sur quatre images
-essayées, la zone a désigné la même largeur que la comparaison sur l'image
-entière. Si la construction de la zone
+Le score de zone ne vaut que pour la dose classée, la plus grande acceptée
+sur la zone. Si l'image entière accepte cette dose, la recherche s'arrête : les
+largeurs suivantes ne sont pas calculées sur l'image entière. Si elle se
+replie sur une dose plus faible, ou si aucune dose n'y est acceptée, la
+largeur suivante est aussi essayée ; parmi les essais acceptés sur l'image
+entière, un par largeur au plus, le meilleur
+[score de sélection](#deconvolution-selection-score) l'emporte, le premier à
+égalité. Ce choix sur la zone évite le plus souvent un calcul et une
+évaluation de l'image entière par largeur. Sur une galaxie, la largeur
+2 FWHM, meilleure sur la zone à 3 itérations, n'était acceptée sur l'image
+entière qu'à 2 itérations, alors que 5 FWHM l'était à 3 itérations avec un
+meilleur score : c'est ce cas que couvre l'essai de la largeur suivante. Si la
+construction de la zone
 centrale et de la PSF de la première largeur, ou la préparation de la zone
 brillante, lève une erreur, toute la recherche est abandonnée (une zone
 brillante simplement absente n'arrête rien) : l'erreur est consignée dans
@@ -574,9 +587,9 @@ défauts).
 | `--deconvolution-max-rings` | `0.1` | Fraction maximale d'étoiles à nouvel anneau |
 | `--deconvolution-max-stellar-ghost` | `0.02` | Excès maximal d'autocorrélation du champ d'étoiles ([copie décalée](#stellar-ghosts)), dans ]0 ; 1] |
 | `--deconvolution-min-stellar-peak-ratio` | `1` | Rapport minimal des pics des étoiles brillantes, après sur avant, dans ]0 ; 2] |
-| `--deconvolution-rl` / `--no-deconvolution-rl` | activé | Évaluer aussi le moteur Richardson-Lucy amorti |
+| `--deconvolution-rl` / `--no-deconvolution-rl` | activé | Évaluer le moteur Richardson-Lucy amorti, moteur de netteté par défaut ; sans lui, les autres moteurs activés sont essayés |
 | `--deconvolution-rl-iterations` | `0.25 0.5 0.75 1 1.25 1.5 2 3 5 10 20 40`, arrondis au multiple de l'exposant le plus proche, dédoublonnés, au plus 1000 sous-itérations ([détail](#rl-recherche)) | Instantanés évalués, en itérations équivalentes : multiples positifs et distincts de l'exposant, au plus 1000 sous-itérations |
-| `--deconvolution-rl-psf-widths` | `2 5` | Demi-côtés de PSF essayés, en FWHM des étoiles, valeurs > 0 ; image entière par score de zone décroissant, la première acceptée l'emporte |
+| `--deconvolution-rl-psf-widths` | `2 5` | Demi-côtés de PSF essayés, en FWHM des étoiles, valeurs > 0 ; image entière par score de zone décroissant, arrêt à la première acceptée à la dose classée, sinon meilleur score |
 | `--deconvolution-rl-exponent` | `0.25` | Exposant γ de la correction, dans ]0 ; 1] (1 : Richardson-Lucy classique) |
 | `--deconvolution-rl-damping` | `1.0` | Seuil d'amortissement T en σ du plan déconvolué (luminance ou mono), ≥ 0 |
 | `--deconvolution-rl-tv` | `0` | Poids λ de la [régularisation TV](#rl-tv), dans [0 ; 0,25[ ; 0 : sans régularisation |
@@ -599,7 +612,8 @@ défauts).
 - Le dosage fin multiplie les essais, deux largeurs de PSF les doublent sur
   les zones. Le choix de la largeur sur la zone centrale peut écarter une
   largeur qui aurait eu un meilleur score sur l'image entière, quand les
-  scores de zone sont proches. Le
+  scores de zone sont proches et que la première largeur est acceptée sans
+  repli. Le
   résultat dépend aussi de `γ` : à dose égale, le découpage en
   sous-itérations change le profil des étoiles, et `γ = 0,5` a accepté sur une
   image 1,5 itération alors que `γ = 0,25` s'arrêtait à 1,25.

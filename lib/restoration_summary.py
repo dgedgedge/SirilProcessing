@@ -17,6 +17,7 @@ class RestorationSummary:
 
     PARAMETER_NAMES = (
         "quality_mode",
+        "restoration_all_engines",
         "restoration_previews",
         "restoration_early_stop",
         "restoration_early_stop_score",

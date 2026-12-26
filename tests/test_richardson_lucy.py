@@ -134,12 +134,12 @@ def test_explicit_unavailable_backend_fails(monkeypatch):
 
 
 def test_engine_is_listed_for_sharpening_only():
-    """Ajouté après Siril en netteté ; désactivable ; absent en mode legacy et en débruitage."""
+    """Ajouté après Siril en netteté (tous moteurs) ; désactivable ; absent en mode legacy et en débruitage."""
     from lib.deconvolution import DeconvolutionProcessor
     from lib.denoising import NoiseReductionProcessor
 
     def names(processor, **options):
-        args = argparse.Namespace(enable_clarity=False, **options)
+        args = argparse.Namespace(enable_clarity=False, restoration_all_engines=True, **options)
         return [name for name, _ in processor.engines(args)]
 
     assert names(DeconvolutionProcessor) == ['siril', 'richardson_lucy']

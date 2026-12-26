@@ -138,7 +138,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=True,
         help=(
             'Active (--enable-clarity, défaut) ou désactive (--disable-clarity) '
-            'le pipeline comparatif Cosmic Clarity + Siril'
+            'Cosmic Clarity, essayé avec --restoration-all-engines ou en mode legacy'
         ),
     )
     group.add_argument('--cosmic-model-dir', type=ResourceCache.cosmic_argument,

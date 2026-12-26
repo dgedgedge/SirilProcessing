@@ -512,8 +512,11 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         seule la largeur de la PSF (RL_PSF_HALF_WIDTHS_FWHM) change. Chaque
         largeur est d'abord cherchée sur les zones (_search_zone). Les
         largeurs sont ensuite contrôlées sur l'image entière dans l'ordre
-        décroissant de leur score de zone (premier à égalité) ; la première
-        acceptée est retenue et les suivantes ne sont pas calculées.
+        décroissant de leur score de zone (premier à égalité). La recherche
+        s'arrête dès qu'une largeur est acceptée à la dose classée sur la
+        zone ; après un repli ou un refus, la largeur suivante est aussi
+        essayée et le meilleur score de sélection l'emporte (premier à
+        égalité).
         """
         try:
             self.psf_half_width_fwhm = self.psf_widths[0]
@@ -541,12 +544,17 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             score = zone['search']['zone_score']
             return -score if np.isfinite(score) else np.inf
 
+        best = None
         for zone in sorted(zones, key=rank):
             accepted = self._search_full(zone, psfs[zone['search']['psf_half_width_fwhm']], before)
-            if accepted is not None:
-                self.result['selected_psf_half_width_fwhm'] = accepted['psf_half_width_fwhm']
-                return accepted
-        return None
+            best = self._better(best, accepted)
+            # Le score de zone ne vaut que pour la dose classée : un repli sur
+            # l'image entière fait aussi essayer la largeur suivante.
+            if accepted is not None and accepted['iterations'] == zone['candidates'][0]:
+                break
+        if best is not None:
+            self.result['selected_psf_half_width_fwhm'] = best['psf_half_width_fwhm']
+        return best
 
     def _search_zone(
         self, crop: Path, crop_before: Path, psf: Path, width: float,
@@ -682,7 +690,8 @@ class RichardsonLucyDeconvolutionProcessor(SirilDeconvolutionProcessor):
             '--deconvolution-rl-psf-widths', type=float, nargs='+',
             default=list(RL_PSF_HALF_WIDTHS_FWHM),
             help='Demi-côtés de la PSF essayés, en FWHM des étoiles ; image '
-                 'entière par score de zone décroissant, la première acceptée l\'emporte',
+                 'entière par score de zone décroissant, arrêt à la première acceptée '
+                 'sans repli de dose, sinon meilleur score',
         )
         parser.add_argument(
             '--deconvolution-rl-exponent', type=float, default=RL_EXPONENT,
