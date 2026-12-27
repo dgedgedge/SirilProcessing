@@ -135,3 +135,35 @@ def test_before_fits_are_cached_per_file(tmp_path: Path, monkeypatch: pytest.Mon
     os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
     measure_reference_catalog(source, candidate, reference_stars(), 0, 1.)
     assert len(calls) == 15
+
+
+def test_analytic_jacobian_matches_finite_differences(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le jacobien analytique égale les différences finies et retrouve une étoile elliptique tournée."""
+    from scipy.optimize import least_squares
+    from scipy.optimize._numdiff import approx_derivative
+
+    import lib.reference_stars as reference
+
+    yy, xx = np.mgrid[:64, :64]
+    angle, sx, sy = .6, 2.6, 1.7
+    u = (xx-32.3)*np.cos(angle) + (yy-31.6)*np.sin(angle)
+    v = -(xx-32.3)*np.sin(angle) + (yy-31.6)*np.cos(angle)
+    plane = (np.random.default_rng(5).normal(.1, .0001, (64, 64))
+             + .002*xx/64 + .05*np.exp(-.5*((u/sx)**2 + (v/sy)**2)))
+    checked = []
+
+    def checking(fun, x0, *, jac, **kwargs):
+        """Compare les deux jacobiens au départ et en un point décalé, puis ajuste."""
+        for point in (np.asarray(x0, float), np.asarray(x0, float) + [.01, .2, -.1, .3, -.2, .4, 0, 0, 0]):
+            np.testing.assert_allclose(jac(point), approx_derivative(fun, point, method='3-point'),
+                                       rtol=1e-5, atol=1e-6 * np.abs(jac(point)).max())
+        checked.append(True)
+        return least_squares(fun, x0, jac=jac, **kwargs)
+
+    monkeypatch.setattr(reference, 'least_squares', checking)
+    star = dict(id=1, layer=0, x=32.8, y=32.1, fwhm_x=5., fwhm_y=5., fwhm=5., amplitude=.05, beta=2.5)
+    measured, audit = reference.measure_star(plane, star, 2.)
+    assert checked and audit['reason'] == 'measured'
+    assert sorted((measured['fwhm_x'], measured['fwhm_y'])) == pytest.approx(
+        sorted((sx*FWHM_TO_SIGMA, sy*FWHM_TO_SIGMA)), rel=2e-2)
+    assert (measured['x'] - .5, measured['y'] - .5) == pytest.approx((32.3, 31.6), abs=.01)
