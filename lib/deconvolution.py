@@ -849,6 +849,12 @@ class _DeconvolutionExecution:
             siril_path=getattr(self.args, "siril_path", None),
             siril_mode=getattr(self.args, "siril_mode", None),
         )
+        # Détections répétées d'une recherche : une seule session Siril pour
+        # l'exécution, fermée à la fin de execute (lancement ≈ 1 s par session).
+        import lib.siril as siril_module
+
+        self.detection_runner = (siril_module.PersistentSirilRunner(self.runner, f"{self.tag}siril_session")
+                                 if isinstance(self.runner, siril_module.Siril) else self.runner)
         self.snapshot = self.work / f"{self.tag}original.fits"
         copyfile(self.input_path, self.snapshot)
         self.result: JSONReport = dict(
@@ -950,7 +956,7 @@ class _DeconvolutionExecution:
         context = QualityContext.for_catalogs(source)
         detection = SirilStarDetectionProcessor(
             context, [(Path(source), catalog)], self.work, self.layer,
-            runner=self.runner, name=f"{self.tag}{label}",
+            runner=self.detection_runner, name=f"{self.tag}{label}",
             findstar_settings=settings.removeprefix('setfindstar '),
         )
         self.result['scripts'].append(dict(
@@ -1661,6 +1667,10 @@ class _DeconvolutionExecution:
             self.result["error"] = str(error)
             self._save_report(final=True)
             raise
+        finally:
+            close = getattr(self.detection_runner, 'close', None)
+            if close is not None and self.detection_runner is not self.runner:
+                close()
 
 
 class SirilDeconvolutionProcessor(processor):
