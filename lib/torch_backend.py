@@ -154,6 +154,56 @@ class TorchComputeBackend:
                 tensor = torch.nn.functional.conv2d(padded, weight)
         return tensor
 
+    def plane_gaussian(self, plane: np.ndarray, scale: float, exact: bool | None = None) -> np.ndarray:
+        """Flou gaussien d'un plan NumPy, au plus près de scipy.ndimage.gaussian_filter.
+
+        Même noyau (troncature 4 σ), même bord reflect. Voie exacte (CUDA, par
+        défaut) : chaque passe accumule en float64 puis arrondit au type
+        d'entrée, comme les tampons double de SciPy et sa sortie intermédiaire
+        du type de l'entrée ; le résultat est identique au bit près. MPS n'a
+        pas de float64 : accumulation float32 (_torch_gaussian), écart relatif
+        de l'ordre de 1e-6 ; ``exact=False`` force cette voie, pour la mesurer
+        sur CUDA. Plan 2D float32 ou float64 (float64 exige la voie exacte) ;
+        tout autre type, ou le CPU, passe par SciPy. Rend le type d'entrée.
+        """
+        if self.name == 'cpu' or plane.ndim != 2 or plane.dtype not in (np.float32, np.float64):
+            from scipy.ndimage import gaussian_filter
+            return gaussian_filter(plane, scale)
+        torch = self.torch
+        if exact is None:
+            exact = self.name == 'cuda'
+        if exact and self.name == 'mps':
+            raise RuntimeError('MPS ne prend pas en charge float64 : flou exact impossible')
+        if not exact and plane.dtype != np.float32:
+            raise ValueError('Flou float32 : plan float32 requis')
+        output = torch.float32 if plane.dtype == np.float32 else torch.float64
+        with torch.inference_mode():
+            tensor = torch.as_tensor(np.ascontiguousarray(plane), device=self.device)[None, None]
+            if not exact:
+                return self._torch_gaussian(tensor, scale)[0, 0].cpu().numpy()
+            key = (float(scale), torch.float64)
+            if key not in self._kernels:
+                radius = int(4 * float(scale) + .5)
+                x = np.arange(-radius, radius + 1)
+                kernel = np.exp(-.5 / float(scale)**2 * x**2)
+                kernel /= kernel.sum()
+                self._kernels[key] = torch.as_tensor(kernel, dtype=torch.float64, device=self.device)
+            kernel = self._kernels[key]
+            radius = kernel.numel() // 2
+            # Algorithmes cuDNN déterministes : même ordre d'accumulation à chaque appel.
+            with torch.backends.cudnn.flags(enabled=True, benchmark=False,
+                                            deterministic=True, allow_tf32=False):
+                for axis in (2, 3):
+                    length = tensor.shape[axis]
+                    indices = torch.arange(-radius, length + radius, device=self.device)
+                    indices = indices.remainder(2 * length)
+                    indices = torch.where(indices < length, indices, 2 * length - 1 - indices)
+                    padded = tensor.index_select(axis, indices).to(torch.float64)
+                    weight = kernel.reshape(1, 1, -1, 1) if axis == 2 else kernel.reshape(1, 1, 1, -1)
+                    tensor = torch.nn.functional.conv2d(padded, weight).to(output)
+                    del padded
+            return tensor[0, 0].cpu().numpy()
+
     def _torch_median(self, values: torch.Tensor) -> float:
         """Reproduit NumPy pour un effectif pair, impair ou contenant NaN."""
         ordered = values.sort().values

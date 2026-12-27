@@ -1309,6 +1309,53 @@ def test_richardson_lucy_keeps_best_score_among_psf_widths(
     assert fits.getdata(paths[1]).shape[0] > fits.getdata(paths[0]).shape[0]
 
 
+def test_richardson_lucy_relative_candidate_competes_by_score(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Avec --deconvolution-rl-relative-candidate, chaque largeur est aussi
+    cherchée avec l'amortissement relatif ; le meilleur score de zone passe
+    seul sur l'image entière et son réglage est consigné."""
+    import lib.deconvolution as module
+    from lib.richardson_lucy import RL_RELATIVE_CANDIDATE, _RichardsonLucyExecution
+
+    image, _, _ = simulated_siril
+    no_bright_crop(monkeypatch)
+    rng = np.random.default_rng(2)
+    fits.writeto(image, (.1 + rng.normal(0, .01, (3, 100, 100))).astype('float32'), overwrite=True)
+    seen: list[str] = []
+    assess = module._DeconvolutionExecution._assess_candidate
+
+    def tracked(self, source, before, candidate, label, setting, fields):
+        seen.append(label)
+        return assess(self, source, before, candidate, label, setting, fields)
+
+    monkeypatch.setattr(module._DeconvolutionExecution, '_assess_candidate', tracked)
+    monkeypatch.setattr(module, 'assess_quality', lambda *a, **k: dict(OK))
+    monkeypatch.setattr(module._DeconvolutionExecution, '_score', staticmethod(
+        lambda attempt: (attempt['psf_half_width_fwhm'] == 2)
+        + 2. * (attempt['damping_scale'] == 'relative')))
+    args = arguments('--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-iterations', '1',
+                     '--deconvolution-rl-relative-candidate')
+    result = _RichardsonLucyExecution(image, tmp_path / 'rl.json', args).execute()
+    suffix = '_relative3k0.3'
+    assert seen == ['central_w2_rl_it001', 'central_w5_rl_it001',
+                    f'central_w2{suffix}_rl_it001', f'central_w5{suffix}_rl_it001',
+                    f'full_trial_w2{suffix}']
+    scale, threshold, relative = RL_RELATIVE_CANDIDATE
+    assert result['selected_damping'] == dict(
+        damping_scale=scale, damping_sigma=threshold, damping_relative=relative)
+    assert result['selected_psf_half_width_fwhm'] == 2
+    assert result['damping_scale'] == 'intensity' and result['damping_sigma'] == 1.
+    assert [s['damping_scale'] for s in result['adaptive_searches']] == [
+        'intensity', 'intensity', 'relative', 'relative']
+    full = [a for a in result['attempts'] if a['label'] == f'full_trial_w2{suffix}'][0]
+    assert full['damping_sigma'] == threshold and full['damping_relative'] == relative
+    # Sans l'option : réglage demandé seul, étiquettes historiques.
+    plain = _RichardsonLucyExecution(image, tmp_path / 'plain.json', arguments(
+        '--deconvolution-rl-backend', 'cpu', '--deconvolution-rl-iterations', '1'))
+    assert len(plain.damping_settings) == 1 and plain.result['damping_candidates'] == []
+
+
 def test_richardson_lucy_falls_back_to_next_psf_width(
     tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
 ) -> None:

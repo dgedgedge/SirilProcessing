@@ -116,6 +116,18 @@ RL_MAX_ITERATIONS = 1000
 # apparaît sur les étoiles les plus brillantes en quelques itérations.
 RL_DAMPING_SIGMA = 1.0
 RL_DAMPING_ORDER = 10
+# Échelle du seuil d'amortissement (#73, essai) : intensity, la dispersion des
+# intensités du plan (défaut historique) ; pixel, le bruit de pixel (différences
+# de voisins) ; relative, ce bruit de pixel comme plancher et une tolérance
+# relative à l'éclat au-dessus du fond local.
+# poisson : seuil T·√(σ_pixel² + s·max(0, modèle − fond)), s pente variance/signal
+# estimée sur l'image (variance_slope).
+RL_DAMPING_SCALES = ('intensity', 'pixel', 'relative', 'poisson')
+RL_DAMPING_RELATIVE = 0.1
+# Réglage d'amortissement candidat (#73, essai B3 : échelle, T, k), cherché pour
+# chaque largeur de PSF en plus du réglage demandé avec
+# --deconvolution-rl-relative-candidate ; le score de sélection départage.
+RL_RELATIVE_CANDIDATE = ('relative', 3.0, 0.3)
 # Essais sur l'image entière : nombres d'itérations acceptés sur la zone, du
 # plus grand au plus petit ; un refus sans artefact (gain insuffisant) arrête
 # le repli, moins d'itérations ne gagnant pas davantage.
@@ -145,6 +157,56 @@ def channel_sigma(plane: np.ndarray) -> float:
     return 1.4826 * float(np.median(np.abs(plane - median)))
 
 
+def pixel_sigma(plane: np.ndarray) -> float:
+    """Bruit de pixel : MAD normalisée des différences de voisins, divisée par √2.
+
+    Différences horizontales et verticales ; une structure lisse s'y annule.
+    Sur une image débruitée, le bruit résiduel est corrélé et ce σ le sous-estime.
+    """
+    differences = np.concatenate([np.diff(plane, axis=1).ravel(), np.diff(plane, axis=0).ravel()])
+    median = float(np.median(differences))
+    return 1.4826 * float(np.median(np.abs(differences - median))) / float(np.sqrt(2))
+
+
+def variance_slope(plane: np.ndarray, background: np.ndarray, window: int) -> float:
+    """Pente s de la variance du bruit de pixel en fonction du signal au-dessus du fond.
+
+    Bruit de Poisson et de lecture : σ² = σ_fond² + s·(signal − fond), s = 1/gain
+    en unités du plan. Tuiles de côté ``window`` : variance par pixel_sigma,
+    signal par la médiane de (plan − fond) ; régression des moindres carrés
+    sur les tuiles au signal positif. Rend 0 si la pente n'est pas positive
+    ou les tuiles trop peu nombreuses.
+    """
+    h, w = plane.shape
+    signal, variance = [], []
+    for y in range(0, h - window + 1, window):
+        for x in range(0, w - window + 1, window):
+            tile = plane[y:y + window, x:x + window]
+            signal.append(float(np.median(tile - background[y:y + window, x:x + window])))
+            variance.append(pixel_sigma(tile) ** 2)
+    signal, variance = np.asarray(signal), np.asarray(variance)
+    keep = signal > 0
+    if keep.sum() < 8 or np.ptp(signal[keep]) <= 0:
+        return 0.
+    slope = float(np.polyfit(signal[keep], variance[keep], 1)[0])
+    return slope if np.isfinite(slope) and slope > 0 else 0.
+
+
+def local_background(plane: np.ndarray, window: int) -> np.ndarray:
+    """Fond local : médiane glissante de côté ``window`` px, calculée sur l'image réduite."""
+    from scipy.ndimage import median_filter, zoom
+
+    factor = max(1, window // 16)
+    small = plane[::factor, ::factor]
+    size = max(3, (window // factor) | 1)
+    background = median_filter(small, size=size, mode='reflect')
+    if factor > 1:
+        background = zoom(background, (plane.shape[0] / small.shape[0],
+                                       plane.shape[1] / small.shape[1]), order=1)
+        background = background[:plane.shape[0], :plane.shape[1]]
+    return np.asarray(background, dtype=np.float32)
+
+
 class RichardsonLucyBackend(TorchComputeBackend):
     """Richardson-Lucy amorti, PyTorch sur CUDA/MPS ou NumPy/SciPy sur CPU."""
 
@@ -166,7 +228,8 @@ class RichardsonLucyBackend(TorchComputeBackend):
     def deconvolve(
         self, plane: np.ndarray, psf: np.ndarray, checkpoints: Sequence[int],
         sigma: float, damping: float, tv: float = RL_TV_LAMBDA,
-        exponent: float = 1.0,
+        exponent: float = 1.0, relative: float = 0.,
+        background: np.ndarray | None = None, slope: float = 0.,
     ) -> dict[int, np.ndarray]:
         """Déconvolue un plan 2D ; rend l'estimation (float32) à chaque instantané.
 
@@ -175,7 +238,10 @@ class RichardsonLucyBackend(TorchComputeBackend):
         ``tv`` est le poids λ de la variation totale, dans [0, RL_TV_MAX[
         (0 : sans régularisation) ; ``sigma`` régularise alors |∇u|.
         ``exponent`` est γ, dans ]0, 1] ; ``checkpoints`` compte les
-        sous-itérations.
+        sous-itérations. ``relative`` > 0 remplace le seuil T·σ par
+        max(T·σ, relative · (modèle − background)), ``background`` étant le
+        fond local, de la forme du plan. ``slope`` > 0 (sans ``relative``)
+        le remplace par T·√(σ² + slope·max(0, modèle − background)).
         Lève ValueError sur des entrées invalides ou une FFT hors budget.
         """
         plane = np.asarray(plane, dtype=np.float32)
@@ -194,6 +260,13 @@ class RichardsonLucyBackend(TorchComputeBackend):
             raise ValueError(f'Poids TV entre 0 et {RL_TV_MAX} (exclu) requis')
         if not np.isfinite(exponent) or not 0 < exponent <= 1:
             raise ValueError('Exposant γ dans ]0 ; 1] requis')
+        if slope and (relative or not damping or background is None
+                      or np.shape(background) != plane.shape or not np.isfinite(slope)):
+            raise ValueError('Seuil poissonnien : amortissement et fond requis, sans tolérance relative')
+        if relative and (not damping or background is None
+                         or np.shape(background) != plane.shape or not np.isfinite(relative)
+                         or relative < 0):
+            raise ValueError('Tolérance relative : amortissement et fond de la forme du plan requis')
         if tv and not (np.isfinite(sigma) and sigma > 0):
             raise ValueError('Bruit σ fini non nul requis pour la régularisation TV')
         epsilon2 = float(sigma) ** 2 if tv else 0.
@@ -279,12 +352,22 @@ class RichardsonLucyBackend(TorchComputeBackend):
                 return 1 - exponent * tv * div
 
             data = pad(floor(asarray(plane)))
+            if relative or slope:
+                fond = pad(asarray(np.asarray(background, dtype=np.float32)))
+                gain = float(slope) / float(sigma) ** 2
             estimate = data.clone() if gpu else data.copy()
             for iteration in range(1, steps[-1] + 1):
                 model = floor(convolve(estimate, spectrum))
                 ratio = data / model
                 if threshold:
-                    u = ceiling(((data - model) / threshold) ** 2)
+                    limit = threshold
+                    if relative:
+                        excess = relative * (model - fond)
+                        limit = excess.clamp(min=threshold) if gpu else np.maximum(excess, threshold)
+                    elif slope:
+                        excess = (model - fond).clamp(min=0) if gpu else np.maximum(model - fond, 0)
+                        limit = threshold * root(1 + gain * excess)
+                    u = ceiling(((data - model) / limit) ** 2)
                     ratio = 1 + (ratio - 1) * u ** (order - 1) * (order - (order - 1) * u)
                 # Marges du rapport puis de l'estimation reprises par réflexion de
                 # l'intérieur : le modèle y est faussé par les zéros hors image, et
@@ -339,6 +422,7 @@ def deconvolve_fits(
     source: Path | str, outputs: Mapping[int, Path], psf: np.ndarray, damping: float,
     backend: RichardsonLucyBackend, sigmas: Sequence[float] | None = None,
     tv: float = RL_TV_LAMBDA, exponent: float = 1.0,
+    scale: str = 'intensity', relative: float = RL_DAMPING_RELATIVE,
 ) -> JSONReport:
     """Déconvolue un FITS (luminance d'un RGB) et écrit un FITS float32 par instantané.
 
@@ -358,19 +442,28 @@ def deconvolve_fits(
         raw, header = hdul[0].data, hdul[0].header.copy()
     if raw is None or raw.ndim not in (2, 3):
         raise ValueError(f'FITS mono ou RGB requis : {source}')
-    scale = float(np.iinfo(raw.dtype).max) if np.issubdtype(raw.dtype, np.integer) else 1.
-    planes = np.asarray(raw, dtype=np.float32) / np.float32(scale)
+    maximum = float(np.iinfo(raw.dtype).max) if np.issubdtype(raw.dtype, np.integer) else 1.
+    planes = np.asarray(raw, dtype=np.float32) / np.float32(maximum)
     planes = planes[None] if planes.ndim == 2 else planes
     top_down = header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
     if top_down:
         planes = planes[:, ::-1]
     work = luminance_planes(planes)
     if sigmas is None:
-        sigmas = [channel_sigma(work[0])]
+        sigmas = [channel_sigma(work[0]) if scale == 'intensity' else pixel_sigma(work[0])]
     elif len(sigmas) != 1:
         raise ValueError('Une seule échelle d\'amortissement requise (plan déconvolué)')
     sigmas = [float(sigma) for sigma in sigmas]
-    result = backend.deconvolve(work[0], psf, list(outputs), sigmas[0], damping, tv, exponent)
+    background, slope = None, 0.
+    if scale in ('relative', 'poisson') and damping:
+        # Fenêtre du fond : quatre côtés de PSF, assez large devant les étoiles.
+        window = 4 * psf.shape[0]
+        background = local_background(work[0], window)
+        if scale == 'poisson':
+            slope = variance_slope(work[0], background, window)
+    result = backend.deconvolve(work[0], psf, list(outputs), sigmas[0], damping, tv, exponent,
+                                relative if scale == 'relative' and background is not None else 0.,
+                                background, slope)
     for key in ('BZERO', 'BSCALE'):
         header.remove(key, ignore_missing=True)
     for iteration, path in outputs.items():
@@ -379,6 +472,8 @@ def deconvolve_fits(
             stack = stack[:, ::-1]
         fits.writeto(path, stack[0] if raw.ndim == 2 else stack, header, overwrite=True)
     return dict(channel_sigma=sigmas, damping_sigma=damping, tv_lambda=tv,
+                damping_scale=scale, damping_relative=relative if scale == 'relative' else None,
+                variance_slope=slope if scale == 'poisson' else None,
                 exponent=exponent, iterations=sorted(outputs),
                 deconvolved_plane='luminance' if len(planes) == 3 else 'mono',
                 compute_backend=backend.name)
@@ -419,6 +514,13 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         self.psf_widths = list(dict.fromkeys(float(w) for w in widths))
         damping = self._option('rl_damping', RL_DAMPING_SIGMA)
         tv = self._option('rl_tv', RL_TV_LAMBDA)
+        scale = self._option('rl_damping_scale', 'intensity')
+        relative = self._option('rl_damping_relative', RL_DAMPING_RELATIVE)
+        if scale not in RL_DAMPING_SCALES:
+            raise ValueError('deconvolution-rl-damping-scale : ' + ', '.join(RL_DAMPING_SCALES))
+        if (isinstance(relative, bool) or not isinstance(relative, (int, float))
+                or not np.isfinite(relative) or relative < 0):
+            raise ValueError('deconvolution-rl-damping-relative doit être un nombre positif ou nul')
         if (isinstance(exponent, bool) or not isinstance(exponent, (int, float))
                 or not np.isfinite(exponent) or not 0 < exponent <= 1):
             raise ValueError('deconvolution-rl-exponent doit être dans ]0 ; 1]')
@@ -447,6 +549,16 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         self.checkpoints = sorted({float(n) for n in checkpoints})
         self.damping = float(damping)
         self.tv = float(tv)
+        self.damping_scale, self.damping_relative = scale, float(relative)
+        # Réglages d'amortissement cherchés : le demandé d'abord (prioritaire à
+        # score égal), puis le candidat relatif s'il est demandé et distinct.
+        self.damping_settings = [(scale, self.damping, self.damping_relative)]
+        if self._option('rl_relative_candidate', False):
+            candidate = (RL_RELATIVE_CANDIDATE[0], float(RL_RELATIVE_CANDIDATE[1]),
+                         float(RL_RELATIVE_CANDIDATE[2]))
+            if candidate != self.damping_settings[0]:
+                self.damping_settings.append(candidate)
+        self.damping_suffix = ''
         self.backend = RichardsonLucyBackend(
             ComputeConfig.requested(self.args, 'deconvolution_rl_backend'),
             int(np.prod(fft_shape(*self.shape[-2:], PSF_MAX_SIZE))), tv=bool(self.tv),
@@ -456,6 +568,9 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
                    + (', régularisé TV (Dey et al. 2006)' if self.tv else ''),
             iterations=self.checkpoints, exponent=self.exponent,
             damping_sigma=self.damping, tv_lambda=self.tv,
+            damping_scale=self.damping_scale,
+            damping_relative=self.damping_relative if self.damping_scale == 'relative' else None,
+            damping_candidates=[self._damping_report(d) for d in self.damping_settings[1:]],
             psf_size='auto', psf_method='stars',
             regularization='tv' if self.tv else None, alphas=None,
             compute_backend=self.backend.report(),
@@ -474,12 +589,30 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             self.result.setdefault('timings', {}), 'rl_seconds',
         ):
             run = deconvolve_fits(source, outputs, kernel, self.damping, self.backend, sigmas,
-                                  self.tv, self.exponent)
+                                  self.tv, self.exponent, self.damping_scale,
+                                  self.damping_relative)
         logging.info('Richardson-Lucy %s : %s itérations équivalentes (γ %g), amortissement '
                      '%g σ, TV λ %g, moteur %s', Path(source).name,
                      ', '.join(f'{d:g}' for d in doses), self.exponent,
                      self.damping, self.tv, self.backend.name)
         return run
+
+    @staticmethod
+    def _damping_report(setting: tuple[str, float, float]) -> dict[str, Any]:
+        """Réglage d'amortissement tel que consigné dans les rapports."""
+        scale, damping, relative = setting
+        return dict(damping_scale=scale, damping_sigma=damping,
+                    damping_relative=relative if scale == 'relative' else None)
+
+    def _use_damping(self, index: int) -> None:
+        """Applique le réglage d'amortissement n° ``index`` aux essais suivants.
+
+        Le réglage demandé (0) garde les noms de fichiers et étiquettes
+        historiques ; un candidat ajoute un suffixe (échelle, T, k).
+        """
+        self.damping_scale, self.damping, self.damping_relative = self.damping_settings[index]
+        self.damping_suffix = '' if index == 0 else (
+            f'_{self.damping_scale}{self.damping:g}k{self.damping_relative:g}')
 
     def _steps(self, dose: float) -> int:
         """Sous-itérations d'un instantané donné en itérations équivalentes."""
@@ -498,6 +631,9 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
                 dict(psf_path=str(psf), psf_half_width_fwhm=width,
                      iterations=iterations, exponent=self.exponent,
                      sub_iterations=self._steps(iterations), damping_sigma=self.damping,
+                     damping_scale=self.damping_scale,
+                     damping_relative=(self.damping_relative
+                                       if self.damping_scale == 'relative' else None),
                      tv_lambda=self.tv,
                      channel_sigma=run['channel_sigma'], compute_backend=run['compute_backend'],
                      deconvolved_plane=run.get('deconvolved_plane')),
@@ -536,8 +672,12 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             except (ValueError, RuntimeError) as error:
                 self._record_failure(f'{label}_w{width:g}', error)
         self.result['adaptive_searches'] = []
-        zones = [zone for width, psf in psfs.items()
-                 if (zone := self._search_zone(crop, crop_before, psf, width, bright))]
+        zones = []
+        for index in range(len(self.damping_settings)):
+            self._use_damping(index)
+            for width, psf in psfs.items():
+                if zone := self._search_zone(crop, crop_before, psf, width, bright):
+                    zones.append(dict(zone, damping=index))
         # sorted est stable : à score égal, l'ordre des largeurs demandées ;
         # un score non fini passe en dernier.
         def rank(zone: dict[str, Any]) -> float:
@@ -546,14 +686,20 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
 
         best = None
         for zone in sorted(zones, key=rank):
+            self._use_damping(zone['damping'])
             accepted = self._search_full(zone, psfs[zone['search']['psf_half_width_fwhm']], before)
             best = self._better(best, accepted)
             # Le score de zone ne vaut que pour la dose classée : un repli sur
             # l'image entière fait aussi essayer la largeur suivante.
             if accepted is not None and accepted['iterations'] == zone['candidates'][0]:
                 break
+        self._use_damping(0)
         if best is not None:
             self.result['selected_psf_half_width_fwhm'] = best['psf_half_width_fwhm']
+            self.result['selected_damping'] = dict(
+                damping_scale=best.get('damping_scale', self.damping_scale),
+                damping_sigma=best.get('damping_sigma', self.damping),
+                damping_relative=best.get('damping_relative'))
         return best
 
     def _search_zone(
@@ -570,7 +716,7 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         acceptée ou en cas d'erreur. zone_score est le score de l'essai
         central à la plus grande dose acceptée, la première essayée ensuite.
         """
-        tag = f'w{width:g}'
+        tag = f'w{width:g}{self.damping_suffix}'
         try:
             outputs = {n: self.work / f'{self.tag}central_{tag}_rl_{rl_label(n)}.fits'
                        for n in self.checkpoints}
@@ -602,7 +748,10 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             candidates = sorted(accepted, reverse=True)[:RL_MAX_FULL_TRIALS]
             search = dict(
                 psf_half_width_fwhm=width, psf_path=str(psf),
-                damping_sigma=self.damping, tv_lambda=self.tv, trials=labels,
+                damping_sigma=self.damping, damping_scale=self.damping_scale,
+                damping_relative=(self.damping_relative
+                                  if self.damping_scale == 'relative' else None),
+                tv_lambda=self.tv, trials=labels,
                 accepted_iterations=accepted, stopped_at_iterations=stopped,
                 zone_score=scores[candidates[0]] if candidates else None,
                 full_trial=False, selected_iterations=None,
@@ -624,7 +773,7 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         """
         search, candidates = zone['search'], zone['candidates']
         width = search['psf_half_width_fwhm']
-        tag = f'w{width:g}'
+        tag = f'w{width:g}{self.damping_suffix}'
         search['full_trial'] = True
         try:
             outputs = {n: self.work / f'{self.tag}full_{tag}_rl_{rl_label(n)}.fits'
@@ -653,9 +802,11 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
 
     def _search_error(self, width: float, error: Exception) -> None:
         """Consigne l'erreur d'une recherche ; les autres largeurs continuent."""
-        self.result.setdefault('psf_search_errors', []).append(
-            dict(psf_half_width_fwhm=width, error=str(error)))
-        self._record_failure(f'central_w{width:g}', error)
+        entry = dict(psf_half_width_fwhm=width, error=str(error))
+        if self.damping_suffix:
+            entry.update(damping_scale=self.damping_scale, damping_sigma=self.damping)
+        self.result.setdefault('psf_search_errors', []).append(entry)
+        self._record_failure(f'central_w{width:g}{self.damping_suffix}', error)
 
     def _publish_accepted(self, accepted: JSONReport) -> JSONReport:
         """Publie comme Siril, avec le nombre d'itérations retenu."""
@@ -697,6 +848,24 @@ class RichardsonLucyDeconvolutionProcessor(SirilDeconvolutionProcessor):
             '--deconvolution-rl-exponent', type=float, default=RL_EXPONENT,
             help='Exposant γ de la correction, dans ]0 ; 1] : fraction d\'itération '
                  'par sous-itération (1 : Richardson-Lucy classique)',
+        )
+        parser.add_argument(
+            '--deconvolution-rl-damping-scale', choices=RL_DAMPING_SCALES, default='intensity',
+            help='Échelle σ du seuil d\'amortissement (essai #73) : intensity, dispersion des '
+                 'intensités du plan ; pixel, bruit de pixel (différences de voisins) ; '
+                 'relative, bruit de pixel et tolérance relative à l\'éclat au-dessus du fond ; '
+                 'poisson, bruit de pixel croissant avec le signal (pente estimée sur l\'image)',
+        )
+        parser.add_argument(
+            '--deconvolution-rl-damping-relative', type=float, default=RL_DAMPING_RELATIVE,
+            help='Tolérance relative de l\'échelle relative : seuil max(T·σ, k·(modèle − fond))',
+        )
+        parser.add_argument(
+            '--deconvolution-rl-relative-candidate', action=argparse.BooleanOptionalAction,
+            default=False,
+            help='Chercher aussi chaque largeur de PSF avec l\'amortissement relatif '
+                 f'(essai #73 : T {RL_RELATIVE_CANDIDATE[1]:g}, k {RL_RELATIVE_CANDIDATE[2]:g}) ; '
+                 'le score de sélection départage',
         )
         parser.add_argument(
             '--deconvolution-rl-damping', type=float, default=RL_DAMPING_SIGMA,

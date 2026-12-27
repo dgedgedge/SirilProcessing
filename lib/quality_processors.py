@@ -847,7 +847,7 @@ class MaskPreparationProcessor(QualityProcessor):
 
     CONFIG_DEFAULTS = {
         'quality_source_sigma': 4.0, 'quality_scales': [2, 4, 8, 16, 32],
-        'quality_mask_growth': 5,
+        'quality_mask_growth': 5, 'quality_mask_backend': None,
     }
 
     @classmethod
@@ -861,6 +861,11 @@ class MaskPreparationProcessor(QualityProcessor):
             parser.add_argument('--quality-scales', type=float, nargs='+', default=defaults['quality_scales'])
         if not cls.has_argument(parser, 'quality_mask_growth'):
             parser.add_argument('--quality-mask-growth', type=int, default=defaults['quality_mask_growth'])
+        if not cls.has_argument(parser, 'quality_mask_backend'):
+            parser.add_argument(
+                '--quality-mask-backend', choices=('auto', 'cpu', 'cuda', 'mps'), default=None,
+                help='Surcharge du moteur des flous des masques de qualité ; sinon compute-backend',
+            )
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Calcule ce diagnostic sur les données partagées sans modifier les pixels."""
@@ -880,8 +885,8 @@ class MaskPreparationProcessor(QualityProcessor):
             reference.backgrounds.append(background)
             reference.sigmas.append(sigma)
             residual = clean - background
-            smooth = gaussian_filter(residual, 1)
-            narrow = smooth - gaussian_filter(residual, 3)
+            smooth = reference.gaussian(residual, 1)
+            narrow = smooth - reference.gaussian(residual, 3)
             compact = (smooth == maximum_filter(smooth, size=7)) & (
                 narrow > 2 * reference.source_sigma * sigma
             )
@@ -907,7 +912,7 @@ class MaskPreparationProcessor(QualityProcessor):
                 else 0
             )
             broad = (
-                gaussian_filter(
+                reference.gaussian(
                     np.where(reference.star_mask, background, clean), max(reference.scales)
                 )
                 - floor

@@ -258,3 +258,36 @@ def test_cuda_histogram_fast_path_matches_numpy() -> None:
             assert counts.dtype == torch.int64
             np.testing.assert_array_equal(counts.cpu().numpy(), expected)
             np.testing.assert_array_equal(edges.cpu().numpy(), expected_edges)
+
+
+@pytest.mark.parametrize('scale', [1., 3., 8., 32.])
+def test_plane_gaussian_exact_path_matches_scipy(scale: float) -> None:
+    """Voie exacte (CUDA) : float64 par passe arrondi au type d'entrée, comme
+    SciPy ; voie float32 (MPS) à 1e-5 près ; CPU et types autres que float : SciPy."""
+    from scipy.ndimage import gaussian_filter
+
+    rng = np.random.default_rng(3)
+    plane = (rng.random((61, 47)) ** 3).astype(np.float32)
+    expected = gaussian_filter(plane, scale)
+    exact = tensor_backend('cuda').plane_gaussian(plane, scale)
+    assert exact.dtype == np.float32
+    np.testing.assert_array_max_ulp(exact, expected, maxulp=1)
+    double = plane.astype(np.float64)
+    np.testing.assert_allclose(tensor_backend('cuda').plane_gaussian(double, scale),
+                               gaussian_filter(double, scale), rtol=1e-12, atol=0)
+    approximate = tensor_backend('mps').plane_gaussian(plane, scale)
+    np.testing.assert_allclose(approximate, expected, rtol=1e-5, atol=1e-7)
+    np.testing.assert_array_equal(TorchComputeBackend('cpu').plane_gaussian(plane, scale), expected)
+    integers = (plane * 1000).astype(np.uint16)
+    np.testing.assert_array_equal(tensor_backend('cuda').plane_gaussian(integers, scale),
+                                  gaussian_filter(integers, scale))
+
+
+def test_plane_gaussian_mps_refuses_float64() -> None:
+    """MPS n'a pas de float64 : la voie exacte et un plan float64 sont refusés."""
+    backend = tensor_backend('mps')
+    plane = np.ones((8, 8), dtype=np.float32)
+    with pytest.raises(RuntimeError, match='float64'):
+        backend.plane_gaussian(plane, 1., exact=True)
+    with pytest.raises(ValueError, match='float32'):
+        backend.plane_gaussian(plane.astype(np.float64), 1.)

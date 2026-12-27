@@ -366,3 +366,70 @@ def test_metadata_ignores_equinox_only_in_icrs(
             QualityReference.validate_metadata(source, candidate)
     else:
         QualityReference.validate_metadata(source, candidate)
+
+
+@pytest.mark.parametrize(('kind', 'tolerance'), [('cuda', 1e-5), ('mps', 5e-3)])
+def test_mask_blurs_on_tensor_path_keep_masks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, tolerance: float,
+) -> None:
+    """Flous des masques par le chemin PyTorch (float64 par passe pour CUDA,
+    float32 pour MPS), exécuté sur tenseurs CPU : un ulp d'écart au plus par
+    passe, donc au plus quelques pixels de masque basculés au seuil (1e-4 du
+    champ) ; les cartes, réestimées sur le ciel, à 1e-5 près en CUDA ; en MPS,
+    un pixel de ciel basculé décale la MAD de sa tuile d'un rang (5e-3) ; le moteur est consigné dans l'audit."""
+    import torch
+    from lib.torch_backend import TorchComputeBackend
+
+    rng = np.random.default_rng(5)
+    yy, xx = np.indices((256, 256))
+    image = 0.1 + 0.02 * np.exp(-((xx - 128) ** 2 + (yy - 128) ** 2) / (2 * 40.**2))
+    for y, x in rng.integers(10, 246, (40, 2)):
+        image += 0.05 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 1.5**2))
+    image += rng.normal(0, 0.001, image.shape)
+    source = tmp_path / 'field.fits'
+    fits.writeto(source, image.astype('float32'))
+    cpu = QualityReference(source, argparse.Namespace(compute_backend='cpu'))
+
+    def tensor_backend(self, args):
+        backend = TorchComputeBackend('cpu')
+        backend.name, backend.torch, backend.device = kind, torch, torch.device('cpu')
+        return backend
+
+    monkeypatch.setattr(QualityReference, '_mask_backend', tensor_backend)
+    other = QualityReference(source, argparse.Namespace(compute_backend='cpu'))
+    for name in ('sky_mask', 'star_mask', 'object_mask', 'uncertain_mask'):
+        assert np.mean(getattr(other, name) != getattr(cpu, name)) <= 1e-4, name
+    for first, second in zip(cpu.backgrounds + cpu.sigmas, other.backgrounds + other.sigmas):
+        np.testing.assert_allclose(second, first, rtol=tolerance)
+    assert len(other.tiles) == len(cpu.tiles)
+    assert other.audit()['segmentation']['compute_backend']['name'] == kind
+    assert cpu.audit()['segmentation']['compute_backend']['name'] == 'cpu'
+
+
+@pytest.mark.parametrize('kind', ['cuda', 'mps'])
+@pytest.mark.parametrize('dtype', ['float32', 'float64'])
+def test_tile_statistics_tensor_path_is_exact(kind: str, dtype: str) -> None:
+    """Statistiques des tuiles PyTorch (tenseurs CPU) identiques au bit près à
+    la boucle NumPy : tuiles inégales, écrêtage, effectifs pairs et impairs,
+    tuiles sous 32 échantillons et sans différences admissibles ; float64
+    sur MPS passe par NumPy."""
+    import torch
+    from lib.torch_backend import TorchComputeBackend
+
+    rng = np.random.default_rng(11)
+    plane = (0.1 + rng.normal(0, 0.01, (150, 133))).astype(dtype)
+    plane[rng.random(plane.shape) < 0.02] += 0.5          # valeurs aberrantes à écrêter
+    excluded = rng.random(plane.shape) < 0.3
+    excluded[:50, :45] = True                              # tuile sans échantillon
+    excluded[100:, :50] = rng.random((50, 50)) < 0.995     # tuile sous 32 échantillons
+    excluded[50:100, 60:100] = True
+    excluded[50:100, 60:100:2] = False                     # valeurs sans différence admissible
+    reference = object.__new__(QualityReference)
+    backend = TorchComputeBackend('cpu')
+    backend.name, backend.torch, backend.device = kind, torch, torch.device('cpu')
+    object.__setattr__(reference, 'mask_backend', backend)
+    expected = QualityReference._tile_statistics(plane, excluded, 3, 3)
+    actual = reference._tile_statistics_torch(plane, excluded, 3, 3)
+    assert np.isnan(expected[0][0, 0]) and np.isnan(expected[0][2, 0])
+    for first, second in zip(expected, actual):
+        np.testing.assert_array_equal(second, first)

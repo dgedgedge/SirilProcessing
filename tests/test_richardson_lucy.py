@@ -10,6 +10,7 @@ from astropy.io import fits
 
 from lib.richardson_lucy import (
     RL_FLOOR, RichardsonLucyBackend, channel_sigma, deconvolve_fits, fft_shape,
+    local_background, pixel_sigma, variance_slope,
 )
 
 
@@ -260,3 +261,91 @@ def test_rl_label_names_fractional_doses():
     assert [rl_label(d) for d in (5., 40, .25, 1.5)] == ['it005', 'it040', 'it000p25', 'it001p50']
     # Doses fines distinctes : noms distincts (0,008 et 0,012 donnaient it000p01).
     assert [rl_label(d) for d in (.008, .012, .125)] == ['it000p008', 'it000p012', 'it000p125']
+
+
+def test_pixel_sigma_measures_white_noise_not_structure():
+    """Bruit blanc : σ de pixel ≈ σ du bruit ; un dégradé lisse n'y ajoute rien."""
+    rng = np.random.default_rng(3)
+    ramp = np.linspace(0, 1, 200, dtype='float32')[None].repeat(200, axis=0)
+    noisy = ramp + rng.normal(0, .01, ramp.shape).astype('float32')
+    assert pixel_sigma(noisy) == pytest.approx(.01, rel=.05)
+    assert channel_sigma(noisy) > 10 * pixel_sigma(noisy)
+
+
+def test_local_background_ignores_stars():
+    """Le fond local reste au niveau du fond plat malgré les étoiles."""
+    image, _ = blurred_stars()
+    background = local_background(image, 31)
+    assert background.shape == image.shape
+    assert np.abs(background - .05).max() < .01
+
+
+def test_relative_damping_tolerates_bright_residuals():
+    """Tolérance relative : les étoiles brillantes sont moins corrigées qu'avec le
+    seul plancher de bruit, le fond reste amorti pareil ; k = 0 revient au plancher."""
+    image, psf = blurred_stars(noise=.002)
+    sigma = pixel_sigma(image)
+    background = local_background(image, 4 * psf.shape[0])
+    floor = cpu().deconvolve(image, psf, [10], sigma, 3.)[10]
+    same = cpu().deconvolve(image, psf, [10], sigma, 3., relative=0., background=background)[10]
+    relative = cpu().deconvolve(image, psf, [10], sigma, 3., relative=.2, background=background)[10]
+    np.testing.assert_array_equal(same, floor)
+    assert relative[30, 30] < floor[30, 30]
+    with pytest.raises(ValueError):
+        cpu().deconvolve(image, psf, [10], sigma, 3., relative=.2)
+
+
+def test_gpu_relative_damping_matches_cpu():
+    """Tolérance relative : même résultat sur GPU que sur CPU."""
+    gpu = RichardsonLucyBackend('auto', 10**7)
+    if gpu.name == 'cpu':
+        pytest.skip('Aucun GPU PyTorch disponible')
+    image, psf = blurred_stars(noise=.002)
+    sigma = pixel_sigma(image)
+    background = local_background(image, 4 * psf.shape[0])
+    reference = cpu().deconvolve(image, psf, [10], sigma, 3., relative=.2, background=background)[10]
+    result = gpu.deconvolve(image, psf, [10], sigma, 3., relative=.2, background=background)[10]
+    np.testing.assert_allclose(result, reference, rtol=1e-4, atol=10 * RL_FLOOR)
+
+
+def test_variance_slope_recovers_poisson_gain():
+    """Bruit de Poisson de gain g sur un dégradé : pente ≈ 1/g ; bruit constant : 0."""
+    rng = np.random.default_rng(5)
+    gain = 2000.
+    signal = np.linspace(0, .5, 512, dtype='float64')[None].repeat(512, axis=0) + .05
+    noisy = (rng.poisson(signal * gain) / gain).astype('float32')
+    background = np.full(noisy.shape, .05, dtype='float32')
+    assert variance_slope(noisy, background, 32) == pytest.approx(1 / gain, rel=.15)
+    flat = (signal + rng.normal(0, .01, signal.shape)).astype('float32')
+    assert variance_slope(flat, background, 32) < .1 / gain
+
+
+def test_poisson_damping_matches_on_gpu_and_raises_threshold_on_stars():
+    """Seuil poissonnien : étoiles moins corrigées qu'au seul plancher ; GPU = CPU."""
+    image, psf = blurred_stars(noise=.002)
+    sigma = pixel_sigma(image)
+    background = local_background(image, 4 * psf.shape[0])
+    floor = cpu().deconvolve(image, psf, [10], sigma, 3.)[10]
+    poisson = cpu().deconvolve(image, psf, [10], sigma, 3., background=background, slope=1e-3)[10]
+    assert poisson[30, 30] < floor[30, 30]
+    with pytest.raises(ValueError):
+        cpu().deconvolve(image, psf, [10], sigma, 3., relative=.1, background=background, slope=1e-3)
+    gpu = RichardsonLucyBackend('auto', 10**7)
+    if gpu.name == 'cpu':
+        pytest.skip('Aucun GPU PyTorch disponible')
+    result = gpu.deconvolve(image, psf, [10], sigma, 3., background=background, slope=1e-3)[10]
+    np.testing.assert_allclose(result, poisson, rtol=1e-4, atol=10 * RL_FLOOR)
+
+
+@pytest.mark.parametrize('scale', ['intensity', 'pixel', 'relative', 'poisson'])
+def test_deconvolve_fits_uses_requested_damping_scale(tmp_path, scale):
+    """Chaque échelle choisit son σ et ses paramètres (régression : variable masquée)."""
+    image, psf = blurred_stars(noise=.002)
+    source = tmp_path / 'source.fits'
+    fits.writeto(source, image)
+    run = deconvolve_fits(source, {2: tmp_path / 'out.fits'}, psf, 3., cpu(), scale=scale)
+    expected = channel_sigma(image) if scale == 'intensity' else pixel_sigma(image)
+    assert run['channel_sigma'] == [pytest.approx(expected)]
+    assert run['damping_scale'] == scale
+    assert (run['damping_relative'] is not None) is (scale == 'relative')
+    assert (run['variance_slope'] is not None) is (scale == 'poisson')
