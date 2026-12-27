@@ -1130,6 +1130,45 @@ class StellarRingProcessor(QualityProcessor):
 
     stage_key = 'rings'
     stage_label = 'Qualité — profils radiaux et anneaux stellaires'
+    # Géométries d'anneaux par (rayon, FWHM) : quelques centaines d'étoiles par recherche.
+    _GEOMETRIES = BoundedCache(2048)
+
+    @classmethod
+    def ring_geometry(cls, radius: int, fwhm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Masque du fond, index des anneaux de 1 px complétés par une sentinelle, et effectifs.
+
+        Les anneaux sont les masques ``r <= rr < r + 1`` d'origine, évalués une
+        fois ; la ligne k regroupe les pixels de l'anneau k, puis l'index de la
+        sentinelle (+inf, rangée après eux).
+        """
+        def build() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            yy, xx = np.indices((2*radius + 1, 2*radius + 1))
+            rr = np.hypot(xx - radius, yy - radius)
+            bins = np.arange(max(1, 0.8 * fwhm), radius - 1, 1)
+            members = [np.flatnonzero((rr >= r) & (rr < r + 1)) for r in bins]
+            counts = np.array([len(index) for index in members], dtype=np.intp)
+            gather = np.full((len(members), max(counts, default=0)), rr.size, dtype=np.int32)
+            for row, index in enumerate(members):
+                gather[row, :len(index)] = index
+            return rr >= 2.5 * fwhm, gather, counts
+        return cls._GEOMETRIES.get((radius, float(fwhm)), build)
+
+    @staticmethod
+    def ring_medians(stamp: np.ndarray, gather: np.ndarray, counts: np.ndarray) -> np.ndarray:
+        """``np.median`` de chaque anneau, dans le type de la vignette, en un seul tri.
+
+        Effectif impair : valeur centrale ; pair : moyenne des deux centrales ;
+        un NaN dans l'anneau, ou un anneau vide, donne NaN comme NumPy.
+        """
+        flat = np.append(stamp.ravel(), stamp.dtype.type(np.inf))
+        ordered = np.sort(flat[gather], axis=1)
+        rows = np.arange(len(counts))
+        low = ordered[rows, np.maximum(counts - 1, 0) // 2]
+        high = ordered[rows, np.minimum(counts // 2, ordered.shape[1] - 1)]
+        middle = np.where(counts % 2 == 1, high, (low + high) / 2)
+        # NaN se range après la sentinelle +inf : on le cherche sur toute la ligne.
+        missing = (counts == 0) | np.isnan(ordered).any(axis=1)
+        return np.where(missing, stamp.dtype.type(np.nan), middle).astype(stamp.dtype, copy=False)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Analyse les mêmes plans avant/après et conserve les unités existantes."""
@@ -1153,10 +1192,7 @@ class StellarRingProcessor(QualityProcessor):
                     continue
                 b = before[y - radius : y + radius + 1, x - radius : x + radius + 1]
                 a = after[y - radius : y + radius + 1, x - radius : x + radius + 1]
-                yy, xx = np.indices(b.shape)
-                rr = np.hypot(xx - radius, yy - radius)
-                outer = rr >= 2.5 * pair["fwhm_before_px"]
-                bins = np.arange(max(1, 0.8 * pair["fwhm_before_px"]), radius - 1, 1)
+                outer, gather, counts = self.ring_geometry(radius, pair["fwhm_before_px"])
 
                 def rings(stamp: np.ndarray) -> float:
                     """Mesure le creux ou rebond maximal du profil radial normalisé autour de l’étoile."""
@@ -1168,17 +1204,12 @@ class StellarRingProcessor(QualityProcessor):
                         ),
                         1e-8,
                     )
-                    profile = (
-                        np.array(
-                            [np.median(stamp[(rr >= r) & (rr < r + 1)]) - bg for r in bins]
-                        )
-                        / peak
-                    )
+                    profile = (self.ring_medians(stamp, gather, counts) - bg) / peak
                     dark = max(0.0, -float(profile.min()))
                     bump = max(0.0, float(np.max(profile - np.minimum.accumulate(profile))))
                     return max(dark, bump)
 
-                if np.isfinite(b).all() and outer.sum() >= 12 and len(bins) >= 3:
+                if np.isfinite(b).all() and outer.sum() >= 12 and len(counts) >= 3:
                     rb, ra = rings(b), rings(a)
                     scores.append(
                         dict(

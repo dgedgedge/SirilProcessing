@@ -714,3 +714,36 @@ def test_texture_kept_many_matches_single_star(kind: str) -> None:
     assert expected[3] is None and expected[4] is None and expected[0] is not None
     assert StellarHaloProcessor.texture_kept_many(before, after, stars, backend) == expected
     assert StellarHaloProcessor.texture_kept_many(before, after, stars) == expected
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('radius, fwhm', [(8, 1.3), (12, 3.7), (21, 6.95)])
+def test_ring_medians_match_numpy_masks(dtype: type, radius: int, fwhm: float) -> None:
+    """Médianes groupées des anneaux identiques, bit à bit, à np.median des masques d'origine
+    (effectifs pairs et impairs, valeurs répétées, NaN)."""
+    from lib.quality_processors import StellarRingProcessor
+
+    yy, xx = np.indices((2*radius + 1, 2*radius + 1))
+    rr = np.hypot(xx - radius, yy - radius)
+    bins = np.arange(max(1, 0.8 * fwhm), radius - 1, 1)
+    outer, gather, counts = StellarRingProcessor.ring_geometry(radius, fwhm)
+    np.testing.assert_array_equal(outer, rr >= 2.5 * fwhm)
+    rng = np.random.default_rng(radius)
+    stamp = rng.normal(.1, .01, rr.shape).astype(dtype)
+    stamp[::3, ::4] = stamp[0, 0]
+    for nan in (False, True):
+        if nan:
+            stamp[radius, radius + 3] = np.nan
+        expected = np.array([np.median(stamp[(rr >= r) & (rr < r + 1)]) for r in bins])
+        actual = StellarRingProcessor.ring_medians(stamp, gather, counts)
+        assert actual.dtype == stamp.dtype and expected.dtype == stamp.dtype
+        np.testing.assert_array_equal(actual, expected)
+    # Anneaux centrés : effectifs pairs par symétrie ; groupes impairs et vide construits à la main.
+    groups = [np.arange(5), np.arange(7, 10), np.array([], dtype=int), np.arange(2, 13)]
+    counts = np.array([len(g) for g in groups])
+    gather = np.full((len(groups), counts.max()), stamp.size, dtype=np.int32)
+    for row, group in enumerate(groups):
+        gather[row, :len(group)] = group
+    with np.errstate(invalid='ignore'), pytest.warns(RuntimeWarning):
+        expected = np.array([np.median(stamp.ravel()[g]) for g in groups])
+    np.testing.assert_array_equal(StellarRingProcessor.ring_medians(stamp, gather, counts), expected)
