@@ -68,9 +68,15 @@ class TorchComputeBackend:
                 if self.name == 'mps' and requires_float64:
                     raise RuntimeError('MPS ne prend pas en charge float64 ; précision conservée sur CPU')
                 self.device = self.torch.device(self.name)
-                # Réserves des étapes précédentes : rendues avant la mesure.
-                release_accelerator_memory(engine)
-                self._check_memory()
+                # Réserves des étapes précédentes : rendues avant la mesure. Le
+                # ramasse-miettes (cycles retenant des tableaux GPU), coûteux à
+                # chaque candidat, n'est lancé que si la mémoire manque.
+                release_accelerator_memory(engine, collect=False)
+                try:
+                    self._check_memory()
+                except RuntimeError:
+                    release_accelerator_memory(engine)
+                    self._check_memory()
                 with self.torch.inference_mode():
                     self._preflight()
                 self.reason = f'PyTorch {self.name} preflight succeeded'

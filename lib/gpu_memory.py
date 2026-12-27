@@ -51,7 +51,7 @@ def _free_bytes(meter: str) -> int:
     return int(sys.modules['cupy'].cuda.runtime.memGetInfo()[0])
 
 
-def release_accelerator_memory(stage: str) -> JSONReport:
+def release_accelerator_memory(stage: str, *, collect: bool = True) -> JSONReport:
     """Vide les réserves PyTorch et CuPy inutilisées et journalise l'effet.
 
     Le ramasse-miettes s'exécute d'abord, pour libérer les tableaux GPU que
@@ -64,6 +64,10 @@ def release_accelerator_memory(stage: str) -> JSONReport:
     ----------
     stage : str
         Étape ou moteur qui demande la libération, pour le journal.
+    collect : bool
+        Lance d'abord le ramasse-miettes (environ 50 ms sur un gros tas
+        Python). ``False`` vide seulement les réserves : les précontrôles
+        répétés d'une même étape ne le lancent que si la mémoire manque.
 
     Returns
     -------
@@ -89,7 +93,8 @@ def release_accelerator_memory(stage: str) -> JSONReport:
     cupy = sys.modules.get('cupy')
     meter = _cuda_meter(torch_cuda)
     before = _free_bytes(meter) if meter else None
-    gc.collect()
+    if collect:
+        gc.collect()
     released = []
     if torch_cuda:
         torch.cuda.empty_cache()
