@@ -215,6 +215,11 @@ class QualityReference:
             *self.sigmas,
         ):
             array.setflags(write=False)
+        from lib.quality_processors import BoundedCache
+
+        # Grandeurs dérivées de cette seule référence (plan du signal diffus…),
+        # calculées une fois pour tous les candidats ; partagées par aliased.
+        self.derived = BoundedCache(4)
         self._sealed = True
         logging.info(
             "Sélection du ciel : %.2f %% de pixels ; %d tuiles dans %d quadrants ; "

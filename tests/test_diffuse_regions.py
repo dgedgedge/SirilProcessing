@@ -126,3 +126,36 @@ def test_sampled_metrics_equal_exhaustive_metrics_and_selection_is_fixed(tmp_pat
     repeated = changed.post_process(source, None, argparse.Namespace(quality_max_diffuse_regions=4))
     assert sampled['sampling'] == repeated['sampling']
     np.testing.assert_array_equal(reference.object_mask, mask)
+
+
+def test_diffuse_plan_is_built_once_per_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le plan de l'image avant est calculé une fois par référence et plafond ; les rapports
+    de plusieurs candidats sont identiques à ceux calculés sans cache."""
+    from lib.quality_processors import BoundedCache
+
+    mask = np.zeros((300, 300), dtype=bool)
+    for y, x in ((60, 60), (60, 200), (200, 120)):
+        mask[y:y+20, x:x+24] = True
+    rng = np.random.default_rng(4)
+    before = (.1 + rng.normal(0, .0001, (2, 300, 300))).astype('f4')
+    before[:, mask] += .02
+    fields = dict(
+        data=before, object_mask=mask, star_mask=np.zeros_like(mask),
+        invalid_mask=np.zeros_like(mask), sky_mask=~mask, growth=1,
+        scales=(2, 4), sigmas=np.full_like(before, .0001), tile_size=8,
+        source_sigma=4., flux_loss=.05, enforce_diffuse=False, max_diffuse_regions=4,
+    )
+    cached, plain = SimpleNamespace(**fields, derived=BoundedCache(4)), SimpleNamespace(**fields)
+    calls = []
+    original = DiffuseSignalProcessor._plan
+    monkeypatch.setattr(DiffuseSignalProcessor, '_plan',
+                        staticmethod(lambda *a: calls.append(a[1]) or original(*a)))
+    source, options = tmp_path / 'source.fits', argparse.Namespace(quality_max_diffuse_regions=4)
+    for factor in (.5, .9, 1.0):
+        after = before.copy()
+        after[:, mask] -= .02 * (1 - factor)
+        results = [DiffuseSignalProcessor(QualityContext(source, None, before, after, reference))
+                   ._process(options) for reference in (cached, plain)]
+        assert results[0] == results[1]
+    assert calls.count(4) == 4          # 1 (cache) + 3 (sans cache)
+    assert results[0]['per_region'] and any(entry['status'] != 'UNKNOWN' for entry in results[0]['per_region'])

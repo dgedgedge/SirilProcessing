@@ -202,3 +202,102 @@ def test_memory_budget_before_processing(policy: str, monkeypatch: pytest.Monkey
     backend.required_bytes = 8000
     backend._check_memory()
     assert backend.device_info['torch_version'] == torch.__version__
+
+
+def _field(shape: tuple[int, int] = (240, 300)) -> tuple[np.ndarray, np.ndarray, np.ndarray, list]:
+    """Ciel à 0,1 avec trois taches diffuses, candidat atténué, fenêtres à marge suffisante."""
+    rng = np.random.default_rng(21)
+    yy, xx = np.indices(shape)
+    signal = np.zeros(shape)
+    windows = []
+    for cy, cx in ((60, 70), (80, 220), (170, 150)):
+        signal += .006 * np.exp(-((yy-cy)**2 + (xx-cx)**2) / (2*12.**2))
+        ys, xs = slice(max(0, cy-55), min(shape[0], cy+56)), slice(max(0, cx-55), min(shape[1], cx+56))
+        aperture = np.zeros(shape, dtype=bool)
+        aperture[cy-14:cy+15, cx-14:cx+15] = True
+        windows.append((ys, xs, aperture[ys, xs]))
+    before = (.1 + signal + rng.normal(0, .0001, shape)).astype('f4')
+    after = (before - .3*signal + rng.normal(0, .00002, shape)).astype('f4')
+    return before, after, np.full(shape, .0001, dtype='f4'), windows
+
+
+@pytest.mark.parametrize('kind', ['cuda', 'mps'])
+def test_image_multiscale_matches_window_cpu(kind: str) -> None:
+    """Filtrage en image entière : mêmes décisions et résidus, à la tolérance, que SciPy par fenêtre."""
+    available = torch.cuda.is_available() if kind == 'cuda' else torch.backends.mps.is_available()
+    if not available:
+        pytest.skip(f'PyTorch {kind} indisponible')
+    before, after, sigma, windows = _field()
+    scales = [2, 4, 8, 12.5]
+    gpu = DiffuseFilterBackend(kind, 120*120, image_pixels=before.size)
+    assert gpu.image_mode and gpu.report()['mode'] == 'image'
+    cpu = DiffuseFilterBackend('cpu', 120*120)
+    assert not cpu.image_mode and cpu.report()['mode'] == 'window'
+    requests, expected = [], []
+    for ys, xs, aperture in windows:
+        b, a = before[ys, xs], after[ys, xs]
+        bg_before, bg_after = np.median(b[~aperture]), np.median(a[~aperture])
+        expected.append(cpu.multiscale(b - bg_before, (a - b) - (bg_after - bg_before), aperture,
+                                       sigma[ys, xs], scales, 4., .0001))
+        requests.append((ys, xs, aperture, bg_before, bg_after, .0001))
+    before_copy = before.copy()
+    actual = gpu.image_multiscale(before, after, sigma, requests, scales, 4.)
+    np.testing.assert_array_equal(before, before_copy)
+    assert any(flag for _, flag in expected)
+    for (first, first_flag), (last, last_flag) in zip(expected, actual, strict=True):
+        assert first_flag == last_flag and len(first) == len(last)
+        for one, two in zip(first, last):
+            assert one['scale_px'] == two['scale_px'] and one['significant'] == two['significant']
+            assert two['residual_median'] == pytest.approx(one['residual_median'], rel=3e-5, abs=3e-9)
+    assert gpu.report()['filtered_windows'] == 3 and gpu.report()['filtered_scales'] == 12
+
+
+def test_image_mode_requires_gpu_memory_and_float32(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le mode image entière n'est retenu que sur GPU, si la mémoire suffit, et en float32."""
+    assert not DiffuseFilterBackend('cpu', 100, image_pixels=10**6).image_mode
+    if not torch.cuda.is_available():
+        pytest.skip('PyTorch CUDA indisponible')
+    free = torch.cuda.mem_get_info()[0]
+    assert not DiffuseFilterBackend('cuda', 100, image_pixels=int(free)).image_mode
+    gpu = DiffuseFilterBackend('cuda', 100, image_pixels=100)
+    plane = np.zeros((10, 10))
+    with pytest.raises(ValueError, match='float32'):
+        gpu.image_multiscale(plane, plane, plane, [], [2], 4.)
+
+
+def test_processor_image_mode_matches_cpu(tmp_path: Path) -> None:
+    """Le processeur en mode image entière garde les verdicts CPU ; une marge trop courte
+    garde le mode fenêtre."""
+    if not torch.cuda.is_available():
+        pytest.skip('PyTorch CUDA indisponible')
+    from types import SimpleNamespace
+    from lib.quality_processors import QualityContext
+
+    before, after, sigma, windows = _field()
+    mask = np.zeros(before.shape, dtype=bool)
+    for ys, xs, aperture in windows:
+        mask[ys, xs] |= aperture
+    reports = {}
+    for scales, growth in (((2, 4, 8), 2), ((2.125,), 0)):
+        reference = SimpleNamespace(
+            data=before[None], object_mask=mask, star_mask=np.zeros_like(mask),
+            invalid_mask=np.zeros_like(mask), sky_mask=~mask, growth=growth, scales=scales,
+            sigmas=sigma[None], tile_size=8, source_sigma=4., flux_loss=.05,
+            enforce_diffuse=False, max_diffuse_regions=0,
+        )
+        context = QualityContext(tmp_path / 's.fits', None, before[None], after[None], reference)
+        for backend in ('cpu', 'cuda'):
+            reports[scales, backend] = DiffuseSignalProcessor(context)._process(
+                argparse.Namespace(quality_diffuse_backend=backend, compute_backend='auto'))
+    assert reports[(2, 4, 8), 'cuda']['backend']['mode'] == 'image'
+    assert reports[(2.125,), 'cuda']['backend']['mode'] == 'window'
+    for scales in ((2, 4, 8), (2.125,)):
+        cpu, gpu = reports[scales, 'cpu'], reports[scales, 'cuda']
+        assert cpu['status'] == gpu['status'] and cpu['per_region']
+        for first, last in zip(cpu['per_region'], gpu['per_region'], strict=True):
+            assert {k: v for k, v in first.items() if k != 'multiscale'} == \
+                {k: v for k, v in last.items() if k != 'multiscale'}
+            for one, two in zip(first['multiscale'], last['multiscale'], strict=True):
+                assert one['significant'] == two['significant']
+                assert two['residual_median'] == pytest.approx(one['residual_median'], rel=3e-5, abs=3e-9)
+    assert any(entry['status'] == 'FAIL' for entry in reports[(2, 4, 8), 'cpu']['per_region'])

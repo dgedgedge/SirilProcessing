@@ -589,50 +589,31 @@ class DiffuseSignalProcessor(FluxQualityProcessor):
                 help='Surcharge du moteur des filtres diffus ; sinon compute-backend',
             )
 
-    def _process(self, args: argparse.Namespace) -> JSONReport:
-        """Calcule ce diagnostic sur les données partagées sans modifier les pixels."""
-        reference = self.reference()
-        candidate = self.context.candidate
+    @staticmethod
+    def _plan(reference: QualityReference, maximum: int) -> JSONReport:
+        """Grandeurs du signal diffus propres à l'image avant, communes à tous les candidats.
+
+        Régions retenues, fenêtres, ouvertures et anneaux de ciel, tuiles
+        retenues, et par canal fond, flux et σ avant, ou le verdict UNKNOWN
+        qui ne dépend que d'eux. Mêmes formules et mêmes types que le calcul
+        complet : les résultats sont identiques au bit près.
+        """
         from lib.diffuse_regions import select_diffuse_regions
 
         regions, _ = label(reference.object_mask)
         sizes = np.bincount(regions.ravel())
-        maximum = getattr(args, 'quality_max_diffuse_regions', reference.max_diffuse_regions)
         selected, sampling = select_diffuse_regions(
             find_objects(regions), sizes, regions.shape, maximum,
         )
-        logging.getLogger(__name__).info(
-            'Signal diffus : %d/%d régions, %d classes de taille, plafond %d (0 = exhaustif)',
-            len(selected), sampling['available_regions'], len(sampling['area_strata']), maximum,
-        )
-        from lib.compute_config import ComputeConfig
-        from lib.diffuse_filters import DiffuseFilterBackend
-
-        policy = ComputeConfig.requested(argparse.Namespace(
-            compute_backend=getattr(args, 'compute_backend', getattr(reference, 'noise_compute_backend', 'auto')),
-            quality_diffuse_backend=getattr(args, 'quality_diffuse_backend',
-                                            getattr(reference, 'diffuse_compute_backend', None)),
-        ), 'quality_diffuse_backend')
         margin = int(4 * max(reference.scales)) + 2 * reference.growth + 8
-        maximum_pixels = max((
-            (min(regions.shape[0], region.bounds[0].stop + margin)
-             - max(0, region.bounds[0].start - margin))
-            * (min(regions.shape[1], region.bounds[1].stop + margin)
-               - max(0, region.bounds[1].start - margin)) for region in selected
-        ), default=0)
-        filters = DiffuseFilterBackend(
-            policy, maximum_pixels,
-            requires_float64=any(array.dtype == np.float64 for array in (reference.data, candidate)),
-        ) if selected else None
-        entries = []
+        windows = []
         for region in selected:
             index, bounds = region.identifier, region.bounds
             ys, xs = (
                 slice(max(0, axis.start - margin), min(length, axis.stop + margin))
                 for axis, length in zip(bounds, regions.shape)
             )
-            local_regions = regions[ys, xs]
-            mask = local_regions == index
+            mask = regions[ys, xs] == index
             # Inclure une marge de redistribution ; les étoiles restent exclues.
             aperture = (
                 binary_dilation(mask, iterations=max(8, 2 * reference.growth))
@@ -643,98 +624,150 @@ class DiffuseSignalProcessor(FluxQualityProcessor):
                 binary_dilation(aperture, iterations=reference.growth + 4)
                 & reference.sky_mask[ys, xs]
             )
-            for channel, (before_full, after_full) in enumerate(
-                zip(reference.data, candidate)
-            ):
-                before, after = before_full[ys, xs], after_full[ys, xs]
-                if annulus.sum() < 64:
-                    entries.append(
-                        dict(
-                            criterion(
-                                "UNKNOWN",
-                                "NO_LOCAL_SKY",
-                                sample_count=int(aperture.sum()),
-                            ),
-                            channel=channel,
-                            region=index,
-                        )
-                    )
+            samples = int(aperture.sum())
+            sky = annulus.sum() >= 64
+            tiles = [
+                (y, x)
+                for y in range(0, mask.shape[0], reference.tile_size)
+                for x in range(0, mask.shape[1], reference.tile_size)
+                if aperture[y : y + reference.tile_size, x : x + reference.tile_size].sum() >= 16
+            ] if sky else []
+            channels = []
+            for before_full, sigma_full in zip(reference.data, reference.sigmas):
+                if not sky:
+                    channels.append(dict(reason="NO_LOCAL_SKY"))
                     continue
-                bg_before, bg_after = np.median(before[annulus]), np.median(
-                    after[annulus]
-                )
+                before = before_full[ys, xs]
+                bg_before = np.median(before[annulus])
                 fb = float(np.sum(before[aperture] - bg_before))
+                sigma = float(np.median(sigma_full[ys, xs][annulus]))
+                uncertainty = sigma * np.sqrt(aperture.sum())
+                channels.append(
+                    dict(reason="LOW_DIFFUSE_SNR") if fb <= 10 * uncertainty else
+                    dict(reason=None, bg_before=bg_before, fb=fb, sigma=sigma,
+                         uncertainty=uncertainty)
+                )
+            windows.append(dict(index=index, ys=ys, xs=xs, aperture=aperture,
+                                annulus=annulus, samples=samples, tiles=tiles,
+                                channels=channels))
+        return dict(windows=windows, sampling=sampling,
+                    available=sampling['available_regions'],
+                    maximum_pixels=max((window['aperture'].size for window in windows), default=0))
+
+    def _process(self, args: argparse.Namespace) -> JSONReport:
+        """Calcule ce diagnostic sur les données partagées sans modifier les pixels.
+
+        Le plan de l'image avant (``_plan``) est calculé une fois par
+        référence ; seules les grandeurs du candidat sont mesurées ici.
+        """
+        reference = self.reference()
+        candidate = self.context.candidate
+        maximum = getattr(args, 'quality_max_diffuse_regions', reference.max_diffuse_regions)
+        derived = getattr(reference, 'derived', None)
+        plan = (derived.get(('diffuse_plan', maximum), lambda: self._plan(reference, maximum))
+                if derived is not None else self._plan(reference, maximum))
+        windows = plan['windows']
+        logging.getLogger(__name__).info(
+            'Signal diffus : %d/%d régions, %d classes de taille, plafond %d (0 = exhaustif)',
+            len(windows), plan['available'], len(plan['sampling']['area_strata']), maximum,
+        )
+        from lib.compute_config import ComputeConfig
+        from lib.diffuse_filters import DiffuseFilterBackend
+
+        policy = ComputeConfig.requested(argparse.Namespace(
+            compute_backend=getattr(args, 'compute_backend', getattr(reference, 'noise_compute_backend', 'auto')),
+            quality_diffuse_backend=getattr(args, 'quality_diffuse_backend',
+                                            getattr(reference, 'diffuse_compute_backend', None)),
+        ), 'quality_diffuse_backend')
+        # Mode image entière (GPU) : la marge des fenêtres autour de l'ouverture
+        # doit couvrir le rayon de chaque noyau, comme int(4σ + 0,5) du filtre.
+        covered = (int(4 * max(reference.scales)) + min(2 * reference.growth, 8)
+                   >= max(int(4 * float(scale) + .5) for scale in reference.scales))
+        float32 = all(array.dtype == np.float32
+                      for array in (reference.data, candidate, *reference.sigmas))
+        filters = DiffuseFilterBackend(
+            policy, plan['maximum_pixels'],
+            requires_float64=any(array.dtype == np.float64 for array in (reference.data, candidate)),
+            image_pixels=int(reference.data[0].size) if covered and float32 else 0,
+        ) if windows else None
+        size = reference.tile_size
+        entries: list[JSONReport] = []
+        deferred: dict[int, list[tuple[int, tuple[slice, slice, np.ndarray, float, float, float]]]] = {}
+
+        def finish(entry: JSONReport, scale_results: list[JSONReport], corroborated: bool) -> JSONReport:
+            """Complète une mesure de flux par ses filtres multiéchelles."""
+            measured = entry.pop('_pending')
+            lost = measured['relative_change'] < -reference.flux_loss and measured['significant'] and corroborated
+            return dict(
+                criterion(
+                    "FAIL" if lost else "PASS" if entry['block_interval'] is not None else "UNKNOWN",
+                    "CORROBORATED_DIFFUSE_LOSS" if lost else "NO_CONFIRMED_DIFFUSE_LOSS",
+                    value=measured['relative_change'],
+                    threshold=-reference.flux_loss,
+                    uncertainty=float(measured['uncertainty'] / entry['flux_before']),
+                    sample_count=measured['samples'],
+                ),
+                channel=entry['channel'],
+                region=entry['region'],
+                flux_before=entry['flux_before'],
+                flux_after=entry['flux_after'],
+                unit="normalized_pixel_sum",
+                block_interval=entry['block_interval'],
+                multiscale=scale_results,
+            )
+        for window in windows:
+            index, ys, xs = window['index'], window['ys'], window['xs']
+            aperture, annulus, samples = window['aperture'], window['annulus'], window['samples']
+            for channel, (before_full, after_full, measured) in enumerate(
+                zip(reference.data, candidate, window['channels'])
+            ):
+                if measured['reason'] is not None:
+                    entries.append(dict(
+                        criterion("UNKNOWN", measured['reason'], sample_count=samples),
+                        channel=channel, region=index,
+                    ))
+                    continue
+                before, after = before_full[ys, xs], after_full[ys, xs]
+                bg_before, fb = measured['bg_before'], measured['fb']
+                sigma, uncertainty = measured['sigma'], measured['uncertainty']
+                bg_after = np.median(after[annulus])
                 fa = float(np.sum(after[aperture] - bg_after))
                 difference = (after - before) - (bg_after - bg_before)
-                blocks = []
-                for y in range(0, mask.shape[0], reference.tile_size):
-                    for x in range(0, mask.shape[1], reference.tile_size):
-                        tile = aperture[y : y + reference.tile_size, x : x + reference.tile_size]
-                        if tile.sum() >= 16:
-                            blocks.append(
-                                float(
-                                    np.sum(
-                                        difference[
-                                            y : y + reference.tile_size,
-                                            x : x + reference.tile_size,
-                                        ][tile]
-                                    )
-                                )
-                            )
+                blocks = [
+                    float(np.sum(difference[y : y + size, x : x + size][aperture[y : y + size, x : x + size]]))
+                    for y, x in window['tiles']
+                ]
                 ci = (
                     bootstrap_mean_interval(np.array(blocks))
                     if len(blocks) >= 4
                     else None
                 )
-                sigma = float(np.median(reference.sigmas[channel][ys, xs][annulus]))
-                uncertainty = sigma * np.sqrt(aperture.sum())
-                if fb <= 10 * uncertainty:
-                    entries.append(
-                        dict(
-                            criterion(
-                                "UNKNOWN",
-                                "LOW_DIFFUSE_SNR",
-                                sample_count=int(aperture.sum()),
-                            ),
-                            channel=channel,
-                            region=index,
-                        )
-                    )
-                    continue
                 relative_change = (fa - fb) / fb
-                scale_results, corroborated = filters.multiscale(
-                    before - bg_before, difference, aperture, reference.sigmas[channel][ys, xs],
-                    reference.scales, reference.source_sigma, sigma,
-                )
                 significant = (
                     ci is not None
                     and (ci[0] > 0 or ci[1] < 0)
                     and abs(fb - fa) > 3 * uncertainty
                 )
-                lost = relative_change < -reference.flux_loss and significant and corroborated
-                entries.append(
-                    dict(
-                        criterion(
-                            "FAIL" if lost else "PASS" if ci is not None else "UNKNOWN",
-                            (
-                                "CORROBORATED_DIFFUSE_LOSS"
-                                if lost
-                                else "NO_CONFIRMED_DIFFUSE_LOSS"
-                            ),
-                            value=relative_change,
-                            threshold=-reference.flux_loss,
-                            uncertainty=float(uncertainty / fb),
-                            sample_count=int(aperture.sum()),
-                        ),
-                        channel=channel,
-                        region=index,
-                        flux_before=fb,
-                        flux_after=fa,
-                        unit="normalized_pixel_sum",
-                        block_interval=ci,
-                        multiscale=scale_results,
-                    )
-                )
+                entry = dict(channel=channel, region=index, flux_before=fb, flux_after=fa,
+                             block_interval=ci, _pending=dict(
+                                 relative_change=relative_change, significant=significant,
+                                 uncertainty=uncertainty, samples=samples))
+                if filters.image_mode:
+                    deferred.setdefault(channel, []).append(
+                        (len(entries), (ys, xs, aperture, bg_before, bg_after, sigma)))
+                    entries.append(entry)
+                    continue
+                entries.append(finish(entry, *filters.multiscale(
+                    before - bg_before, difference, aperture, reference.sigmas[channel][ys, xs],
+                    reference.scales, reference.source_sigma, sigma,
+                )))
+        for channel, items in deferred.items():
+            measured = filters.image_multiscale(
+                reference.data[channel], candidate[channel], reference.sigmas[channel],
+                [request for _, request in items], reference.scales, reference.source_sigma,
+            )
+            for (slot, _), (scale_results, corroborated) in zip(items, measured, strict=True):
+                entries[slot] = finish(entries[slot], scale_results, corroborated)
         status = (
             "FAIL"
             if any(item["status"] == "FAIL" for item in entries)
@@ -749,7 +782,7 @@ class DiffuseSignalProcessor(FluxQualityProcessor):
             reason="NO_DETECTED_DIFFUSE_OBJECT" if not entries else "DIFFUSE_AUDIT",
             blocking=reference.enforce_diffuse,
             per_region=entries,
-            sampling=sampling,
+            sampling=deepcopy(plan['sampling']),
             backend=filters.report() if filters is not None else {'name': 'not_used', 'reason': 'No diffuse region'},
         )
 
