@@ -721,7 +721,7 @@ def test_texture_kept_many_matches_single_star(kind: str) -> None:
 def test_ring_medians_match_numpy_masks(dtype: type, radius: int, fwhm: float) -> None:
     """Médianes groupées des anneaux identiques, bit à bit, à np.median des masques d'origine
     (effectifs pairs et impairs, valeurs répétées, NaN)."""
-    from lib.quality_processors import StellarRingProcessor
+    from lib.quality_processors import StellarRingProcessor, ring_medians
 
     yy, xx = np.indices((2*radius + 1, 2*radius + 1))
     rr = np.hypot(xx - radius, yy - radius)
@@ -735,7 +735,7 @@ def test_ring_medians_match_numpy_masks(dtype: type, radius: int, fwhm: float) -
         if nan:
             stamp[radius, radius + 3] = np.nan
         expected = np.array([np.median(stamp[(rr >= r) & (rr < r + 1)]) for r in bins])
-        actual = StellarRingProcessor.ring_medians(stamp, gather, counts)
+        actual = ring_medians(stamp, gather, counts)
         assert actual.dtype == stamp.dtype and expected.dtype == stamp.dtype
         np.testing.assert_array_equal(actual, expected)
     # Anneaux centrés : effectifs pairs par symétrie ; groupes impairs et vide construits à la main.
@@ -746,4 +746,4 @@ def test_ring_medians_match_numpy_masks(dtype: type, radius: int, fwhm: float) -
         gather[row, :len(group)] = group
     with np.errstate(invalid='ignore'), pytest.warns(RuntimeWarning):
         expected = np.array([np.median(stamp.ravel()[g]) for g in groups])
-    np.testing.assert_array_equal(StellarRingProcessor.ring_medians(stamp, gather, counts), expected)
+    np.testing.assert_array_equal(ring_medians(stamp, gather, counts), expected)

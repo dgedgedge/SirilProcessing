@@ -1125,6 +1125,38 @@ class LegacyNoiseProcessor(QualityProcessor):
 
 
 
+def ring_rows(masks: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Index aplatis des pixels de chaque masque, une ligne par masque, et effectifs.
+
+    Les lignes sont complétées par l'index ``size`` d'une sentinelle (+inf,
+    rangée après les pixels) ; ``ring_medians`` en tire les médianes.
+    """
+    members = [np.flatnonzero(mask) for mask in masks]
+    counts = np.array([len(index) for index in members], dtype=np.intp)
+    size = masks[0].size if len(masks) else 0
+    gather = np.full((len(members), max(counts, default=0)), size, dtype=np.int32)
+    for row, index in enumerate(members):
+        gather[row, :len(index)] = index
+    return gather, counts
+
+
+def ring_medians(stamp: np.ndarray, gather: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """``np.median`` de chaque ligne de ``ring_rows``, dans le type de la vignette, en un seul tri.
+
+    Effectif impair : valeur centrale ; pair : moyenne des deux centrales ;
+    un NaN dans l'anneau, ou un anneau vide, donne NaN comme NumPy.
+    """
+    flat = np.append(stamp.ravel(), stamp.dtype.type(np.inf))
+    ordered = np.sort(flat[gather], axis=1)
+    rows = np.arange(len(counts))
+    low = ordered[rows, np.maximum(counts - 1, 0) // 2]
+    high = ordered[rows, np.minimum(counts // 2, ordered.shape[1] - 1)]
+    middle = np.where(counts % 2 == 1, high, (low + high) / 2)
+    # NaN se range après la sentinelle +inf : on le cherche sur toute la ligne.
+    missing = (counts == 0) | np.isnan(ordered).any(axis=1)
+    return np.where(missing, stamp.dtype.type(np.nan), middle).astype(stamp.dtype, copy=False)
+
+
 class StellarRingProcessor(QualityProcessor):
     """Qualité — profils radiaux et anneaux stellaires, sans dépendre des autres mesures de qualité."""
 
@@ -1145,30 +1177,9 @@ class StellarRingProcessor(QualityProcessor):
             yy, xx = np.indices((2*radius + 1, 2*radius + 1))
             rr = np.hypot(xx - radius, yy - radius)
             bins = np.arange(max(1, 0.8 * fwhm), radius - 1, 1)
-            members = [np.flatnonzero((rr >= r) & (rr < r + 1)) for r in bins]
-            counts = np.array([len(index) for index in members], dtype=np.intp)
-            gather = np.full((len(members), max(counts, default=0)), rr.size, dtype=np.int32)
-            for row, index in enumerate(members):
-                gather[row, :len(index)] = index
+            gather, counts = ring_rows([(rr >= r) & (rr < r + 1) for r in bins])
             return rr >= 2.5 * fwhm, gather, counts
         return cls._GEOMETRIES.get((radius, float(fwhm)), build)
-
-    @staticmethod
-    def ring_medians(stamp: np.ndarray, gather: np.ndarray, counts: np.ndarray) -> np.ndarray:
-        """``np.median`` de chaque anneau, dans le type de la vignette, en un seul tri.
-
-        Effectif impair : valeur centrale ; pair : moyenne des deux centrales ;
-        un NaN dans l'anneau, ou un anneau vide, donne NaN comme NumPy.
-        """
-        flat = np.append(stamp.ravel(), stamp.dtype.type(np.inf))
-        ordered = np.sort(flat[gather], axis=1)
-        rows = np.arange(len(counts))
-        low = ordered[rows, np.maximum(counts - 1, 0) // 2]
-        high = ordered[rows, np.minimum(counts // 2, ordered.shape[1] - 1)]
-        middle = np.where(counts % 2 == 1, high, (low + high) / 2)
-        # NaN se range après la sentinelle +inf : on le cherche sur toute la ligne.
-        missing = (counts == 0) | np.isnan(ordered).any(axis=1)
-        return np.where(missing, stamp.dtype.type(np.nan), middle).astype(stamp.dtype, copy=False)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Analyse les mêmes plans avant/après et conserve les unités existantes."""
@@ -1204,7 +1215,7 @@ class StellarRingProcessor(QualityProcessor):
                         ),
                         1e-8,
                     )
-                    profile = (self.ring_medians(stamp, gather, counts) - bg) / peak
+                    profile = (ring_medians(stamp, gather, counts) - bg) / peak
                     dark = max(0.0, -float(profile.min()))
                     bump = max(0.0, float(np.max(profile - np.minimum.accumulate(profile))))
                     return max(dark, bump)
@@ -1303,6 +1314,27 @@ class StellarHaloProcessor(QualityProcessor):
     FLAT_RING_FWHM = (1.3, 3.0)
     FLAT_TEXTURE_KEPT = 0.5
 
+    # Géométries des profils par (rayon, décalage sous-pixel, FWHM) : les mêmes
+    # étoiles reviennent à chaque candidat d'une recherche.
+    _GEOMETRIES = BoundedCache(2048)
+
+    @classmethod
+    def profile_geometry(
+        cls, radius: int, dx: float, dy: float, fwhm: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Anneau lointain, cœur, bords des anneaux de 1 px et leurs index (``ring_rows``).
+
+        Les masques sont ceux d'origine, évalués une fois par géométrie.
+        """
+        def build() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
+            yy, xx = np.indices((2*radius + 1, 2*radius + 1))
+            rr = np.hypot(xx - dx - radius, yy - dy - radius)
+            edges = np.arange(cls.HALO_INNER_FWHM * fwhm, cls.HALO_OUTER_FWHM * fwhm, 1.0)
+            gather, counts = ring_rows([(rr >= r) & (rr < r + 1) for r in edges])
+            return ((rr >= far_lo) & (rr < far_hi), rr < max(1.0, .5 * fwhm), edges, gather, counts)
+        return cls._GEOMETRIES.get((radius, float(dx), float(dy), float(fwhm)), build)
+
     @classmethod
     def star_profiles(
         cls, before: np.ndarray, after: np.ndarray, x: float, y: float, fwhm: float,
@@ -1339,22 +1371,18 @@ class StellarHaloProcessor(QualityProcessor):
         b, a = before[window], after[window]
         if not (np.isfinite(b).all() and np.isfinite(a).all()):
             return None
-        yy, xx = np.indices(b.shape)
-        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
-        far = (rr >= far_lo) & (rr < far_hi)
+        far, core, edges, gather, counts = cls.profile_geometry(radius, x - cx, y - cy, fwhm)
         if far.sum() < cls.HALO_MIN_FAR_PIXELS:
             return None
         sky_b, sky_a = float(np.median(b[far])), float(np.median(a[far]))
         sigma = 1.4826 * float(np.median(np.abs(b[far] - sky_b)))
         if not np.isfinite(sigma) or sigma <= 0:
             return None
-        peak = (float(b[rr < max(1.0, .5 * fwhm)].max()) - sky_b) / sigma
+        peak = (float(b[core].max()) - sky_b) / sigma
         if peak < cls.HALO_MIN_PEAK_SIGMA:
             return None
-        edges = np.arange(cls.HALO_INNER_FWHM * fwhm, cls.HALO_OUTER_FWHM * fwhm, 1.0)
-        rings = [(rr >= r) & (rr < r + 1) for r in edges]
-        profile_b = np.array([np.median(b[ring]) for ring in rings]) - sky_b
-        profile_a = np.array([np.median(a[ring]) for ring in rings]) - sky_a
+        profile_b = ring_medians(b, gather, counts) - sky_b
+        profile_a = ring_medians(a, gather, counts) - sky_a
         depth_b = min(0.0, float(profile_b.min())) / sigma
         depth_a = min(0.0, float(profile_a.min())) / sigma
         outer = edges >= cls.BRIGHT_RING_INNER_FWHM * fwhm
