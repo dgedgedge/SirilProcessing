@@ -17,6 +17,7 @@ import json
 import logging
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.ndimage import (
@@ -31,6 +32,14 @@ from lib.restoration_quality import (
     criterion, robust_sigma,
 )
 from lib.type_defs import ConfigValue, JSONReport
+
+if TYPE_CHECKING:
+    from lib.torch_backend import TorchComputeBackend
+
+
+def quality_backend(context: QualityContext) -> TorchComputeBackend | None:
+    """Moteur des masques de la référence du contexte (filtres GPU), sinon None (SciPy)."""
+    return getattr(context.reference, 'mask_backend', None)
 
 
 @dataclass(frozen=True)
@@ -1084,6 +1093,7 @@ class LegacyNoiseProcessor(QualityProcessor):
         channels = []
         original, changed = self.context.before, self.context.candidate
         pairs, top_down = self.context.pairs, self.context.top_down
+        backend = quality_backend(self.context)
         for before, after in zip(original, changed):
             finite = np.isfinite(before)
             if not finite.any():
@@ -1092,14 +1102,18 @@ class LegacyNoiseProcessor(QualityProcessor):
             mask = finite & (before <= np.percentile(before[finite], 40))
             mask[:2] = mask[-2:] = False
             mask[:, :2] = mask[:, -2:] = False
+            # Filtre médian 3×3 des deux plans d'un coup (moteur des masques).
+            filtered = (backend.median_filter(np.stack((before, after)), 3)
+                        if backend is not None and before.dtype == after.dtype
+                        else [median_filter(before, size=3), median_filter(after, size=3)])
 
-            def noise(plane: np.ndarray) -> float:
+            def noise(plane: np.ndarray, smooth: np.ndarray) -> float:
                 """Estime le bruit par MAD du résidu au filtre médian sur le masque de ciel fixe."""
-                high = plane - median_filter(plane, size=3)
+                high = plane - smooth
                 values = high[mask]
                 return float(1.4826 * np.median(abs(values - np.median(values))))
 
-            nb, na = noise(before), noise(after)
+            nb, na = noise(before, filtered[0]), noise(after, filtered[1])
             ratio = na / max(nb, np.finfo(np.float32).eps)
             if mask.sum() < 100 and getattr(args, 'quality_mode', 'reliable') == 'legacy':
                 raise ValueError(
@@ -1332,28 +1346,58 @@ class StellarHaloProcessor(QualityProcessor):
         dans l'anneau rapporté à l'anneau lointain HALO_FAR_FWHM de la même
         image ; puis après sur avant. None au bord, ou sans grain mesurable.
         """
-        far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
-        radius = int(np.ceil(far_hi))
-        cx, cy = int(round(x)), int(round(y))
-        if (not np.isfinite(fwhm) or fwhm <= 0 or min(cx, cy) < radius
-                or cx + radius >= before.shape[1] or cy + radius >= before.shape[0]):
-            return None
-        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
-        yy, xx = np.indices((2 * radius + 1, 2 * radius + 1))
-        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
-        ring = (rr >= cls.FLAT_RING_FWHM[0] * fwhm) & (rr <= cls.FLAT_RING_FWHM[1] * fwhm)
-        far = (rr >= far_lo) & (rr < far_hi)
-        size = max(3, 2 * int(round(fwhm / 2)) + 1)
-        grains = []
-        for plane in (before[window], after[window]):
-            if not np.isfinite(plane).all():
-                return None
-            hp = plane - median_filter(plane, size=size, mode='nearest')
-            inner, outer = robust_sigma(hp[ring]), robust_sigma(hp[far])
-            if not (np.isfinite(inner) and np.isfinite(outer)) or outer <= 0:
-                return None
-            grains.append(inner / outer)
-        return grains[1] / grains[0] if grains[0] > 0 else None
+        return cls.texture_kept_many(before, after, [(x, y, fwhm)])[0]
+
+    @classmethod
+    def texture_kept_many(
+        cls, before: np.ndarray, after: np.ndarray,
+        stars: Sequence[tuple[float, float, float]],
+        backend: TorchComputeBackend | None = None,
+    ) -> list[float | None]:
+        """texture_kept de plusieurs étoiles (x, y, FWHM), mêmes résultats.
+
+        Les fenêtres de même forme et de même taille de filtre sont filtrées
+        ensemble par ``backend.median_filter`` (identique à SciPy) ; sans
+        moteur, une à une par SciPy.
+        """
+        results: list[float | None] = [None] * len(stars)
+        groups: dict[tuple[int, int], list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
+        for index, (x, y, fwhm) in enumerate(stars):
+            if not np.isfinite(fwhm) or fwhm <= 0:
+                continue
+            far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
+            radius = int(np.ceil(far_hi))
+            cx, cy = int(round(x)), int(round(y))
+            if (min(cx, cy) < radius or cx + radius >= before.shape[1]
+                    or cy + radius >= before.shape[0]):
+                continue
+            window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
+            b, a = before[window], after[window]
+            if not (np.isfinite(b).all() and np.isfinite(a).all()):
+                continue
+            yy, xx = np.indices((2 * radius + 1, 2 * radius + 1))
+            rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
+            ring = (rr >= cls.FLAT_RING_FWHM[0] * fwhm) & (rr <= cls.FLAT_RING_FWHM[1] * fwhm)
+            far = (rr >= far_lo) & (rr < far_hi)
+            size = max(3, 2 * int(round(fwhm / 2)) + 1)
+            groups.setdefault((radius, size), []).append((index, ring, far, b, a))
+        for (_, size), members in groups.items():
+            planes = [plane for _, _, _, b, a in members for plane in (b, a)]
+            if backend is not None and len({p.dtype for p in planes}) == 1:
+                filtered = backend.median_filter(np.stack(planes), size, 'nearest')
+            else:
+                filtered = [median_filter(p, size=size, mode='nearest') for p in planes]
+            for k, (index, ring, far, b, a) in enumerate(members):
+                grains = []
+                for plane, smooth in ((b, filtered[2 * k]), (a, filtered[2 * k + 1])):
+                    hp = plane - smooth
+                    inner, outer = robust_sigma(hp[ring]), robust_sigma(hp[far])
+                    if not (np.isfinite(inner) and np.isfinite(outer)) or outer <= 0:
+                        break
+                    grains.append(inner / outer)
+                if len(grains) == 2:
+                    results[index] = grains[1] / grains[0] if grains[0] > 0 else None
+        return results
 
     @staticmethod
     def _rebound(profile: np.ndarray) -> float:
@@ -1384,10 +1428,13 @@ class StellarHaloProcessor(QualityProcessor):
                         :self.MIN_BRIGHT_STARS]
             bright = [s['bright_added_sigma'] for s in bright_stars]
             rebound = [s['rebound_added_sigma'] for s in bright_stars]
-            # Grain mesuré sur le seul quart brillant : deux filtres médians par étoile.
-            for star in bright_stars:
-                star['texture_kept'] = self.texture_kept(
-                    before, after, *positions[star['reference_id']])
+            # Grain mesuré sur le seul quart brillant : deux filtres médians par
+            # étoile, groupés sur le moteur des masques.
+            textures = self.texture_kept_many(
+                before, after, [positions[s['reference_id']] for s in bright_stars],
+                quality_backend(self.context))
+            for star, texture in zip(bright_stars, textures):
+                star['texture_kept'] = texture
             kept = [s['texture_kept'] for s in bright_stars if s['texture_kept'] is not None]
             top = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.BRIGHTEST_STARS]
             brightest = [s['bright_added_sigma'] for s in top]
@@ -1759,14 +1806,17 @@ class ArtifactQualityProcessor(QualityProcessor):
         from lib.restoration_quality import reference_for
 
         # Contrôles de natures différentes, indépendants : exécutés simultanément.
-        calls: list[tuple[type[QualityProcessor], QualityContext | None]] = [
-            (LegacyNoiseProcessor, None), (StellarRingProcessor, None),
-            (StellarHaloProcessor, None), (ChromaticFringeProcessor, None),
-            (StellarGhostProcessor, None),
-        ]
         reliable = getattr(args, 'quality_mode', 'reliable') != 'legacy'
+        reference = reference_for(self.context.source, args) if reliable else None
+        # Les contrôles sur l'original n'empruntent à la référence que son
+        # moteur de filtres (quality_backend) : leurs plans restent l'original.
+        direct = replace(self.context, reference=reference) if reliable else None
+        calls: list[tuple[type[QualityProcessor], QualityContext | None]] = [
+            (LegacyNoiseProcessor, direct), (StellarRingProcessor, direct),
+            (StellarHaloProcessor, direct), (ChromaticFringeProcessor, direct),
+            (StellarGhostProcessor, direct),
+        ]
         if reliable:
-            reference = reference_for(self.context.source, args)
             calls.append((ReferenceEvaluationProcessor,
                           replace(self.context, before=reference.data, reference=reference)))
         noise, rings, halos, fringes, ghosts, *reference_reports = self.children(args, calls)

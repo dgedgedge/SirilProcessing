@@ -291,3 +291,32 @@ def test_plane_gaussian_mps_refuses_float64() -> None:
         backend.plane_gaussian(plane, 1., exact=True)
     with pytest.raises(ValueError, match='float32'):
         backend.plane_gaussian(plane.astype(np.float64), 1.)
+
+
+@pytest.mark.parametrize('kind', ['cuda', 'mps'])
+@pytest.mark.parametrize('mode', ['reflect', 'nearest'])
+@pytest.mark.parametrize('size', [3, 5])
+def test_median_filter_matches_scipy_bitwise(
+    kind: str, mode: str, size: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Filtre médian par tri : identique à SciPy, plan seul ou pile, découpé
+    en tranches de lignes ; taille paire, NaN, float64 sur MPS : SciPy."""
+    from scipy.ndimage import median_filter
+
+    rng = np.random.default_rng(7)
+    stack = rng.random((3, 23, 17)).astype(np.float32)
+    backend = tensor_backend(kind)
+    monkeypatch.setattr(TorchComputeBackend, 'MEDIAN_CHUNK_BYTES', 1)   # une ligne par tranche
+    expected = np.stack([median_filter(p, size=size, mode=mode) for p in stack])
+    np.testing.assert_array_equal(backend.median_filter(stack, size, mode), expected)
+    np.testing.assert_array_equal(backend.median_filter(stack[0], size, mode), expected[0])
+    double = stack.astype(np.float64)
+    np.testing.assert_array_equal(backend.median_filter(double, size, mode),
+                                  np.stack([median_filter(p, size=size, mode=mode) for p in double]))
+    holed = stack.copy()
+    holed[0, 3, 4] = np.nan
+    np.testing.assert_array_equal(
+        backend.median_filter(holed, size, mode),
+        np.stack([median_filter(p, size=size, mode=mode) for p in holed]))
+    np.testing.assert_array_equal(backend.median_filter(stack, 4, mode),
+                                  np.stack([median_filter(p, size=4, mode=mode) for p in stack]))

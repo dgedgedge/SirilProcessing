@@ -204,6 +204,58 @@ class TorchComputeBackend:
                     del padded
             return tensor[0, 0].cpu().numpy()
 
+    # Mémoire visée par tranche du filtre médian (fenêtres dépliées et tri).
+    MEDIAN_CHUNK_BYTES = 256 << 20
+
+    def median_filter(self, planes: np.ndarray, size: int, mode: str = 'reflect') -> np.ndarray:
+        """Filtre médian carré identique, au bit près, à scipy.ndimage.median_filter.
+
+        ``planes`` : un plan 2D ou une pile (plans, hauteur, largeur) filtrée
+        plan par plan. Taille impaire, bords reflect (demi-échantillon) ou
+        nearest. La médiane d'un nombre impair de valeurs est une valeur du
+        plan, prise par tri : aucun arrondi, donc exact aussi en float32 sur
+        MPS. Les fenêtres sont dépliées par tranches de lignes
+        (MEDIAN_CHUNK_BYTES). CPU, taille paire, autre bord, type non flottant,
+        valeur non finie ou float64 sur MPS : SciPy.
+        """
+        from scipy.ndimage import median_filter
+
+        single = planes.ndim == 2
+        stack = planes[None] if single else planes
+        if (self.name == 'cpu' or size % 2 == 0 or mode not in ('reflect', 'nearest')
+                or stack.dtype not in (np.float32, np.float64)
+                or (self.name == 'mps' and stack.dtype == np.float64)
+                or not np.isfinite(stack).all()):
+            result = np.stack([median_filter(plane, size=size, mode=mode) for plane in stack])
+            return result[0] if single else result
+        torch = self.torch
+        radius = size // 2
+        count, height, width = stack.shape
+
+        def indices(length: int) -> torch.Tensor:
+            """Indices étendus de la marge, selon le bord de SciPy."""
+            positions = torch.arange(-radius, length + radius, device=self.device)
+            if mode == 'nearest':
+                return positions.clamp(0, length - 1)
+            positions = positions.remainder(2 * length)
+            return torch.where(positions < length, positions, 2 * length - 1 - positions)
+
+        with torch.inference_mode():
+            tensor = torch.as_tensor(np.ascontiguousarray(stack), device=self.device)
+            padded = tensor.index_select(1, indices(height)).index_select(2, indices(width))
+            # Tri : valeurs et indices int64 de chaque fenêtre dépliée.
+            per_row = max(1, count * width * size * size * (2 * stack.itemsize + 8))
+            rows = max(1, self.MEDIAN_CHUNK_BYTES // per_row)
+            output = torch.empty_like(tensor)
+            middle = size * size // 2
+            for start in range(0, height, rows):
+                stop = min(height, start + rows)
+                windows = padded[:, start:stop + 2 * radius].unfold(1, size, 1).unfold(2, size, 1)
+                windows = windows.reshape(count, stop - start, width, size * size)
+                output[:, start:stop] = windows.sort(dim=-1).values[..., middle]
+            result = output.cpu().numpy()
+        return result[0] if single else result
+
     def _torch_median(self, values: torch.Tensor) -> float:
         """Reproduit NumPy pour un effectif pair, impair ou contenant NaN."""
         ordered = values.sort().values

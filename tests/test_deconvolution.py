@@ -1061,6 +1061,82 @@ def test_dering_detects_plateau_saturation_from_image(tmp_path):
     assert np.allclose(fits.getdata(candidate)[rr <= 12], before[rr <= 12], atol=1e-7)
 
 
+@pytest.mark.parametrize('roworder', [None, 'TOP-DOWN'])
+def test_dering_plan_reused_matches_direct_dering(tmp_path, roworder):
+    """Un plan calculé une fois sur la source, appliqué à deux candidats,
+    donne les mêmes pixels et le même rapport que dering_dark_halos sur
+    chacun ; étoile saturée et orientation comprises. Un plan d'une autre
+    orientation que le candidat est refusé."""
+    import shutil
+    from lib.deconvolution import apply_dering, dering_dark_halos, dering_plan
+    source, candidate, stars, before, after, rr = dering_case(tmp_path, roworder=roworder)
+    stars.append(dict(id=2, layer=0, x=30.5, y=40.5, fwhm=3.0, fwhm_x=3., fwhm_y=3.,
+                      saturated=True))
+    plan = dering_plan(source, stars, roworder == 'TOP-DOWN')
+    for index, factor in enumerate((1., .9)):
+        direct, planned = tmp_path / f'direct{index}.fit', tmp_path / f'plan{index}.fit'
+        data = (fits.getdata(candidate) * factor).astype('float32')
+        for path in (direct, planned):
+            fits.writeto(path, data, fits.getheader(candidate))
+        expected = dering_dark_halos(source, direct, stars)
+        assert apply_dering(plan, planned) == expected
+        np.testing.assert_array_equal(fits.getdata(planned), fits.getdata(direct))
+    assert expected['saturated_count'] == 1 and expected['star_count'] == 2
+    other = tmp_path / 'other.fit'
+    shutil.copyfile(candidate, other)
+    with pytest.raises(ValueError, match='orientation'):
+        apply_dering(dering_plan(source, stars, roworder != 'TOP-DOWN'), other)
+
+
+def test_execution_builds_one_dering_plan_per_source(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Les essais d'une même source partagent un plan de relèvement ; une
+    autre source, ou la même réécrite, en recalcule un."""
+    import os
+    import lib.deconvolution as module
+
+    image, _, _ = simulated_siril
+    source, candidate, stars, *_ = dering_case(tmp_path)
+    catalog = tmp_path / 'stars.tsv'
+    catalog.write_text('x')
+    monkeypatch.setattr(module, 'read_star_catalog', lambda *a, **k: (stars, []))
+    built = []
+    plan = module.dering_plan
+
+    def counted(*args, **kwargs):
+        built.append(args[0])
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(module, 'dering_plan', counted)
+    execution = module._DeconvolutionExecution(image, tmp_path / 'r.json', arguments())
+    for _ in range(3):
+        execution._dering(source, catalog, candidate)
+    assert built == [source]
+    fits.writeto(source, fits.getdata(source), fits.getheader(source), overwrite=True)
+    os.utime(source, ns=(1, 1))
+    execution._dering(source, catalog, candidate)
+    assert built == [source, source]
+
+
+def test_deconvolution_report_is_written_only_at_the_end(
+    tmp_path: Path, simulated_siril: tuple[Path, Mock, Mock],
+) -> None:
+    """Les sauvegardes intermédiaires de l'audit n'écrivent rien ; la
+    sauvegarde finale écrit l'état complet."""
+    import lib.deconvolution as module
+
+    image, _, _ = simulated_siril
+    report = tmp_path / 'r.json'
+    execution = module._DeconvolutionExecution(image, report, arguments())
+    report.unlink(missing_ok=True)
+    execution._save_report()
+    assert not report.exists()
+    execution.result['marker'] = 1
+    execution._save_report(final=True)
+    assert json.loads(report.read_text())['marker'] == 1
+
+
 NO_STARS = 'findstar vide'
 
 

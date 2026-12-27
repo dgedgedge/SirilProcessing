@@ -15,6 +15,7 @@ import json
 import logging
 from collections.abc import Sequence
 from copy import copy, deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfile
 
@@ -34,6 +35,7 @@ from lib.logging_utils import log_duration
 from lib.processor import processor
 from lib.restoration import RestorationComparisonProcessor
 from lib.restoration_quality import QualityReference
+from lib.quality_processors import BoundedCache, file_key
 from lib.type_defs import ConfigValue, JSONReport, StarMeasurement
 from lib.siril_api import SirilCommand, command
 
@@ -128,6 +130,9 @@ SATURATED_BLEND_START_FWHM = 3.0
 # fraction du maximum du canal. findstar ne marque pas un plateau sous la
 # pleine échelle (étoile plafonnée au maximum de l'image empilée).
 SATURATION_PEAK_FRACTION = 0.95
+# Plans de relèvement gardés par recherche : zone centrale, zone brillante,
+# image entière.
+DERING_PLAN_CACHE_SIZE = 3
 
 
 def psf_kernel_size(fwhm_px: float, half_width_fwhm: float = PSF_HALF_WIDTH_FWHM) -> int:
@@ -190,6 +195,10 @@ def dering_dark_halos(
     (entiers arrondis et bornés). Les coordonnées sont celles de Siril
     (origine en bas, centres des pixels à .5) ; ROWORDER est respecté.
 
+    Le seuil de relèvement de chaque étoile ne dépend que de ``source`` et de
+    son catalogue : dering_plan le calcule une fois, apply_dering l'applique
+    à un candidat. Une recherche réutilise le même plan pour tous ses essais.
+
     Returns
     -------
     dict
@@ -202,6 +211,44 @@ def dering_dark_halos(
     ValueError
         Formes différentes, ou image sans données.
     """
+    with fits.open(candidate, memmap=False) as hdul:
+        top_down = hdul[0].header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
+    return apply_dering(dering_plan(source, stars, top_down), candidate)
+
+
+@dataclass(frozen=True)
+class DeringStar:
+    """Relèvement d'une étoile : fenêtre, disque, seuils par canal sur le disque.
+
+    ``blend`` (étoiles saturées) : poids du raccord cosinus et fenêtres de la
+    source, par canal, pour rétablir l'original avant le relèvement.
+    """
+
+    window: tuple[slice, slice]
+    disk: np.ndarray
+    floors: tuple[np.ndarray, ...]
+    blend: tuple[np.ndarray, tuple[np.ndarray, ...]] | None
+
+
+@dataclass(frozen=True)
+class DeringPlan:
+    """Seuils de relèvement des étoiles d'une source (dering_plan), dans l'ordre."""
+
+    shape: tuple[int, ...]
+    top_down: bool
+    stars: tuple[DeringStar, ...]
+    saturated_count: int
+
+
+def dering_plan(
+    source: Path | str, stars: Sequence[StarMeasurement], top_down: bool = False,
+) -> DeringPlan:
+    """Seuils de relèvement de dering_dark_halos, calculés sur ``source`` seule.
+
+    ``top_down`` : orientation ROWORDER du candidat, qui retourne aussi les
+    plans de la source. Mêmes étoiles retenues, mêmes seuils et même ordre
+    que dering_dark_halos ; les seuils ne sont gardés que sur le disque.
+    """
     with fits.open(source, memmap=False) as hdul:
         original = hdul[0].data
         if original is None:
@@ -209,20 +256,12 @@ def dering_dark_halos(
         scale_b = (np.iinfo(original.dtype).max
                    if np.issubdtype(original.dtype, np.integer) else 1)
         before = np.asarray(original, dtype=float) / scale_b
-    with fits.open(candidate, memmap=False) as hdul:
-        raw, header = hdul[0].data, hdul[0].header.copy()
-    if raw is None or raw.shape != before.shape:
-        raise ValueError("Candidat de déconvolution sans données ou de forme différente")
-    integer = np.issubdtype(raw.dtype, np.integer)
-    scale_a = np.iinfo(raw.dtype).max if integer else 1
-    after = np.asarray(raw, dtype=float) / scale_a
     planes_b = before[None] if before.ndim == 2 else before
-    planes_a = after[None] if after.ndim == 2 else after
-    if header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN':
-        planes_b, planes_a = planes_b[:, ::-1], planes_a[:, ::-1]
+    if top_down:
+        planes_b = planes_b[:, ::-1]
     height, width = planes_b.shape[1:]
     maxima = [float(np.nanmax(plane)) for plane in planes_b]
-    lifted, used, protected = 0, 0, 0
+    plan, protected = [], 0
     for star in stars:
         fwhm = max(float(star["fwhm"]), DERING_MIN_FWHM_PX)
         x, y = star["x"] - .5, star["y"] - .5
@@ -238,12 +277,12 @@ def dering_dark_halos(
         sky = (rr >= DERING_SKY_FWHM[0] * fwhm) & (rr < DERING_SKY_FWHM[1] * fwhm)
         if sky.sum() < DERING_MIN_SKY_PIXELS or not disk.any():
             continue
-        used += 1
         core = rr <= fwhm
         saturated = bool(star.get("saturated", False)) or any(
             np.nanmax(plane[y0:y1, x0:x1][core]) >= SATURATION_PEAK_FRACTION * top
             for plane, top in zip(planes_b, maxima) if top > 0 and core.any())
         protected += saturated
+        keep = None
         if saturated:
             start, end = SATURATED_BLEND_START_FWHM * fwhm, DERING_RADIUS_FWHM * fwhm
             keep = np.where(rr <= start, 1., np.where(
@@ -251,10 +290,9 @@ def dering_dark_halos(
         bins = np.floor(rr / DERING_TEXTURE_BIN_PX).astype(int)
         rings = [bins == r for r in np.unique(bins[disk])]
         size = 2 * int(round(DERING_TEXTURE_FILTER_FWHM * fwhm / 2)) + 1
-        for plane_b, plane_a in zip(planes_b, planes_a):
-            b, a = plane_b[y0:y1, x0:x1], plane_a[y0:y1, x0:x1]
-            if saturated:
-                a[...] = keep * b + (1 - keep) * a
+        floors, sources = [], []
+        for plane_b in planes_b:
+            b = plane_b[y0:y1, x0:x1]
             # Texture de la source : écart à sa médiane locale (filtre d'environ
             # une FWHM), qui suit la pente lisse et monotone du cœur sans la
             # prendre pour du bruit. Celle de la sortie porte le grain de rl,
@@ -268,16 +306,53 @@ def dering_dark_halos(
             texture = limit * np.tanh(texture / limit) if limit > 0 else np.zeros_like(b)
             for ring in rings:   # médiane nulle par anneau : aucun biais sous le ciel
                 texture[ring] -= np.median(texture[ring])
-            floor = np.minimum(b, np.median(b[sky]) + texture)
-            low = disk & (a < floor) & np.isfinite(floor)
+            floors.append(np.minimum(b, np.median(b[sky]) + texture)[disk])
+            sources.append(b.copy())
+        plan.append(DeringStar(
+            window=np.s_[y0:y1, x0:x1], disk=disk, floors=tuple(floors),
+            blend=(keep, tuple(sources)) if saturated else None))
+    return DeringPlan(shape=before.shape, top_down=top_down, stars=tuple(plan),
+                      saturated_count=protected)
+
+
+def apply_dering(plan: DeringPlan, candidate: Path | str) -> JSONReport:
+    """Applique un plan de dering_plan au candidat, réécrit sur place.
+
+    Étoiles dans l'ordre du plan : l'original est d'abord rétabli autour des
+    saturées, puis chaque pixel du disque inférieur à son seuil y est relevé.
+    Mêmes résultats que dering_dark_halos (voir son docstring).
+    """
+    with fits.open(candidate, memmap=False) as hdul:
+        raw, header = hdul[0].data, hdul[0].header.copy()
+    if raw is None or raw.shape != plan.shape:
+        raise ValueError("Candidat de déconvolution sans données ou de forme différente")
+    if (header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN') != plan.top_down:
+        raise ValueError("Plan de relèvement d'une autre orientation que le candidat")
+    integer = np.issubdtype(raw.dtype, np.integer)
+    scale_a = np.iinfo(raw.dtype).max if integer else 1
+    after = np.asarray(raw, dtype=float) / scale_a
+    planes_a = after[None] if after.ndim == 2 else after
+    if plan.top_down:
+        planes_a = planes_a[:, ::-1]
+    lifted = 0
+    for star in plan.stars:
+        for index, (plane_a, floor) in enumerate(zip(planes_a, star.floors)):
+            a = plane_a[star.window]
+            if star.blend is not None:
+                keep, sources = star.blend
+                a[...] = keep * sources[index] + (1 - keep) * a
+            values = a[star.disk]
+            low = (values < floor) & np.isfinite(floor)
             lifted += int(low.sum())
-            a[low] = floor[low]
+            values[low] = floor[low]
+            a[star.disk] = values
     data = after * scale_a
     if integer:
         info = np.iinfo(raw.dtype)
         data = np.clip(np.rint(data), info.min, info.max)
     fits.writeto(candidate, data.astype(raw.dtype), header, overwrite=True)
-    return dict(star_count=used, saturated_count=protected, lifted_pixels=lifted,
+    return dict(star_count=len(plan.stars), saturated_count=plan.saturated_count,
+                lifted_pixels=lifted,
                 lifted_fraction=lifted / after.size if after.size else 0.0)
 
 
@@ -673,6 +748,8 @@ class _DeconvolutionExecution:
         self.output_path = output_path
         # Référence de qualité de la dernière source évaluée (_quality_args).
         self._reference_cache: dict[Path, tuple[tuple[int, int], QualityReference]] = {}
+        # Plans de relèvement du halo sombre, par source, catalogue et orientation.
+        self._dering_plans = BoundedCache(DERING_PLAN_CACHE_SIZE)
 
         self.iterations = self._option("iterations", 10)
         self.size = self._option("psf_size", "auto")
@@ -796,8 +873,16 @@ class _DeconvolutionExecution:
         """Lit une option de déconvolution, avec repli sur son défaut local."""
         return getattr(self.args, f"deconvolution_{name}", default)
 
-    def _save_report(self) -> None:
-        """Écrit l’état courant de l’audit JSON pour conserver les diagnostics d’essai."""
+    def _save_report(self, final: bool = False) -> None:
+        """Écrit l’audit JSON, seulement en fin d’exécution (``final``).
+
+        Les appels intermédiaires ne font rien : réécrire après chaque essai
+        un audit qui grossit jusqu’à des dizaines de Mo coûtait environ 10 %
+        d’une recherche Richardson-Lucy. Un arrêt brutal perd donc l’audit en
+        cours (choix assumé) ; un refus ou une erreur levée l’écrit encore.
+        """
+        if not final:
+            return
         self.output_path.write_text(
             json.dumps(self.result, indent=2, ensure_ascii=False), encoding="utf-8"
         )
@@ -1065,6 +1150,24 @@ class _DeconvolutionExecution:
                  image_maximum=maximum, alpha=alpha),
         )
 
+    def _dering(self, source: Path | str, before_catalog: Path | str,
+                candidate: Path) -> JSONReport:
+        """Relève le halo sombre du candidat avec le plan de sa source.
+
+        Le plan (dering_plan) ne dépend que de la source, de son catalogue
+        et de l'orientation : tous les essais d'une recherche le partagent ;
+        une source ou un catalogue réécrit change de clé (file_key).
+        """
+        top_down = fits.getheader(candidate).get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
+
+        def build() -> DeringPlan:
+            stars, _ = read_star_catalog(before_catalog, keep_saturated=True)
+            return dering_plan(source, stars, top_down)
+
+        plan = self._dering_plans.get(
+            (file_key(source), file_key(before_catalog), top_down), build)
+        return apply_dering(plan, candidate)
+
     def _quality_args(self, source: Path | str) -> argparse.Namespace | None:
         """Options de qualité portant la référence préparée de cette source.
 
@@ -1127,8 +1230,7 @@ class _DeconvolutionExecution:
         after_catalog = self.work / f"{self.tag}{label}_stars.tsv"
         dering = None
         if self.dering:
-            stars, _ = read_star_catalog(before_catalog, keep_saturated=True)
-            dering = dering_dark_halos(source, candidate, stars)
+            dering = self._dering(source, before_catalog, candidate)
             logging.info(
                 "Déconvolution %s : halo sombre relevé autour de %d étoiles "
                 "(%.4f %% des valeurs)", label, dering["star_count"],
@@ -1526,7 +1628,7 @@ class _DeconvolutionExecution:
             artifacts=accepted["artifacts"],
             matched_stars_path=str(pairs_path),
         )
-        self._save_report()
+        self._save_report(final=True)
         return self.result
 
     def execute(self) -> JSONReport:
@@ -1547,7 +1649,7 @@ class _DeconvolutionExecution:
             accepted = self._select_candidate(before)
             if accepted is None:
                 self.result["status"] = "no_safe_improvement"
-                self._save_report()
+                self._save_report(final=True)
                 raise RuntimeError(
                     "Aucune déconvolution efficace sans dégradation mesurée ; "
                     f"original conservé, audit : {self.output_path}"
@@ -1557,7 +1659,7 @@ class _DeconvolutionExecution:
             if self.result["status"] == "evaluating":
                 self.result["status"] = "failed"
             self.result["error"] = str(error)
-            self._save_report()
+            self._save_report(final=True)
             raise
 
 

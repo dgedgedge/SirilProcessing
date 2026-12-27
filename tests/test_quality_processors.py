@@ -692,3 +692,25 @@ def test_stellar_ghost_cache_keeps_result() -> None:
     first = StellarGhostProcessor.ghost_excess(before, after, 3.2)
     second = StellarGhostProcessor.ghost_excess(before, after, 3.2)
     assert first == second and first['excess'] > .02
+
+
+@pytest.mark.parametrize('kind', ['cuda', 'mps'])
+def test_texture_kept_many_matches_single_star(kind: str) -> None:
+    """Grain groupé (fenêtres de même forme filtrées ensemble sur le moteur)
+    identique à l'appel étoile par étoile par SciPy, bords et FWHM invalides
+    compris."""
+    import torch
+    from lib.quality_processors import StellarHaloProcessor
+    from lib.torch_backend import TorchComputeBackend
+
+    rng = np.random.default_rng(13)
+    before = (0.1 + rng.normal(0, 0.01, (200, 220))).astype(np.float32)
+    after = (0.1 + rng.normal(0, 0.006, before.shape)).astype(np.float32)
+    stars = [(60.3, 70.8, 3.1), (140.2, 90.4, 3.3), (100.0, 150.6, 4.6),
+             (5.0, 5.0, 3.0), (110.0, 100.0, float('nan')), (150.5, 60.2, 2.6)]
+    backend = TorchComputeBackend('cpu')
+    backend.name, backend.torch, backend.device = kind, torch, torch.device('cpu')
+    expected = [StellarHaloProcessor.texture_kept(before, after, *star) for star in stars]
+    assert expected[3] is None and expected[4] is None and expected[0] is not None
+    assert StellarHaloProcessor.texture_kept_many(before, after, stars, backend) == expected
+    assert StellarHaloProcessor.texture_kept_many(before, after, stars) == expected
