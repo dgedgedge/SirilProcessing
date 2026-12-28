@@ -19,7 +19,8 @@ Deux modes sont proposés :
 (ajustements stellaires de chaque candidat) sur un pool persistant de
 processus ``spawn``, créé au premier appel et gardé jusqu'à la fin du
 programme : processus neufs, sans état hérité (GPU, verrous de threads),
-comme sur macOS. La fonction doit être définie au niveau d'un module
+comme sur macOS. Leur nombre suit les processeurs et, si l'appelant donne
+la mémoire d'un processus, la RAM disponible (``memory_workers``). La fonction doit être définie au niveau d'un module
 importable (pas dans le script principal) ; fonction et arguments sont
 sérialisés. Le script principal est masqué pendant le lancement des
 processus : un enfant ``spawn`` ne l'importe pas, et ne relance donc pas
@@ -157,6 +158,9 @@ def ordered_map(
             return list(pool.map(_call_worker, tasks, chunksize=chunk))
 
 
+# Part de la RAM disponible que les processus de process_map peuvent occuper.
+PROCESS_MEMORY_FRACTION = 0.5
+
 # Pool persistant de process_map : (nombre de processus, pool), créé au premier
 # appel ; remplacé s'il est cassé ou si le nombre de processus change.
 _spawn_pool: tuple[int, ProcessPoolExecutor] | None = None
@@ -213,9 +217,28 @@ def _discard_pool(pool: ProcessPoolExecutor) -> None:
     pool.shutdown(wait=False, cancel_futures=True)
 
 
+def memory_workers(worker_bytes: int) -> int:
+    """Processus de ``worker_bytes`` octets que la RAM disponible permet.
+
+    PROCESS_MEMORY_FRACTION de la RAM disponible (lib.host_memory), à
+    laquelle s'ajoute celle des processus déjà lancés du pool : sans cela,
+    le pool se réduirait à chaque appel et serait relancé sans cesse. Une
+    RAM inconnue (0) ne permet aucun processus.
+    """
+    from lib.host_memory import memory_resources
+
+    if worker_bytes <= 0:
+        raise ValueError('Mémoire par processus positive requise')
+    pool = _spawn_pool
+    available = memory_resources()['available_memory_bytes']
+    if pool is not None:
+        available += pool[0] * worker_bytes
+    return int(PROCESS_MEMORY_FRACTION * available // worker_bytes)
+
+
 def process_map(
     function: Callable[..., Result], arguments: Iterable[tuple[Any, ...]], *,
-    workers: int | None = None, minimum_tasks: int = 1,
+    workers: int | None = None, minimum_tasks: int = 1, worker_bytes: int | None = None,
 ) -> list[Result]:
     """Applique une fonction de module à chaque tuple d'arguments dans le pool spawn.
 
@@ -231,6 +254,9 @@ def process_map(
     minimum_tasks : int
         En dessous de ce nombre de tâches, exécution en série dans l'appelant :
         le transfert coûterait plus que le calcul.
+    worker_bytes : int, optional
+        Mémoire résidente estimée d'un processus : le nombre de processus est
+        aussi borné par memory_workers(worker_bytes).
 
     Returns
     -------
@@ -255,7 +281,10 @@ def process_map(
     default_parallel_mode()  # valide SIRIL_PARALLEL_MODE
     # Seul un choix explicite désactive le pool : spawn existe partout.
     mode = os.environ.get('SIRIL_PARALLEL_MODE')
-    if count <= 1 or len(tasks) < max(2, minimum_tasks) or mode in ('serial', 'thread'):
+    serial = len(tasks) < max(2, minimum_tasks) or mode in ('serial', 'thread')
+    if worker_bytes is not None and count > 1 and not serial:
+        count = min(count, memory_workers(worker_bytes))
+    if count <= 1 or serial:
         return [function(*task) for task in tasks]
     # Deux lots par processus : peu de sérialisations, équilibrage suffisant.
     chunk = max(1, len(tasks) // (2 * count))

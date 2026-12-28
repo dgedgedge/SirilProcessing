@@ -21,6 +21,9 @@ MAX_FIT_EVALUATIONS = 150
 # ajustements par candidat ; sous 32 ajustements, le transfert coûte plus.
 STAR_FIT_WORKERS = 8
 STAR_FIT_MIN_TASKS = 32
+# Mémoire résidente d'un processus d'ajustement : mesurée à 94 Mio (dont
+# 60 Mio propres, PSS), marge comprise ; borne aussi le nombre de processus.
+STAR_FIT_WORKER_BYTES = 128 << 20
 
 
 def image_plane(path: Path | str, layer: int) -> np.ndarray:
@@ -89,8 +92,9 @@ def measure_stars(
     """measure_star de chaque étoile, dans l'ordre, ajustements répartis sur des processus.
 
     Seule la fenêtre de chaque étoile est transmise à fit_star_patch
-    (lib.parallel_tasks.process_map, au plus STAR_FIT_WORKERS processus,
-    en série sous STAR_FIT_MIN_TASKS ajustements) : résultats identiques à
+    (lib.parallel_tasks.process_map, au plus STAR_FIT_WORKERS processus et
+    autant que la RAM disponible en loge à STAR_FIT_WORKER_BYTES chacun, en
+    série sous STAR_FIT_MIN_TASKS ajustements) : résultats identiques à
     measure_star appelé en série.
     """
     from lib.cpu_config import CpuConfig
@@ -110,7 +114,7 @@ def measure_stars(
         slots.append(index)
     fitted = process_map(fit_star_patch, tasks,
                          workers=min(CpuConfig.get_limit(), STAR_FIT_WORKERS),
-                         minimum_tasks=STAR_FIT_MIN_TASKS)
+                         minimum_tasks=STAR_FIT_MIN_TASKS, worker_bytes=STAR_FIT_WORKER_BYTES)
     for index, result in zip(slots, fitted):
         results[index] = result
     return results  # type: ignore[return-value]

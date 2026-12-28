@@ -200,3 +200,45 @@ def test_spawned_workers_do_not_rerun_an_unguarded_main_script(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str([i + 1 for i in range(8)])
     assert marker.read_text() == 'run\n'
+
+
+def test_memory_workers_count_available_ram_and_running_pool(monkeypatch):
+    """Processus bornés par la RAM disponible, mémoire du pool lancé comprise."""
+    import lib.host_memory
+    from lib.parallel_tasks import PROCESS_MEMORY_FRACTION, memory_workers
+    size = 100 << 20
+    monkeypatch.setattr(lib.host_memory, 'memory_resources',
+                        lambda: dict(available_memory_bytes=int(10 * size / PROCESS_MEMORY_FRACTION)))
+    monkeypatch.setattr(parallel_tasks, '_spawn_pool', None)
+    assert memory_workers(size) == 10
+    monkeypatch.setattr(parallel_tasks, '_spawn_pool', (4, object()))
+    assert memory_workers(size) == 12
+    monkeypatch.setattr(lib.host_memory, 'memory_resources', lambda: dict(available_memory_bytes=0))
+    monkeypatch.setattr(parallel_tasks, '_spawn_pool', None)
+    assert memory_workers(size) == 0
+    with pytest.raises(ValueError, match='positive'):
+        memory_workers(0)
+
+
+def test_process_map_limits_processes_to_available_ram(monkeypatch):
+    """Peu de RAM : moins de processus, ou la série sans pool ; même résultat."""
+    import operator
+    import lib.host_memory
+    from lib.parallel_tasks import PROCESS_MEMORY_FRACTION, process_map
+    if parallel_tasks.available_cpu_count() < 3:
+        pytest.skip('Moins de trois processeurs')
+    size = 100 << 20
+    created = []
+    original = parallel_tasks._process_pool
+    monkeypatch.setattr(parallel_tasks, '_process_pool',
+                        lambda count: created.append(count) or original(count))
+    tasks = [(i, 3) for i in range(20)]
+    expected = [operator.pow(*task) for task in tasks]
+    for processes, pools in ((2, [2]), (1, [2]), (0, [2])):
+        monkeypatch.setattr(lib.host_memory, 'memory_resources', lambda: dict(
+            available_memory_bytes=int(processes * size / PROCESS_MEMORY_FRACTION)))
+        monkeypatch.setattr(parallel_tasks, '_spawn_pool', None)
+        assert process_map(operator.pow, tasks, workers=8, worker_bytes=size) == expected
+        assert created == pools
+        if parallel_tasks._spawn_pool is not None:   # pool de ce test : fermé
+            parallel_tasks._spawn_pool[1].shutdown(wait=True)
