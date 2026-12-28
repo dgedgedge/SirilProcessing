@@ -20,7 +20,8 @@ Deux modes sont proposés :
 processus ``spawn``, créé au premier appel et gardé jusqu'à la fin du
 programme : processus neufs, sans état hérité (GPU, verrous de threads),
 comme sur macOS. Leur nombre suit les processeurs et, si l'appelant donne
-la mémoire d'un processus, la RAM disponible (``memory_workers``). La fonction doit être définie au niveau d'un module
+la mémoire d'un processus, la RAM disponible (``memory_workers``). Chaque
+processus limite à un fil OpenMP/BLAS (``WORKER_THREAD_VARIABLES``). La fonction doit être définie au niveau d'un module
 importable (pas dans le script principal) ; fonction et arguments sont
 sérialisés. Le script principal est masqué pendant le lancement des
 processus : un enfant ``spawn`` ne l'importe pas, et ne relance donc pas
@@ -166,6 +167,26 @@ PROCESS_MEMORY_FRACTION = 0.5
 _spawn_pool: tuple[int, ProcessPoolExecutor] | None = None
 _spawn_lock = threading.Lock()
 
+# Fils des bibliothèques de calcul (OpenMP, OpenBLAS, MKL, Accelerate) dans
+# chaque processus de process_map : un seul, les processus se partagent déjà
+# les cœurs. Sinon chacun lance ses fils OpenBLAS et ils se disputent les
+# processeurs (ajustements stellaires 1,8 fois plus lents sur 12 cœurs).
+WORKER_THREAD_VARIABLES = (
+    'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
+    'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS',
+)
+
+
+def _single_threaded_worker() -> None:
+    """Initialise un processus du pool : un fil par bibliothèque de calcul.
+
+    Exécuté avant la première tâche, donc avant le chargement de NumPy et
+    SciPy dans ce processus (ce module ne les importe pas) : elles lisent
+    ces variables à leur chargement.
+    """
+    for name in WORKER_THREAD_VARIABLES:
+        os.environ[name] = '1'
+
 
 def _apply(function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:
     """Applique dans l'enfant une fonction de module à ses arguments."""
@@ -205,7 +226,8 @@ def _process_pool(count: int) -> ProcessPoolExecutor:
         _spawn_pool = None
     if _spawn_pool is None:
         _spawn_pool = (count, ProcessPoolExecutor(
-            max_workers=count, mp_context=multiprocessing.get_context('spawn')))
+            max_workers=count, mp_context=multiprocessing.get_context('spawn'),
+            initializer=_single_threaded_worker))
     return _spawn_pool[1]
 
 

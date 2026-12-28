@@ -147,6 +147,18 @@ def test_process_map_keeps_order_in_the_persistent_spawn_pool():
     assert parallel_tasks._spawn_pool is pool
 
 
+def test_spawned_workers_use_one_compute_library_thread():
+    """Processus du pool : un fil OpenMP/BLAS chacun ; l'appelant garde les siens."""
+    import os
+    from lib.parallel_tasks import WORKER_THREAD_VARIABLES, process_map
+    if parallel_tasks.available_cpu_count() < 2:
+        pytest.skip('Un seul processeur : pas de pool')
+    caller = {name: os.environ.get(name) for name in WORKER_THREAD_VARIABLES}
+    tasks = [(name,) for name in WORKER_THREAD_VARIABLES] * 2
+    assert process_map(os.getenv, tasks, workers=2) == ['1'] * len(tasks)
+    assert {name: os.environ.get(name) for name in WORKER_THREAD_VARIABLES} == caller
+
+
 def test_process_map_runs_in_series_when_requested(monkeypatch):
     """serial, thread, trop peu de tâches : série dans l'appelant, sans pool."""
     from lib.parallel_tasks import process_map
