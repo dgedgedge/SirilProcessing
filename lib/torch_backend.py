@@ -247,7 +247,9 @@ class TorchComputeBackend:
             return torch.where(positions < length, positions, 2 * length - 1 - positions)
 
         with torch.inference_mode():
-            tensor = torch.as_tensor(np.ascontiguousarray(stack), device=self.device)
+            # Plan en lecture seule (référence scellée) : copié, PyTorch exige un tableau modifiable.
+            host = np.ascontiguousarray(stack) if stack.flags.writeable else np.array(stack, order='C')
+            tensor = torch.as_tensor(host, device=self.device)
             padded = tensor.index_select(1, indices(height)).index_select(2, indices(width))
             # Tri : valeurs et indices int64 de chaque fenêtre dépliée.
             per_row = max(1, count * width * size * size * (2 * stack.itemsize + 8))

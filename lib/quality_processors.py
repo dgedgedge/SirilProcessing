@@ -1120,33 +1120,47 @@ class LegacyNoiseProcessor(QualityProcessor):
 
     stage_key = 'legacy_noise'
     stage_label = 'Qualité — bruit haute fréquence historique'
+    # Masque de ciel et bruit du plan avant, par contenu : communs à tous les
+    # candidats d'une recherche.
+    _BEFORE_CACHE = BoundedCache(8)
+
+    @staticmethod
+    def _filter(plane: np.ndarray, backend: TorchComputeBackend | None) -> np.ndarray:
+        """Filtre médian 3×3, sur le moteur des masques s'il existe (identique à SciPy)."""
+        return backend.median_filter(plane, 3) if backend is not None else median_filter(plane, size=3)
+
+    @staticmethod
+    def _noise(plane: np.ndarray, smooth: np.ndarray, mask: np.ndarray) -> float:
+        """Estime le bruit par MAD du résidu au filtre médian sur le masque de ciel fixe."""
+        high = plane - smooth
+        values = high[mask]
+        return float(1.4826 * np.median(abs(values - np.median(values))))
+
+    @classmethod
+    def _before(cls, before: np.ndarray, backend: TorchComputeBackend | None) -> tuple[np.ndarray, float]:
+        """Masque de ciel fixe (pixels faibles de l'original) et bruit du plan avant."""
+        finite = np.isfinite(before)
+        if not finite.any():
+            raise ValueError("Image originale sans pixels finis")
+        mask = finite & (before <= np.percentile(before[finite], 40))
+        mask[:2] = mask[-2:] = False
+        mask[:, :2] = mask[:, -2:] = False
+        mask.setflags(write=False)
+        return mask, cls._noise(before, cls._filter(before, backend), mask)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
-        """Analyse les mêmes plans avant/après et conserve les unités existantes."""
+        """Analyse les mêmes plans avant/après et conserve les unités existantes.
+
+        Le masque et le bruit du plan avant sont mis en cache par contenu ; le
+        filtre médian, sélection exacte, donne le même plan seul ou en lot.
+        """
         channels = []
         original, changed = self.context.before, self.context.candidate
-        pairs, top_down = self.context.pairs, self.context.top_down
         backend = quality_backend(self.context)
         for before, after in zip(original, changed):
-            finite = np.isfinite(before)
-            if not finite.any():
-                raise ValueError("Image originale sans pixels finis")
-            # Masque fixe : pixels faibles, déterminés exclusivement sur l'original.
-            mask = finite & (before <= np.percentile(before[finite], 40))
-            mask[:2] = mask[-2:] = False
-            mask[:, :2] = mask[:, -2:] = False
-            # Filtre médian 3×3 des deux plans d'un coup (moteur des masques).
-            filtered = (backend.median_filter(np.stack((before, after)), 3)
-                        if backend is not None and before.dtype == after.dtype
-                        else [median_filter(before, size=3), median_filter(after, size=3)])
-
-            def noise(plane: np.ndarray, smooth: np.ndarray) -> float:
-                """Estime le bruit par MAD du résidu au filtre médian sur le masque de ciel fixe."""
-                high = plane - smooth
-                values = high[mask]
-                return float(1.4826 * np.median(abs(values - np.median(values))))
-
-            nb, na = noise(before, filtered[0]), noise(after, filtered[1])
+            mask, nb = self._BEFORE_CACHE.get(
+                array_key(before), lambda plane=before: self._before(plane, backend))
+            na = self._noise(after, self._filter(after, backend), mask)
             ratio = na / max(nb, np.finfo(np.float32).eps)
             if mask.sum() < 100 and getattr(args, 'quality_mode', 'reliable') == 'legacy':
                 raise ValueError(
