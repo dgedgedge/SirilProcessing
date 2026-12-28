@@ -910,7 +910,15 @@ class MaskPreparationProcessor(QualityProcessor):
             )
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
-        """Calcule ce diagnostic sur les données partagées sans modifier les pixels."""
+        """Calcule ce diagnostic sur les données partagées sans modifier les pixels.
+
+        Trois passes sur les canaux : étoiles et cartes locales, structures
+        diffuses une fois toutes les étoiles connues, puis cartes du ciel.
+        Dans chaque passe, les canaux sont indépendants et traités
+        simultanément dans des threads, autant que
+        QualityReference.channel_workers le permet ; les masques sont
+        combinés dans l'ordre des canaux, comme en série.
+        """
         reference = self.reference()
         shape = reference.data.shape[1:]
         reference.invalid_mask = ~np.isfinite(reference.data).all(axis=0)
@@ -919,34 +927,37 @@ class MaskPreparationProcessor(QualityProcessor):
         reference.star_mask = np.zeros(shape, dtype=bool)
         reference.object_mask = np.zeros(shape, dtype=bool)
         reference.uncertain_mask = np.zeros(shape, dtype=bool)
-        reference.backgrounds, reference.sigmas = [], []
-        reference.segmentation_audit = []
-        for plane in reference.data:
+        workers = reference.channel_workers()
+
+        def per_channel(function: Callable[..., object], tasks: list[tuple]) -> list:
+            # Canaux indépendants, dans l'ordre : mêmes résultats qu'en série.
+            return ordered_map(function, tasks, workers=workers, mode=thread_mode())
+
+        def stars(plane: np.ndarray) -> tuple:
             clean = np.where(np.isfinite(plane), plane, np.nanmedian(plane))
             background, sigma = reference._local_maps(clean, reference.invalid_mask)
-            reference.backgrounds.append(background)
-            reference.sigmas.append(sigma)
             residual = clean - background
             smooth = reference.gaussian(residual, 1)
             narrow = smooth - reference.gaussian(residual, 3)
             compact = (smooth == maximum_filter(smooth, size=7)) & (
                 narrow > 2 * reference.source_sigma * sigma
             )
-            reference.star_mask |= binary_dilation(
+            return clean, background, sigma, binary_dilation(
                 compact, iterations=max(8, 2 * reference.growth)
             )
+
+        channels = per_channel(stars, [(plane,) for plane in reference.data])
+        reference.backgrounds = [background for _, background, _, _ in channels]
+        reference.sigmas = [sigma for _, _, sigma, _ in channels]
+        for *_, stars_found in channels:
+            reference.star_mask |= stars_found
+
         # Toutes les étoiles RGB sont exclues avant toute détection diffuse :
         # sinon leur lumière lissée devient un faux fond diffus jusque dans le ciel.
-        for plane, background, sigma in zip(
-            reference.data, reference.backgrounds, reference.sigmas,
-        ):
-            clean = np.where(np.isfinite(plane), plane, np.nanmedian(plane))
+        def diffuse(clean: np.ndarray, background: np.ndarray, sigma: np.ndarray) -> tuple:
             objects, unsupported, scales_audit = reference._diffuse_objects(
                 clean - background, sigma
             )
-            reference.object_mask |= objects
-            reference.uncertain_mask |= unsupported
-            reference.segmentation_audit.append(scales_audit)
             # Diagnostic conservateur à grande échelle, indépendant du fond local.
             floor = (
                 float(np.quantile(clean[~reference.invalid_mask], 0.1))
@@ -959,7 +970,16 @@ class MaskPreparationProcessor(QualityProcessor):
                 )
                 - floor
             )
-            reference.uncertain_mask |= broad > 3 * sigma
+            return objects, unsupported | (broad > 3 * sigma), scales_audit
+
+        reference.segmentation_audit = []
+        for objects, uncertain, scales_audit in per_channel(
+            diffuse, [(clean, background, sigma) for clean, background, sigma, _ in channels],
+        ):
+            reference.object_mask |= objects
+            reference.uncertain_mask |= uncertain
+            reference.segmentation_audit.append(scales_audit)
+        del channels
         reference.object_mask = binary_dilation(
             reference.object_mask, iterations=max(1, reference.growth)
         )
@@ -970,13 +990,11 @@ class MaskPreparationProcessor(QualityProcessor):
             | reference.object_mask | reference.uncertain_mask
         )
         # Réestimation diagnostique limitée, sans réviser les exclusions à la baisse.
-        reference.backgrounds, reference.sigmas = zip(
-            *[
-                reference._local_maps(np.nan_to_num(plane), ~reference.sky_mask)
-                for plane in reference.data
-            ]
-        )
-        return {'status': 'prepared'}
+        reference.backgrounds, reference.sigmas = zip(*per_channel(
+            lambda plane: reference._local_maps(np.nan_to_num(plane), ~reference.sky_mask),
+            [(plane,) for plane in reference.data],
+        ))
+        return {'status': 'prepared', 'channel_workers': workers}
 
 
 

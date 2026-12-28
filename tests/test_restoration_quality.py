@@ -433,3 +433,61 @@ def test_tile_statistics_tensor_path_is_exact(kind: str, dtype: str) -> None:
     assert np.isnan(expected[0][0, 0]) and np.isnan(expected[0][2, 0])
     for first, second in zip(expected, actual):
         np.testing.assert_array_equal(second, first)
+
+
+def test_concurrent_channels_match_serial_preparation(tmp_path, monkeypatch):
+    """Canaux RGB préparés dans des threads : masques, cartes et audit identiques à la série."""
+    rng = np.random.default_rng(5)
+    yy, xx = np.indices((160, 192))
+    planes = []
+    for channel, amplitude in enumerate((.012, .008, .015)):
+        plane = .1 + amplitude * np.exp(-((xx - 96) ** 2 / 900 + (yy - 80) ** 2 / 400))
+        for y, x in ((30, 40), (120, 150), (60 + channel, 170)):
+            plane += .05 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 4.)
+        planes.append(plane + rng.normal(0, .001, plane.shape))
+    source = tmp_path / 'rgb.fits'
+    fits.writeto(source, np.stack(planes).astype('float32'))
+    args = argparse.Namespace(compute_backend='cpu')
+
+    def prepared(mode):
+        monkeypatch.setenv('SIRIL_PARALLEL_MODE', mode)
+        return QualityReference(source, args)
+
+    serial, threads = prepared('serial'), prepared('thread')
+    for name in ('invalid', 'star', 'object', 'uncertain', 'sky'):
+        np.testing.assert_array_equal(getattr(threads, name + '_mask'), getattr(serial, name + '_mask'))
+    for first, second in zip(threads.backgrounds + threads.sigmas, serial.backgrounds + serial.sigmas):
+        np.testing.assert_array_equal(first, second)
+    assert threads.segmentation_audit == serial.segmentation_audit
+    assert threads.mask_fingerprint == serial.mask_fingerprint
+    assert threads.channel_workers() == 3   # mode thread encore actif
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'serial')
+    assert serial.channel_workers() == 1
+
+
+def test_channel_workers_follow_available_memory(monkeypatch):
+    """Canaux simultanés bornés par la RAM disponible et la mémoire GPU libre."""
+    from types import SimpleNamespace
+    import lib.host_memory
+    from lib.restoration_quality import CHANNEL_HOST_BYTES_PER_PIXEL, CHANNEL_HOST_MEMORY_FRACTION
+
+    monkeypatch.delenv('SIRIL_PARALLEL_MODE', raising=False)
+    pixels = 1000 * 1000
+    extra = pixels * CHANNEL_HOST_BYTES_PER_PIXEL / CHANNEL_HOST_MEMORY_FRACTION
+
+    def workers(ram, backend=SimpleNamespace(name='cpu'), channels=3):
+        monkeypatch.setattr(lib.host_memory, 'memory_resources',
+                            lambda: dict(available_memory_bytes=int(ram)))
+        reference = SimpleNamespace(data=np.zeros((channels, 1000, 1000), np.float32),
+                                    mask_backend=backend)
+        return QualityReference.channel_workers(reference)
+
+    assert workers(10 * extra) == 3 and workers(1.5 * extra) == 2 and workers(0) == 1
+    assert workers(10 * extra, channels=1) == 1
+    cuda = SimpleNamespace(name='cuda', required_bytes=100, device_info=dict(free_bytes=250))
+    assert workers(10 * extra, cuda) == 2
+    mps = SimpleNamespace(name='mps', required_bytes=100,
+                          device_info=dict(recommended_bytes=1000, driver_allocated_bytes=900))
+    assert workers(10 * extra, mps) == 1
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'serial')
+    assert workers(10 * extra) == 1

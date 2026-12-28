@@ -34,6 +34,12 @@ MAX_SEGMENTATION_SAMPLES = 262144
 # float64, entrée et sortie float32) ou statistiques des tuiles (plan, tuiles
 # complétées, masques, tri : valeurs et indices int64).
 MASK_BYTES_PER_PIXEL = 64
+# Canaux préparés simultanément (QualityReference.channel_workers) : mémoire
+# hôte supplémentaire par canal et par pixel du plan, mesurée à environ 50
+# octets (tracemalloc, image de 9 Mpx), marge comprise ; part de la RAM
+# disponible qui peut leur être accordée.
+CHANNEL_HOST_BYTES_PER_PIXEL = 64
+CHANNEL_HOST_MEMORY_FRACTION = 0.5
 
 
 def criterion(
@@ -245,6 +251,35 @@ class QualityReference:
         pixels = int(np.prod(self.data.shape[1:]))
         return TorchComputeBackend(requested, pixels * MASK_BYTES_PER_PIXEL,
                                    engine='Masques de qualité')
+
+    def channel_workers(self) -> int:
+        """Nombre de canaux préparés simultanément par MaskPreparationProcessor.
+
+        Tous les canaux à la fois si la mémoire le permet : chaque canal en
+        plus demande CHANNEL_HOST_BYTES_PER_PIXEL octets par pixel, dans
+        CHANNEL_HOST_MEMORY_FRACTION de la RAM disponible, et, sur CUDA ou
+        MPS, l'estimation de _mask_backend dans 80 % de la mémoire libre
+        relevée au contrôle du moteur. Un seul avec
+        SIRIL_PARALLEL_MODE=serial. Les canaux sont indépendants : le
+        résultat ne dépend pas de ce nombre.
+        """
+        from lib.host_memory import memory_resources
+        from lib.parallel_tasks import thread_mode
+
+        channels = len(self.data)
+        if channels <= 1 or thread_mode() == 'serial':
+            return 1
+        pixels = int(np.prod(self.data.shape[1:]))
+        available = memory_resources()['available_memory_bytes']
+        count = 1 + int(CHANNEL_HOST_MEMORY_FRACTION * available
+                        // max(1, pixels * CHANNEL_HOST_BYTES_PER_PIXEL))
+        backend = self.mask_backend
+        if backend.name != 'cpu':
+            info = backend.device_info
+            free = info['free_bytes'] if 'free_bytes' in info else (
+                info.get('recommended_bytes', 0) - info.get('driver_allocated_bytes', 0))
+            count = min(count, int(.8 * free // max(1, backend.required_bytes)))
+        return max(1, min(channels, count))
 
     def gaussian(self, plane: np.ndarray, scale: float) -> np.ndarray:
         """Flou gaussien des masques, sur le moteur choisi (voir _mask_backend)."""

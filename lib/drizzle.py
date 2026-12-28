@@ -6,11 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
-import re
 import shutil
-import subprocess
-import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +14,7 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 
+from lib.host_memory import memory_resources
 from lib.logging_utils import log_section
 from lib.multiband_filters import R_GB_EXTRACTION_STRATEGY, STACK_SETTING_KEY
 from lib.narrowband_extraction import COMPOSITE_PREFIX, align_red_plane, compose_frames, split_layers
@@ -79,77 +76,6 @@ def _registration_snapshot(images: Sequence[SequenceImage]) -> JSONReport:
         rejected_count=len(frames) - aligned,
         invalid_measurements_count=sum(frame['included'] and not frame['registration_valid'] for frame in frames),
         frames=frames,
-    )
-
-
-def _fallback_available_memory() -> tuple[int, str]:
-    """Estimate available RAM where /proc/meminfo is absent (macOS, Windows)."""
-    try:
-        pages = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-        return pages, "sysconf:SC_AVPHYS_PAGES (RAM libre, repli conservateur)"
-    except (AttributeError, ValueError, OSError):
-        pass
-    if sys.platform == "darwin":
-        try:
-            output = subprocess.run(
-                ["vm_stat"], capture_output=True, text=True, check=True
-            ).stdout
-            size = int(re.search(r"page size of (\d+) bytes", output).group(1))
-            pages = sum(
-                int(re.search(rf"Pages {name}:\s+(\d+)", output).group(1))
-                for name in ("free", "inactive", "speculative")
-            )
-            return pages * size, "vm_stat:free+inactive+speculative"
-        except (OSError, AttributeError, ValueError, subprocess.SubprocessError):
-            pass
-    if sys.platform == "win32":
-        import ctypes
-
-        class MemoryStatus(ctypes.Structure):
-            _fields_ = [
-                ("length", ctypes.c_ulong),
-                ("load", ctypes.c_ulong),
-                ("total_phys", ctypes.c_ulonglong),
-                ("avail_phys", ctypes.c_ulonglong),
-                ("total_page", ctypes.c_ulonglong),
-                ("avail_page", ctypes.c_ulonglong),
-                ("total_virtual", ctypes.c_ulonglong),
-                ("avail_virtual", ctypes.c_ulonglong),
-                ("avail_extended", ctypes.c_ulonglong),
-            ]
-
-        status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return status.avail_phys, "GlobalMemoryStatusEx:ullAvailPhys"
-    return 0, "indisponible (budget RAM nul par prudence)"
-
-
-def memory_resources(meminfo_path: Path | str = Path("/proc/meminfo")) -> JSONReport:
-    """Use Linux's reclaim-aware RAM estimate; report swap separately."""
-    values = {}
-    try:
-        for line in Path(meminfo_path).read_text().splitlines():
-            key, _, raw = line.partition(":")
-            if key in ("MemTotal", "MemFree", "MemAvailable", "SwapTotal", "SwapFree"):
-                fields = raw.split()
-                if len(fields) == 2 and fields[1] == "kB":
-                    value = int(fields[0]) * 1024
-                    if value >= 0:
-                        values[key] = value
-    except (OSError, ValueError):
-        values = {}
-    available = values.get("MemAvailable")
-    source = "/proc/meminfo:MemAvailable"
-    if available is None:
-        available, source = _fallback_available_memory()
-    return dict(
-        available_memory_bytes=available,
-        memory_available_source=source,
-        total_memory_bytes=values.get("MemTotal"),
-        free_memory_bytes=values.get("MemFree"),
-        total_swap_bytes=values.get("SwapTotal"),
-        free_swap_bytes=values.get("SwapFree"),
-        swap_included_in_memory_budget=False,
     )
 
 
