@@ -230,6 +230,7 @@ class RichardsonLucyBackend(TorchComputeBackend):
         sigma: float, damping: float, tv: float = RL_TV_LAMBDA,
         exponent: float = 1.0, relative: float = 0.,
         background: np.ndarray | None = None, slope: float = 0.,
+        start: tuple[int, np.ndarray] | None = None,
     ) -> dict[int, np.ndarray]:
         """Déconvolue un plan 2D ; rend l'estimation (float32) à chaque instantané.
 
@@ -242,6 +243,10 @@ class RichardsonLucyBackend(TorchComputeBackend):
         max(T·σ, relative · (modèle − background)), ``background`` étant le
         fond local, de la forme du plan. ``slope`` > 0 (sans ``relative``)
         le remplace par T·√(σ² + slope·max(0, modèle − background)).
+        ``start`` = (k, estimation rendue à la sous-itération k par un appel
+        aux mêmes entrées) reprend le calcul après k : l'état d'une itération
+        est entièrement défini par l'intérieur de l'estimation (marges
+        réfléchies), le résultat est celui d'un calcul d'un seul tenant.
         Lève ValueError sur des entrées invalides ou une FFT hors budget.
         """
         plane = np.asarray(plane, dtype=np.float32)
@@ -252,8 +257,16 @@ class RichardsonLucyBackend(TorchComputeBackend):
                 or not np.isfinite(psf).all() or psf.min() < 0 or psf.sum() <= 0):
             raise ValueError('PSF carrée, impaire, positive et de somme non nulle requise')
         steps = sorted(set(int(n) for n in checkpoints))
+        first = 0 if start is None else start[0]
         if not steps or steps[0] < 1 or steps[-1] > RL_MAX_ITERATIONS:
             raise ValueError(f'Itérations entre 1 et {RL_MAX_ITERATIONS} requises')
+        if start is not None:
+            initial = np.asarray(start[1], dtype=np.float32)
+            if (isinstance(first, bool) or not isinstance(first, (int, np.integer)) or first < 1
+                    or steps[0] <= first or initial.shape != plane.shape
+                    or not np.isfinite(initial).all()):
+                raise ValueError('Reprise : estimation finie de la forme du plan, '
+                                 'instantanés après la sous-itération de reprise requis')
         if damping < 0 or not np.isfinite(damping) or (damping and not (np.isfinite(sigma) and sigma > 0)):
             raise ValueError('Amortissement positif et bruit σ fini non nul requis')
         if not np.isfinite(tv) or not 0 <= tv < RL_TV_MAX:
@@ -355,8 +368,11 @@ class RichardsonLucyBackend(TorchComputeBackend):
             if relative or slope:
                 fond = pad(asarray(np.asarray(background, dtype=np.float32)))
                 gain = float(slope) / float(sigma) ** 2
-            estimate = data.clone() if gpu else data.copy()
-            for iteration in range(1, steps[-1] + 1):
+            if start is None:
+                estimate = data.clone() if gpu else data.copy()
+            else:
+                estimate = pad(asarray(initial))
+            for iteration in range(first + 1, steps[-1] + 1):
                 model = floor(convolve(estimate, spectrum))
                 ratio = data / model
                 if threshold:
@@ -418,6 +434,95 @@ def apply_luminance(planes: np.ndarray, luminance: np.ndarray, restored: np.ndar
     return planes * gain[None] + offset[None]
 
 
+class RichardsonLucyRun:
+    """Instantanés d'un FITS calculés et écrits à la demande.
+
+    Le FITS est lu, la luminance d'un RGB extraite et l'échelle
+    d'amortissement fixée à la construction (mêmes conventions que
+    deconvolve_fits) ; ``report`` est alors complet. ``write`` calcule un
+    instantané en reprenant depuis le dernier calculé (reprise exacte, voir
+    RichardsonLucyBackend.deconvolve), avec ceux de ``outputs`` qui le
+    précèdent, puis écrit son FITS. Une recherche arrêtée tôt ne calcule
+    ni n'écrit les instantanés suivants ; la mémoire du moteur est rendue
+    entre deux appels.
+    """
+
+    def __init__(
+        self, source: Path | str, outputs: Mapping[int, Path], psf: np.ndarray, damping: float,
+        backend: RichardsonLucyBackend, sigmas: Sequence[float] | None = None,
+        tv: float = RL_TV_LAMBDA, exponent: float = 1.0,
+        scale: str = 'intensity', relative: float = RL_DAMPING_RELATIVE,
+    ) -> None:
+        """Prépare le plan déconvolué ; aucun instantané n'est encore calculé."""
+        with fits.open(source, memmap=False) as hdul:
+            raw, header = hdul[0].data, hdul[0].header.copy()
+        if raw is None or raw.ndim not in (2, 3):
+            raise ValueError(f'FITS mono ou RGB requis : {source}')
+        maximum = float(np.iinfo(raw.dtype).max) if np.issubdtype(raw.dtype, np.integer) else 1.
+        planes = np.asarray(raw, dtype=np.float32) / np.float32(maximum)
+        planes = planes[None] if planes.ndim == 2 else planes
+        self.top_down = header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
+        if self.top_down:
+            planes = planes[:, ::-1]
+        work = luminance_planes(planes)
+        if sigmas is None:
+            sigmas = [channel_sigma(work[0]) if scale == 'intensity' else pixel_sigma(work[0])]
+        elif len(sigmas) != 1:
+            raise ValueError('Une seule échelle d\'amortissement requise (plan déconvolué)')
+        sigmas = [float(sigma) for sigma in sigmas]
+        background, slope = None, 0.
+        if scale in ('relative', 'poisson') and damping:
+            # Fenêtre du fond : quatre côtés de PSF, assez large devant les étoiles.
+            window = 4 * psf.shape[0]
+            background = local_background(work[0], window)
+            if scale == 'poisson':
+                slope = variance_slope(work[0], background, window)
+        for key in ('BZERO', 'BSCALE'):
+            header.remove(key, ignore_missing=True)
+        self.source, self.outputs = Path(source), dict(outputs)
+        self.planes, self.plane, self.header, self.mono = planes, work[0], header, raw.ndim == 2
+        self.backend, self.psf = backend, psf
+        self.settings = (sigmas[0], damping, tv, exponent,
+                         relative if scale == 'relative' and background is not None else 0.,
+                         background, slope)
+        self.state: tuple[int, np.ndarray] | None = None
+        self.pending: dict[int, np.ndarray] = {}
+        self.written: set[int] = set()
+        self.report: JSONReport = dict(
+            channel_sigma=sigmas, damping_sigma=damping, tv_lambda=tv,
+            damping_scale=scale, damping_relative=relative if scale == 'relative' else None,
+            variance_slope=slope if scale == 'poisson' else None,
+            exponent=exponent, iterations=sorted(self.outputs),
+            deconvolved_plane='luminance' if len(planes) == 3 else 'mono',
+            compute_backend=backend.name)
+
+    def write(self, iteration: int) -> Path:
+        """Écrit l'instantané de ``iteration`` sous-itérations (clé de outputs) ; rend son chemin.
+
+        Un instantané déjà écrit n'est pas recalculé. Les instantanés de
+        outputs compris entre le dernier calculé et celui-ci sont calculés du
+        même passage et gardés en mémoire jusqu'à leur écriture.
+        """
+        path = self.outputs[iteration]
+        if iteration in self.written:
+            return path
+        if iteration not in self.pending:
+            done = 0 if self.state is None else self.state[0]
+            if iteration < done:
+                raise ValueError('Instantané antérieur à la reprise sans résultat gardé')
+            steps = [n for n in sorted(self.outputs) if done < n <= iteration]
+            result = self.backend.deconvolve(self.plane, self.psf, steps, *self.settings,
+                                             start=self.state)
+            self.pending.update(result)
+            self.state = (iteration, result[iteration])
+        stack = apply_luminance(self.planes, self.plane, self.pending.pop(iteration))
+        if self.top_down:
+            stack = stack[:, ::-1]
+        fits.writeto(path, stack[0] if self.mono else stack, self.header, overwrite=True)
+        self.written.add(iteration)
+        return path
+
+
 def deconvolve_fits(
     source: Path | str, outputs: Mapping[int, Path], psf: np.ndarray, damping: float,
     backend: RichardsonLucyBackend, sigmas: Sequence[float] | None = None,
@@ -434,49 +539,19 @@ def deconvolve_fits(
     d'amortissement du plan déconvolué (une valeur) ; à défaut,
     channel_sigma de ce plan. ``tv`` est le poids λ de la variation totale,
     ``exponent`` l'exposant γ ; les clés de ``outputs`` comptent les
-    sous-itérations.
+    sous-itérations. Tous les instantanés sont calculés d'un passage
+    (RichardsonLucyRun pour un calcul à la demande).
     Rend σ (liste d'une valeur, clé ``channel_sigma``), λ, le plan
     déconvolué et le moteur utilisé.
     """
-    with fits.open(source, memmap=False) as hdul:
-        raw, header = hdul[0].data, hdul[0].header.copy()
-    if raw is None or raw.ndim not in (2, 3):
-        raise ValueError(f'FITS mono ou RGB requis : {source}')
-    maximum = float(np.iinfo(raw.dtype).max) if np.issubdtype(raw.dtype, np.integer) else 1.
-    planes = np.asarray(raw, dtype=np.float32) / np.float32(maximum)
-    planes = planes[None] if planes.ndim == 2 else planes
-    top_down = header.get('ROWORDER', 'BOTTOM-UP') == 'TOP-DOWN'
-    if top_down:
-        planes = planes[:, ::-1]
-    work = luminance_planes(planes)
-    if sigmas is None:
-        sigmas = [channel_sigma(work[0]) if scale == 'intensity' else pixel_sigma(work[0])]
-    elif len(sigmas) != 1:
-        raise ValueError('Une seule échelle d\'amortissement requise (plan déconvolué)')
-    sigmas = [float(sigma) for sigma in sigmas]
-    background, slope = None, 0.
-    if scale in ('relative', 'poisson') and damping:
-        # Fenêtre du fond : quatre côtés de PSF, assez large devant les étoiles.
-        window = 4 * psf.shape[0]
-        background = local_background(work[0], window)
-        if scale == 'poisson':
-            slope = variance_slope(work[0], background, window)
-    result = backend.deconvolve(work[0], psf, list(outputs), sigmas[0], damping, tv, exponent,
-                                relative if scale == 'relative' and background is not None else 0.,
-                                background, slope)
-    for key in ('BZERO', 'BSCALE'):
-        header.remove(key, ignore_missing=True)
-    for iteration, path in outputs.items():
-        stack = apply_luminance(planes, work[0], result[iteration])
-        if top_down:
-            stack = stack[:, ::-1]
-        fits.writeto(path, stack[0] if raw.ndim == 2 else stack, header, overwrite=True)
-    return dict(channel_sigma=sigmas, damping_sigma=damping, tv_lambda=tv,
-                damping_scale=scale, damping_relative=relative if scale == 'relative' else None,
-                variance_slope=slope if scale == 'poisson' else None,
-                exponent=exponent, iterations=sorted(outputs),
-                deconvolved_plane='luminance' if len(planes) == 3 else 'mono',
-                compute_backend=backend.name)
+    if not outputs:
+        raise ValueError(f'Itérations entre 1 et {RL_MAX_ITERATIONS} requises')
+    run = RichardsonLucyRun(source, outputs, psf, damping, backend, sigmas, tv, exponent,
+                            scale, relative)
+    run.write(max(run.outputs))
+    for iteration in sorted(run.outputs):
+        run.write(iteration)
+    return run.report
 
 
 def rl_label(dose: float) -> str:
@@ -579,23 +654,31 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
     def _run_rl(
         self, source: Path, psf: Path, outputs: Mapping[int, Path],
         sigmas: Sequence[float] | None = None,
-    ) -> JSONReport:
-        """Calcule les instantanés demandés (itérations équivalentes) et cumule la durée."""
+    ) -> RichardsonLucyRun:
+        """Prépare les instantanés prévus (itérations équivalentes), calculés par _rl_output."""
         kernel = fits.getdata(psf).astype(np.float32)
         doses = sorted(outputs)
         outputs = {self._steps(dose): path for dose, path in outputs.items()}
         with log_duration(
-            f'Déconvolution Richardson-Lucy — {Path(source).name}',
+            f'Préparation Richardson-Lucy — {Path(source).name}',
             self.result.setdefault('timings', {}), 'rl_seconds',
         ):
-            run = deconvolve_fits(source, outputs, kernel, self.damping, self.backend, sigmas,
-                                  self.tv, self.exponent, self.damping_scale,
-                                  self.damping_relative)
-        logging.info('Richardson-Lucy %s : %s itérations équivalentes (γ %g), amortissement '
-                     '%g σ, TV λ %g, moteur %s', Path(source).name,
-                     ', '.join(f'{d:g}' for d in doses), self.exponent,
+            run = RichardsonLucyRun(source, outputs, kernel, self.damping, self.backend, sigmas,
+                                    self.tv, self.exponent, self.damping_scale,
+                                    self.damping_relative)
+        logging.info('Richardson-Lucy %s : instantanés prévus à %s itérations équivalentes '
+                     '(γ %g), calculés à la demande, amortissement %g σ, TV λ %g, moteur %s',
+                     Path(source).name, ', '.join(f'{d:g}' for d in doses), self.exponent,
                      self.damping, self.tv, self.backend.name)
         return run
+
+    def _rl_output(self, run: RichardsonLucyRun, dose: float) -> Path:
+        """Calcule si besoin et écrit l'instantané ``dose`` ; cumule la durée."""
+        with log_duration(
+            f'Déconvolution Richardson-Lucy — {run.source.name}, {dose:g} itérations équivalentes',
+            self.result.setdefault('timings', {}), 'rl_seconds',
+        ):
+            return run.write(self._steps(dose))
 
     @staticmethod
     def _damping_report(setting: tuple[str, float, float]) -> dict[str, Any]:
@@ -619,12 +702,19 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         return int(round(dose / self.exponent))
 
     def _rl_trial(
-        self, source: Path, before_catalog: Path, psf: Path, candidate: Path,
-        iterations: float, label: str, run: JSONReport, width: float,
+        self, source: Path, before_catalog: Path, psf: Path, rl: RichardsonLucyRun,
+        iterations: float, label: str, width: float,
     ) -> JSONReport:
-        """Évalue un instantané ; une erreur reste un diagnostic local."""
+        """Calcule puis évalue un instantané.
+
+        Une erreur de calcul est propagée (erreur de la recherche, comme une
+        préparation impossible) ; une erreur d'évaluation reste un diagnostic
+        local.
+        """
         logging.info('Déconvolution essai %d (%s), %g itérations équivalentes',
                      len(self.result['attempts']) + 1, label, iterations)
+        run = rl.report
+        candidate = self._rl_output(rl, iterations)
         try:
             return self._assess_candidate(
                 source, before_catalog, candidate, label, f'{iterations:g} itérations',
@@ -709,7 +799,9 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
         """Doses croissantes sur la zone centrale, pour une largeur de PSF.
 
         Chaque instantané sans artefact sur la zone centrale est contrôlé sur
-        la zone brillante, avec le même seuil d'amortissement absolu. Rend la
+        la zone brillante, avec le même seuil d'amortissement absolu. Les
+        instantanés sont calculés à la demande : ceux qui suivent l'arrêt ne
+        sont ni calculés ni écrits. Rend la
         recherche (consignée dans adaptive_searches), les doses à essayer sur
         l'image entière, de la plus grande à la plus petite
         (RL_MAX_FULL_TRIALS), et l'écart type du plan ; None sans dose
@@ -725,16 +817,17 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             if bright is not None:
                 bright_outputs = {n: self.work / f'{self.tag}bright_{tag}_rl_{rl_label(n)}.fits'
                                   for n in self.checkpoints}
-                bright_run = self._run_rl(bright[0], psf, bright_outputs, run['channel_sigma'])
+                bright_run = self._run_rl(bright[0], psf, bright_outputs,
+                                          run.report['channel_sigma'])
             accepted, stopped, labels, scores = [], None, [], {}
             for n in self.checkpoints:
-                attempt = self._rl_trial(crop, crop_before, psf, outputs[n], n,
-                                         f'central_{tag}_rl_{rl_label(n)}', run, width)
+                attempt = self._rl_trial(crop, crop_before, psf, run, n,
+                                         f'central_{tag}_rl_{rl_label(n)}', width)
                 labels.append(attempt['label'])
                 artifact = attempt['quality']['artifact_failure']
                 if bright is not None and not artifact:
-                    check = self._rl_trial(bright[0], bright[1], psf, bright_outputs[n], n,
-                                           f'bright_{tag}_rl_{rl_label(n)}', bright_run, width)
+                    check = self._rl_trial(bright[0], bright[1], psf, bright_run, n,
+                                           f'bright_{tag}_rl_{rl_label(n)}', width)
                     labels.append(check['label'])
                     artifact = check['quality']['artifact_failure']
                 if artifact:
@@ -763,7 +856,8 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             return None
         if not candidates:
             return None
-        return dict(search=search, candidates=candidates, channel_sigma=run['channel_sigma'])
+        return dict(search=search, candidates=candidates,
+                    channel_sigma=run.report['channel_sigma'])
 
     def _search_full(self, zone: dict[str, Any], psf: Path, before: Path) -> JSONReport | None:
         """Doses acceptées sur la zone, essayées sur l'image entière.
@@ -781,9 +875,9 @@ class _RichardsonLucyExecution(_DeconvolutionExecution):
             # Même seuil absolu que sur la zone (voir le docstring du module).
             run = self._run_rl(self.snapshot, psf, outputs, zone['channel_sigma'])
             for rank, n in enumerate(candidates, start=1):
-                full = self._rl_trial(self.snapshot, before, psf, outputs[n], n,
+                full = self._rl_trial(self.snapshot, before, psf, run, n,
                                       f'full_trial_{tag}' + ('' if rank == 1 else f'_{rank}'),
-                                      run, width)
+                                      width)
                 if full['quality']['accepted']:
                     search['selected_iterations'] = n
                     search['full_score'] = self._score(full)

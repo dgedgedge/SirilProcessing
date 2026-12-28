@@ -1184,6 +1184,9 @@ def test_richardson_lucy_searches_iterations_then_checks_full_image(
     result = execution.execute()
     assert seen[:3] == ['central_w2_rl_it005', 'central_w2_rl_it010', 'central_w2_rl_it015']
     assert seen[3:] == ['full_trial_w2', 'full_trial_w2_2'][:len(full_verdicts)]
+    # Instantanés calculés à la demande : rien au-delà de l'arrêt de la recherche.
+    assert list(execution.work.glob('*central_w2_rl_it015.fits'))
+    assert not list(execution.work.glob('*central_w2_rl_it020.fits'))
     search = result['adaptive_searches'][0]
     assert search['accepted_iterations'] == [5, 10] and search['stopped_at_iterations'] == 15
     assert result['status'] == 'accepted' and result['selected_iterations'] == selected

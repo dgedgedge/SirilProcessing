@@ -256,6 +256,73 @@ def test_invalid_exponent_is_rejected(exponent):
         cpu().deconvolve(image, psf, [2], 1., 0., 0., exponent)
 
 
+def _backends() -> list[str]:
+    """CPU, puis le GPU PyTorch disponible."""
+    gpu = RichardsonLucyBackend('auto', 10**7, tv=True)
+    return ['cpu'] + ([gpu.name] if gpu.name != 'cpu' else [])
+
+
+@pytest.mark.parametrize('name', _backends())
+@pytest.mark.parametrize('settings', [
+    dict(damping=1., tv=0., exponent=.25), dict(damping=0., tv=.01, exponent=1.),
+    dict(damping=1., tv=0., exponent=.5, relative=.1),
+], ids=['damped', 'tv', 'relative'])
+def test_resume_matches_single_pass_bit_for_bit(name, settings):
+    """Reprise depuis un instantané : résultat identique au bit près à un calcul d'un tenant."""
+    backend = RichardsonLucyBackend(name, 10**7, tv=True)
+    image, psf = blurred_stars(noise=.002)
+    sigma = channel_sigma(image)
+    relative = settings.get('relative', 0.)
+    background = local_background(image, 4 * psf.shape[0]) if relative else None
+    options = dict(sigma=sigma, damping=settings['damping'], tv=settings['tv'],
+                   exponent=settings['exponent'], relative=relative, background=background)
+    single = backend.deconvolve(image, psf, [3, 5, 9], **options)
+    first = backend.deconvolve(image, psf, [3], **options)
+    resumed = backend.deconvolve(image, psf, [5, 9], **options, start=(3, first[3]))
+    assert sorted(resumed) == [5, 9]
+    for n in (5, 9):
+        np.testing.assert_array_equal(resumed[n], single[n])
+    np.testing.assert_array_equal(first[3], single[3])
+
+
+def test_invalid_resume_is_rejected():
+    image, psf = blurred_stars()
+    with pytest.raises(ValueError, match='Reprise'):
+        cpu().deconvolve(image, psf, [3], 1., 0., start=(3, image))
+    with pytest.raises(ValueError, match='Reprise'):
+        cpu().deconvolve(image, psf, [5], 1., 0., start=(3, image[:-1]))
+
+
+def test_run_computes_and_writes_snapshots_on_demand(tmp_path, monkeypatch):
+    """RichardsonLucyRun : rien n'est calculé avant write, ni au-delà de l'instantané
+    demandé ; les fichiers égalent ceux de deconvolve_fits."""
+    from lib.richardson_lucy import RichardsonLucyRun
+    image, psf = blurred_stars(noise=.002)
+    stack = np.stack([image, .9 * image, 1.1 * image])
+    path = tmp_path / 'in.fits'
+    fits.writeto(path, stack)
+    eager = {n: tmp_path / f'eager_{n}.fits' for n in (2, 4, 8, 16)}
+    report = deconvolve_fits(path, eager, psf, 1., cpu())
+    backend = cpu()
+    calls = []
+    original = backend.deconvolve
+    monkeypatch.setattr(backend, 'deconvolve',
+                        lambda *a, **k: calls.append((a[2], k['start'] and k['start'][0]))
+                        or original(*a, **k))
+    lazy = {n: tmp_path / f'lazy_{n}.fits' for n in (2, 4, 8, 16)}
+    run = RichardsonLucyRun(path, lazy, psf, 1., backend)
+    assert run.report == report and calls == [] and not any(p.exists() for p in lazy.values())
+    assert run.write(4) == lazy[4] and run.write(4) == lazy[4]
+    assert calls == [([2, 4], None)] and not lazy[2].exists() and not lazy[8].exists()
+    run.write(2)
+    run.write(8)
+    assert calls == [([2, 4], None), ([8], 4)] and not lazy[16].exists()
+    for n in (2, 4, 8):
+        np.testing.assert_array_equal(fits.getdata(lazy[n]), fits.getdata(eager[n]))
+    with pytest.raises(ValueError, match='Itérations'):
+        deconvolve_fits(path, {}, psf, 1., cpu())
+
+
 def test_rl_label_names_fractional_doses():
     from lib.richardson_lucy import rl_label
     assert [rl_label(d) for d in (5., 40, .25, 1.5)] == ['it005', 'it040', 'it000p25', 'it001p50']
