@@ -60,7 +60,10 @@ class DiffuseFilterBackend(TorchComputeBackend):
         (noyau de somme 1). L'appelant garantit une marge de fenêtre au moins
         égale au rayon des noyaux autour de l'ouverture : les bords réfléchis
         de la fenêtre n'y entrent pas. Différences d'arrondi float32
-        seulement, dans la tolérance du mode fenêtre.
+        seulement, dans la tolérance du mode fenêtre. Toutes les fenêtres sont
+        traitées ensemble à chaque échelle (pixels d'ouverture rassemblés,
+        tri par fenêtre puis par valeur) : médianes identiques à celles de
+        chaque fenêtre prise seule, une seule lecture du GPU par canal.
         """
         if not self.image_mode:
             raise RuntimeError('Mode image entière non retenu au précontrôle')
@@ -76,28 +79,68 @@ class DiffuseFilterBackend(TorchComputeBackend):
         # (Sterbenz) et la structure filtrée reste petite, avec l'arrondi de
         # la fenêtre centrée sur son fond.
         level = np.float32(np.median([bg_before for _, _, _, bg_before, _, _ in windows]))
+        # Pixels d'ouverture de toutes les fenêtres, fenêtre par fenêtre (les
+        # ouvertures dilatées peuvent se recouvrir : un pixel figure dans
+        # chacune), et fonds retranchés à chaque pixel, arrondis en float32
+        # comme le scalaire Python retranché d'un tenseur float32.
+        width = before.shape[1]
+        pixels, owners, structure_offsets, removed_offsets = [], [], [], []
+        for index, (ys, xs, aperture, bg_before, bg_after, _) in enumerate(windows):
+            rows, columns = np.nonzero(aperture)
+            pixels.append((rows + ys.start) * width + columns + xs.start)
+            owners.append(np.full(rows.size, index, np.int32))   # clé de tri int32 (MPS)
+            structure_offsets.append(np.full(rows.size, np.float32(bg_before) - level, np.float32))
+            removed_offsets.append(np.full(rows.size, bg_after - bg_before, np.float32))
+        sizes = np.array([len(entry) for entry in pixels])
+        self.windows += len(windows)
+        self.scales += len(windows) * len(scales)
+        if not sizes.sum():
+            return outputs
         with torch.inference_mode():
+            def device(values: np.ndarray) -> torch.Tensor:
+                return torch.as_tensor(np.concatenate(values), device=self.device)
+
             planes = torch.as_tensor(np.stack((before - level, after - before)), device=self.device)[:, None]
-            threshold = torch.as_tensor(source_sigma*sigma_plane/8, device=self.device)
-            masks = [torch.as_tensor(np.array(aperture, copy=True), device=self.device)
-                     for _, _, aperture, _, _, _ in windows]
-            self.windows += len(windows)
+            pixels, owners = device(pixels), device(owners)
+            structure_offsets, removed_offsets = device(structure_offsets), device(removed_offsets)
+            threshold = torch.as_tensor(source_sigma*sigma_plane/8, device=self.device).flatten()[pixels]
+            starts = torch.as_tensor(np.concatenate(([0], np.cumsum(sizes)[:-1])), device=self.device)
+            last = int(sizes.sum()) - 1
+            infinity = torch.full((last + 1,), float('inf'), dtype=planes.dtype, device=self.device)
+            counts, medians = [], []
             for scale in scales:
                 filtered = self._torch_gaussian(planes, scale)
-                structure_full, removed_full = filtered[0, 0], filtered[1, 0]
-                for index, ((ys, xs, _, bg_before, bg_after, sigma), mask) in enumerate(zip(windows, masks)):
-                    structure = structure_full[ys, xs] - float(np.float32(bg_before) - level)
-                    valid = mask & (structure > threshold[ys, xs])
-                    count = int(valid.sum().item())
-                    self.scales += 1
-                    if count < 32:
-                        continue
-                    removed = removed_full[ys, xs] - float(bg_after - bg_before)
-                    result = self._scale_result(self._torch_median(removed[valid]), scale, sigma)
-                    results, corroborated = outputs[index]
-                    results.append(result)
-                    outputs[index] = (results, corroborated or result['significant'])
-                del filtered, structure_full, removed_full
+                structure = filtered[0, 0].flatten()[pixels] - structure_offsets
+                removed = filtered[1, 0].flatten()[pixels] - removed_offsets
+                del filtered
+                valid = structure > threshold
+                count = torch.zeros(len(windows), dtype=torch.int64, device=self.device)
+                count.index_add_(0, owners, valid.to(torch.int64))
+                nans = torch.zeros(len(windows), dtype=torch.int64, device=self.device)
+                nans.index_add_(0, owners, (valid & torch.isnan(removed)).to(torch.int64))
+                # Tri par valeur, puis tri stable par fenêtre : chaque fenêtre
+                # garde ses valeurs retenues triées, les exclues (+∞) après.
+                keyed = torch.where(valid, removed, infinity)
+                order = keyed.argsort(stable=True)
+                order = order[owners[order].argsort(stable=True)]
+                ordered = keyed[order]
+                high = (starts + count // 2).clamp(max=last)
+                low = (starts + (count // 2 - 1).clamp(min=0)).clamp(max=last)
+                upper, lower = ordered[high], ordered[low]
+                middle = torch.where(count % 2 == 1, upper, (lower + upper) / 2)
+                medians.append(torch.where(nans > 0, torch.full_like(middle, float('nan')), middle))
+                counts.append(count)
+            # Une seule lecture par canal : effectifs et médianes de toutes les échelles.
+            counts = torch.stack(counts).cpu().numpy()
+            medians = torch.stack(medians).cpu().numpy()
+        for scale, scale_counts, scale_medians in zip(scales, counts, medians):
+            for index, (count, median) in enumerate(zip(scale_counts, scale_medians)):
+                if count < 32:
+                    continue
+                result = self._scale_result(float(median), scale, windows[index][5])
+                results, corroborated = outputs[index]
+                results.append(result)
+                outputs[index] = (results, corroborated or result['significant'])
         return outputs
 
     def multiscale(

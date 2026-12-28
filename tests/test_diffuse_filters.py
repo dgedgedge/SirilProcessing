@@ -1,6 +1,7 @@
 """Filtres diffus CPU/CUDA, parité des mesures et propagation des erreurs."""
 
 import argparse
+import json
 from pathlib import Path
 from types import ModuleType
 
@@ -301,3 +302,51 @@ def test_processor_image_mode_matches_cpu(tmp_path: Path) -> None:
                 assert one['significant'] == two['significant']
                 assert two['residual_median'] == pytest.approx(one['residual_median'], rel=3e-5, abs=3e-9)
     assert any(entry['status'] == 'FAIL' for entry in reports[(2, 4, 8), 'cpu']['per_region'])
+
+
+@pytest.mark.parametrize('kind', ['cuda', 'mps'])
+def test_grouped_windows_match_one_window_at_a_time(kind: str) -> None:
+    """Fenêtres traitées ensemble : mêmes médianes au bit près que chaque fenêtre seule,
+    ouvertures recouvrantes, NaN, ouverture vide et effectifs pairs ou impairs compris."""
+    available = torch.cuda.is_available() if kind == 'cuda' else torch.backends.mps.is_available()
+    if not available:
+        pytest.skip(f'PyTorch {kind} indisponible')
+    before, after, sigma, windows = _field()
+    ys, xs, aperture = windows[0]
+    shifted = np.zeros_like(aperture)
+    shifted[10:70, 20:80] = True                       # recouvre l'ouverture de la première
+    windows = windows + [(ys, xs, shifted), (ys, xs, np.zeros_like(aperture))]
+    after = after.copy()
+    after[175, 155] = np.nan                           # dans l'ouverture de la troisième
+    scales = [2, 4, 8, 12.5]
+    gpu = DiffuseFilterBackend(kind, 120*120, image_pixels=before.size)
+    requests = []
+    for ys, xs, aperture in windows:
+        outside = ~aperture if aperture.any() else np.ones_like(aperture)
+        requests.append((ys, xs, aperture, np.median(before[ys, xs][outside]),
+                         np.nanmedian(after[ys, xs][outside]), .0001))
+    grouped = gpu.image_multiscale(before, after, sigma, requests, scales, 4.)
+    alone = [gpu.image_multiscale(before, after, sigma, [request], scales, 4.)[0]
+             for request in requests]
+    # Fenêtre seule : niveau commun = son propre fond ; on compare donc à l'ancien
+    # calcul, fenêtre par fenêtre, au même niveau commun.
+    level = np.float32(np.median([request[3] for request in requests]))
+    torch_ = gpu.torch
+    planes = torch_.as_tensor(np.stack((before - level, after - before)), device=gpu.device)[:, None]
+    threshold = torch_.as_tensor(4. * sigma / 8, device=gpu.device)
+    expected = [([], False) for _ in requests]
+    for scale in scales:
+        filtered = gpu._torch_gaussian(planes, scale)
+        for index, (ys, xs, aperture, bg_before, bg_after, _) in enumerate(requests):
+            mask = torch_.as_tensor(aperture, device=gpu.device)
+            structure = filtered[0, 0][ys, xs] - float(np.float32(bg_before) - level)
+            valid = mask & (structure > threshold[ys, xs])
+            if int(valid.sum().item()) < 32:
+                continue
+            removed = filtered[1, 0][ys, xs] - float(bg_after - bg_before)
+            result = gpu._scale_result(gpu._torch_median(removed[valid]), scale, .0001)
+            results, flag = expected[index]
+            expected[index] = (results + [result], flag or result['significant'])
+    assert json.dumps(grouped, sort_keys=True) == json.dumps(expected, sort_keys=True)
+    assert any(np.isnan(r['residual_median']) for r in grouped[2][0])
+    assert grouped[4] == ([], False) and len(alone) == 5
