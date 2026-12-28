@@ -58,18 +58,24 @@ class ReferenceStarMeasurementProcessor(QualityProcessor):
     def _measure_before(
         before_plane: np.ndarray, stars: list[StarMeasurement], radius: float,
     ) -> tuple[tuple[int, ...], list[tuple[StarMeasurement | None, JSONReport]]]:
-        """Ajuste les étoiles isolées de l'image avant ; mesure fiable ou None, et audit."""
-        from lib.reference_stars import measure_star, MIN_REFERENCE_SNR
+        """Ajuste les étoiles isolées de l'image avant ; mesure fiable ou None, et audit.
+
+        Les ajustements sont répartis sur des processus (measure_stars).
+        """
+        from lib.reference_stars import measure_stars, MIN_REFERENCE_SNR
 
         tree = cKDTree([[star['x'], star['y']] for star in stars]) if stars else None
+        isolated = [len(tree.query_ball_point([star['x'], star['y']], 3*star['fwhm'])) <= 1
+                    for star in stars]
+        alone_stars = [star for star, alone in zip(stars, isolated) if alone]
+        fitted = iter(measure_stars(before_plane, alone_stars, radius) if alone_stars else ())
         results: list[tuple[StarMeasurement | None, JSONReport]] = []
-        for star in stars:
-            neighbors = tree.query_ball_point([star['x'], star['y']], 3*star['fwhm'])
-            if len(neighbors) > 1:
+        for star, alone in zip(stars, isolated):
+            if not alone:
                 results.append((None, dict(reference_id=star['id'], stage='before',
                                            reason='neighbor_contamination')))
                 continue
-            measured, audit = measure_star(before_plane, star, radius)
+            measured, audit = next(fitted)
             audit['stage'] = 'before'
             if measured is not None and audit['snr'] < MIN_REFERENCE_SNR:
                 audit['reason'] = 'low_reference_snr'
@@ -79,7 +85,7 @@ class ReferenceStarMeasurementProcessor(QualityProcessor):
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Mesure les références isolées et les candidats sans nouvelle sélection après."""
-        from lib.reference_stars import image_plane, measure_star, MIN_REFERENCE_SNR
+        from lib.reference_stars import image_plane, measure_stars, MIN_REFERENCE_SNR
 
         source, candidate = self.context.source, self.context.candidate_path
         stars, layer, radius = self.stars, self.layer, self.radius
@@ -90,14 +96,15 @@ class ReferenceStarMeasurementProcessor(QualityProcessor):
             key, lambda: self._measure_before(image_plane(source, layer), stars, radius))
         if shape != after_plane.shape:
             raise ValueError('Dimensions différentes pour la mesure aux positions initiales')
-        reliable, measured_after, audits = [], [], []
+        reliable = [deepcopy(measured) for measured, _ in before if measured is not None]
+        # Ajustements du candidat répartis sur des processus, dans l'ordre des références.
+        fitted = iter(measure_stars(after_plane, reliable, radius)) if reliable else iter(())
+        measured_after, audits = [], []
         for measured, audit in before:
             audits.append(deepcopy(audit))
             if measured is None:
                 continue
-            measured = deepcopy(measured)
-            reliable.append(measured)
-            after, after_audit = measure_star(after_plane, measured, radius)
+            after, after_audit = next(fitted)
             after_audit['stage'] = 'after'
             audits.append(after_audit)
             if after is not None and after_audit['snr'] >= MIN_REFERENCE_SNR:

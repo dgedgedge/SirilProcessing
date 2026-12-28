@@ -131,3 +131,72 @@ def test_environment_selects_mode(monkeypatch):
     monkeypatch.delenv('SIRIL_PARALLEL_MODE')
     expected = 'fork' if 'fork' in multiprocessing.get_all_start_methods() else 'thread'
     assert default_parallel_mode() == expected
+
+
+def test_process_map_keeps_order_in_the_persistent_spawn_pool():
+    """Pool spawn : résultats dans l'ordre, égaux à la série ; le pool est réutilisé."""
+    import operator
+    from lib.parallel_tasks import process_map
+    tasks = [(base, exponent) for base in range(2, 12) for exponent in (1, 2, 3)]
+    expected = [operator.pow(*task) for task in tasks]
+    assert process_map(operator.pow, tasks, workers=2) == expected
+    pool = parallel_tasks._spawn_pool
+    if parallel_tasks.available_cpu_count() > 1:
+        assert pool is not None and pool[0] == 2
+    assert process_map(operator.pow, tasks, workers=2) == expected
+    assert parallel_tasks._spawn_pool is pool
+
+
+def test_process_map_runs_in_series_when_requested(monkeypatch):
+    """serial, thread, trop peu de tâches : série dans l'appelant, sans pool."""
+    from lib.parallel_tasks import process_map
+    calls = []
+
+    def local(value):  # fermeture : impossible à envoyer à un enfant spawn
+        calls.append(value)
+        return value + 1
+
+    monkeypatch.setattr(parallel_tasks, '_process_pool', lambda count: pytest.fail('pool créé'))
+    for mode in ('serial', 'thread'):
+        monkeypatch.setenv('SIRIL_PARALLEL_MODE', mode)
+        assert process_map(local, [(1,), (2,), (3,)], workers=4) == [2, 3, 4]
+    monkeypatch.delenv('SIRIL_PARALLEL_MODE')
+    assert process_map(local, [(5,), (6,)], workers=4, minimum_tasks=3) == [6, 7]
+    assert process_map(local, [(7,)], workers=4) == [8]
+    assert calls == [1, 2, 3, 1, 2, 3, 5, 6, 7]
+    with pytest.raises(ValueError, match='positif'):
+        process_map(local, [(1,)], workers=0)
+    monkeypatch.setenv('SIRIL_PARALLEL_MODE', 'bogus')
+    with pytest.raises(ValueError, match='SIRIL_PARALLEL_MODE'):
+        process_map(local, [(1,)], workers=4)
+
+
+def test_process_map_raises_the_first_error_in_order():
+    """Une tâche en échec : son exception est levée, comme en série."""
+    import operator
+    from lib.parallel_tasks import process_map
+    with pytest.raises(ZeroDivisionError):
+        process_map(operator.truediv, [(1, 1), (1, 0), (2, 1)] * 4, workers=2)
+
+
+def test_spawned_workers_do_not_rerun_an_unguarded_main_script(tmp_path):
+    """Un script sans garde __main__ qui utilise le pool n'est exécuté qu'une fois."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    if parallel_tasks.available_cpu_count() < 2:
+        pytest.skip('Un seul processeur : pas de pool')
+    marker = tmp_path / 'runs.txt'
+    script = tmp_path / 'unguarded.py'
+    script.write_text(
+        'import operator, sys\n'
+        f'sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n'
+        f'open({str(marker)!r}, "a").write("run\\n")\n'
+        'from lib.parallel_tasks import process_map\n'
+        'print(process_map(operator.add, [(i, 1) for i in range(8)], workers=2))\n')
+    environment = {k: v for k, v in os.environ.items() if k != 'SIRIL_PARALLEL_MODE'}
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                            timeout=120, env=environment)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str([i + 1 for i in range(8)])
+    assert marker.read_text() == 'run\n'

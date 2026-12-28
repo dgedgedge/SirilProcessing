@@ -15,6 +15,16 @@ Deux modes sont proposés :
 - ``thread`` : fils d'exécution du même processus ; efficace seulement si
   numpy libère le GIL pendant l'essentiel du calcul.
 
+``process_map`` répartit au contraire de nombreuses petites tâches répétées
+(ajustements stellaires de chaque candidat) sur un pool persistant de
+processus ``spawn``, créé au premier appel et gardé jusqu'à la fin du
+programme : processus neufs, sans état hérité (GPU, verrous de threads),
+comme sur macOS. La fonction doit être définie au niveau d'un module
+importable (pas dans le script principal) ; fonction et arguments sont
+sérialisés. Le script principal est masqué pendant le lancement des
+processus : un enfant ``spawn`` ne l'importe pas, et ne relance donc pas
+le traitement d'un script sans garde ``if __name__ == '__main__'``.
+
 Le nombre de processus suit ``CpuConfig.get_limit()`` (N - 1 par défaut) et
 ne dépasse jamais le nombre de processeurs utilisables.
 """
@@ -23,9 +33,13 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import sys
+import threading
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Any, Literal, TypeVar
 
 from lib.cpu_config import CpuConfig
@@ -141,3 +155,116 @@ def ordered_map(
             initializer=_install_worker, initargs=(function,),
         ) as pool:
             return list(pool.map(_call_worker, tasks, chunksize=chunk))
+
+
+# Pool persistant de process_map : (nombre de processus, pool), créé au premier
+# appel ; remplacé s'il est cassé ou si le nombre de processus change.
+_spawn_pool: tuple[int, ProcessPoolExecutor] | None = None
+_spawn_lock = threading.Lock()
+
+
+def _apply(function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:
+    """Applique dans l'enfant une fonction de module à ses arguments."""
+    return function(*arguments)
+
+
+@contextmanager
+def _main_hidden() -> Iterator[None]:
+    """Masque le script principal aux enfants spawn lancés dans ce contexte.
+
+    multiprocessing.spawn transmet ``__main__.__spec__`` (module lancé par
+    ``-m``) ou ``__main__.__file__`` (script) à chaque enfant, qui l'importe
+    de nouveau sous le nom ``__mp_main__`` : un script sans garde y
+    relancerait son traitement. Sans l'un ni l'autre, l'enfant ne l'importe
+    pas. Appelé sous ``_spawn_lock``.
+    """
+    main = sys.modules.get('__main__')
+    if main is None:
+        yield
+        return
+    saved = {name: main.__dict__[name] for name in ('__file__', '__spec__')
+             if name in main.__dict__}
+    main.__dict__.pop('__file__', None)
+    main.__spec__ = None
+    try:
+        yield
+    finally:
+        main.__dict__.pop('__spec__', None)
+        main.__dict__.update(saved)
+
+
+def _process_pool(count: int) -> ProcessPoolExecutor:
+    """Pool spawn persistant de ``count`` processus ; appelé sous ``_spawn_lock``."""
+    global _spawn_pool
+    if _spawn_pool is not None and _spawn_pool[0] != count:
+        _spawn_pool[1].shutdown(wait=False, cancel_futures=True)
+        _spawn_pool = None
+    if _spawn_pool is None:
+        _spawn_pool = (count, ProcessPoolExecutor(
+            max_workers=count, mp_context=multiprocessing.get_context('spawn')))
+    return _spawn_pool[1]
+
+
+def _discard_pool(pool: ProcessPoolExecutor) -> None:
+    """Oublie un pool cassé, sous ``_spawn_lock`` ; le prochain appel en crée un neuf."""
+    global _spawn_pool
+    if _spawn_pool is not None and _spawn_pool[1] is pool:
+        _spawn_pool = None
+    pool.shutdown(wait=False, cancel_futures=True)
+
+
+def process_map(
+    function: Callable[..., Result], arguments: Iterable[tuple[Any, ...]], *,
+    workers: int | None = None, minimum_tasks: int = 1,
+) -> list[Result]:
+    """Applique une fonction de module à chaque tuple d'arguments dans le pool spawn.
+
+    Parameters
+    ----------
+    function : callable
+        Fonction pure définie au niveau d'un module (sérialisée par référence).
+    arguments : iterable of tuple
+        Arguments positionnels de chaque appel, sérialisés.
+    workers : int, optional
+        Nombre maximal de processus ; ``CpuConfig.get_limit()`` par défaut,
+        borné par ``available_cpu_count()``.
+    minimum_tasks : int
+        En dessous de ce nombre de tâches, exécution en série dans l'appelant :
+        le transfert coûterait plus que le calcul.
+
+    Returns
+    -------
+    list
+        Un résultat par tuple, dans l'ordre d'entrée, identique à l'exécution
+        en série. ``SIRIL_PARALLEL_MODE`` ``serial`` ou ``thread`` (des
+        threads n'accélèrent pas ces calculs tenus par le GIL), un seul
+        processus ou trop peu de tâches exécutent en série.
+
+    Raises
+    ------
+    Exception
+        La première exception levée par une tâche, dans l'ordre d'entrée.
+        Un processus disparu (``BrokenProcessPool``, une RuntimeError) fait
+        recréer le pool à l'appel suivant.
+    """
+    tasks = list(arguments)
+    limit = CpuConfig.get_limit() if workers is None else workers
+    if limit < 1:
+        raise ValueError('Le nombre de processeurs doit être positif')
+    count = min(limit, available_cpu_count())
+    default_parallel_mode()  # valide SIRIL_PARALLEL_MODE
+    # Seul un choix explicite désactive le pool : spawn existe partout.
+    mode = os.environ.get('SIRIL_PARALLEL_MODE')
+    if count <= 1 or len(tasks) < max(2, minimum_tasks) or mode in ('serial', 'thread'):
+        return [function(*task) for task in tasks]
+    # Deux lots par processus : peu de sérialisations, équilibrage suffisant.
+    chunk = max(1, len(tasks) // (2 * count))
+    # Les processus sont lancés à la demande pendant map : script principal
+    # masqué jusqu'à la fin ; un seul map à la fois sur le pool partagé.
+    with _spawn_lock, _main_hidden():
+        pool = _process_pool(count)
+        try:
+            return list(pool.map(_apply, [function] * len(tasks), tasks, chunksize=chunk))
+        except BrokenProcessPool:
+            _discard_pool(pool)
+            raise

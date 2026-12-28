@@ -118,9 +118,9 @@ def test_before_fits_are_cached_per_file(tmp_path: Path, monkeypatch: pytest.Mon
     ReferenceStarMeasurementProcessor._BEFORE_CACHE.clear()
     source = write_image(tmp_path/'source.fits', 2., .05)
     calls = []
-    measure = module.measure_star
-    monkeypatch.setattr(module, 'measure_star', lambda plane, star, radius: (
-        calls.append(star['id']) or measure(plane, star, radius)))
+    fit = module.fit_star_patch
+    monkeypatch.setattr(module, 'fit_star_patch', lambda patch, star, *rest: (
+        calls.append(star['id']) or fit(patch, star, *rest)))
     results = []
     for dx in (.3, .3):
         candidate = write_image(tmp_path/f'candidate{len(results)}.fits', 1.6, .06, dx)
@@ -167,3 +167,33 @@ def test_analytic_jacobian_matches_finite_differences(monkeypatch: pytest.Monkey
     assert sorted((measured['fwhm_x'], measured['fwhm_y'])) == pytest.approx(
         sorted((sx*FWHM_TO_SIGMA, sy*FWHM_TO_SIGMA)), rel=2e-2)
     assert (measured['x'] - .5, measured['y'] - .5) == pytest.approx((32.3, 31.6), abs=.01)
+
+
+def test_measure_stars_in_processes_matches_serial_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """measure_stars réparti sur des processus : mêmes mesures et audits qu'en série,
+    dans l'ordre, fenêtres au bord comprises."""
+    import json
+    import lib.reference_stars as module
+    from lib import parallel_tasks
+
+    monkeypatch.delenv('SIRIL_PARALLEL_MODE', raising=False)
+    monkeypatch.setattr(module, 'STAR_FIT_MIN_TASKS', 4)
+    rng = np.random.default_rng(7)
+    yy, xx = np.mgrid[:160, :160]
+    plane = rng.normal(.1, .001, (160, 160))
+    stars = []
+    for index, (x, y) in enumerate([(20 + 30 * i, 20 + 30 * j) for i in range(5) for j in range(5)]):
+        sigma = 1.6 + .02 * index
+        plane += .05 * np.exp(-((xx - x - .2)**2 + (yy - y + .1)**2) / (2 * sigma * sigma))
+        stars.append(dict(id=index, layer=0, x=x + .5, y=y + .5, fwhm_x=sigma * FWHM_TO_SIGMA,
+                          fwhm_y=sigma * FWHM_TO_SIGMA, fwhm=sigma * FWHM_TO_SIGMA,
+                          amplitude=.05, beta=2.5))
+    stars.append(dict(stars[0], id=99, x=2.5, y=2.5))   # fenêtre hors du plan
+    serial = [module.measure_star(plane, star, 1.) for star in stars]
+    parallel = module.measure_stars(plane, stars, 1.)
+    assert json.dumps(parallel, sort_keys=True) == json.dumps(serial, sort_keys=True)
+    assert parallel[-1] == (None, dict(reference_id=99, reason='edge_window'))
+    if parallel_tasks.available_cpu_count() > 1:
+        assert parallel_tasks._spawn_pool is not None
+    with pytest.raises(ValueError, match='Rayon'):
+        module.measure_stars(plane, stars, 0.)
