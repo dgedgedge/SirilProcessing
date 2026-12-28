@@ -517,7 +517,9 @@ class RichardsonLucyRun:
             self.state = (iteration, result[iteration])
         stack = apply_luminance(self.planes, self.plane, self.pending.pop(iteration))
         if self.top_down:
-            stack = stack[:, ::-1]
+            # Copie contiguë : astropy écrit une vue retournée par petits
+            # morceaux, environ 15 fois plus lentement.
+            stack = np.ascontiguousarray(stack[:, ::-1])
         fits.writeto(path, stack[0] if self.mono else stack, self.header, overwrite=True)
         self.written.add(iteration)
         return path
