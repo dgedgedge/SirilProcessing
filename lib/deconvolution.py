@@ -307,7 +307,8 @@ def dering_plan(
             for ring in rings:   # médiane nulle par anneau : aucun biais sous le ciel
                 texture[ring] -= np.median(texture[ring])
             floors.append(np.minimum(b, np.median(b[sky]) + texture)[disk])
-            sources.append(b.copy())
+            if saturated:   # l'original n'est rétabli qu'autour des saturées
+                sources.append(b.copy())
         plan.append(DeringStar(
             window=np.s_[y0:y1, x0:x1], disk=disk, floors=tuple(floors),
             blend=(keep, tuple(sources)) if saturated else None))
@@ -1670,7 +1671,10 @@ class _DeconvolutionExecution:
         finally:
             close = getattr(self.detection_runner, 'close', None)
             if close is not None and self.detection_runner is not self.runner:
-                close()
+                try:
+                    close()
+                except Exception as error:   # ne pas masquer l'erreur du calcul
+                    logging.warning("Fermeture de la session Siril de détection impossible : %s", error)
 
 
 class SirilDeconvolutionProcessor(processor):

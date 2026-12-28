@@ -320,3 +320,32 @@ def test_median_filter_matches_scipy_bitwise(
         np.stack([median_filter(p, size=size, mode=mode) for p in holed]))
     np.testing.assert_array_equal(backend.median_filter(stack, 4, mode),
                                   np.stack([median_filter(p, size=4, mode=mode) for p in stack]))
+
+
+def test_deterministic_cudnn_context_is_exclusive_between_threads(monkeypatch):
+    """Les réglages cuDNN sont globaux : le contexte tient un verrou de module."""
+    import contextlib
+    import threading
+
+    import lib.torch_backend as tb
+
+    entered = []
+
+    @contextlib.contextmanager
+    def flags(**kwargs):
+        entered.append(kwargs)
+        yield
+
+    monkeypatch.setattr(torch.backends.cudnn, 'flags', flags)
+    with tb._deterministic_cudnn(torch):
+        assert entered == [dict(enabled=True, benchmark=False, deterministic=True, allow_tf32=False)]
+        other = []
+        worker = threading.Thread(target=lambda: other.append(tb._CUDNN_FLAGS_LOCK.acquire(timeout=.05)))
+        worker.start()
+        worker.join()
+        assert other == [False]
+    with pytest.raises(RuntimeError):
+        with tb._deterministic_cudnn(torch):
+            raise RuntimeError('échec dans le contexte')
+    assert tb._CUDNN_FLAGS_LOCK.acquire(blocking=False)
+    tb._CUDNN_FLAGS_LOCK.release()

@@ -39,7 +39,9 @@
 | [quality_processors.py](../../lib/quality_processors.py) | Séquencer les contrôles de qualité d'image sous forme de processeurs récursifs partageant les données |
 | diffuse_regions.py | Sélectionner les régions de référence par tailles et positions ; [algorithme et audit](../scripts/postProcess/diffuse-regions.md) |
 | [gpu_memory.py](../../lib/gpu_memory.py) | Rendre au pilote les réserves PyTorch et CuPy avant chaque étape et chaque précontrôle mémoire ; [politique de calcul](../scripts/postProcess/compute-backend.md#réserves-gpu-rendues-au-pilote) |
-| torch_backend.py | Sélectionner CUDA/MPS et partager les filtres, statistiques et opérations tableau PyTorch (couleur, bruit, AutoGHS) ; [contrats numériques](../scripts/postProcess/torch-compute.md) |
+| torch_backend.py | Sélectionner CUDA/MPS et partager les filtres, statistiques et opérations tableau PyTorch (couleur, bruit, masques de qualité, AutoGHS) ; [contrats numériques](../scripts/postProcess/torch-compute.md) |
+| [host_memory.py](../../lib/host_memory.py) | Estimer la RAM disponible (Linux, macOS, Windows, sans la swap) pour dimensionner le Drizzle, les canaux de la référence de qualité et le pool de processus ; [exécution simultanée](../scripts/postProcess/quality-processors.md#execution-simultanee) |
+| [parallel_tasks.py](../../lib/parallel_tasks.py) | Répartir des calculs indépendants sur des threads, des processus `fork` ou un pool persistant de processus `spawn`, résultats dans l'ordre ; [pool de processus](../scripts/postProcess/quality-processors.md#pool-de-processus) |
 | diffuse_filters.py | Exécuter les convolutions diffuses sur SciPy CPU ou PyTorch CUDA/MPS avec contrôle initial et audit ; [moteur et limites](../scripts/postProcess/diffuse-regions.md#6-filtrages-multiscales-sur-gpu) |
 | [quality_star_processors.py](../../lib/quality_star_processors.py) | Séparer la détection Siril, les mesures locales et la comparaison stellaire |
 | [restoration_quality.py](../../lib/restoration_quality.py) | Évaluer les candidats sur des masques indépendants des moteurs et du gradient |
@@ -53,7 +55,7 @@
 | [graxpert_models.py](../../lib/graxpert_models.py) | Acquérir et vérifier les poids à la demande |
 | [graxpert.py](../../lib/graxpert.py) | Encapsuler le débruitage ONNX natif GraXpert |
 | [siril_api.py](../../lib/siril_api.py) | Posséder les processus Siril, le transport API et les vues de modèles ; voir [sessions et API](../scripts/lightProcess/reference/SIRIL_API.md) |
-| [siril.py](../../lib/siril.py) | Fournir des sessions Siril autonomes via sirilpy (Siril ≥ 1.4.4, erreurs fatales) et la lecture, la modification et l’écriture des séquences FITS |
+| [siril.py](../../lib/siril.py) | Fournir des sessions Siril autonomes via sirilpy (Siril ≥ 1.4.4, erreurs fatales), une [session persistante](../scripts/lightProcess/reference/SIRIL_API.md#session-persistante) pour les lots répétés, et la lecture, la modification et l’écriture des séquences FITS |
 | [darkprocess.py](../../lib/darkprocess.py) | Gérer la constitution et la mise à jour de la bibliothèque de master darks |
 | [lightprocessor.py](../../lib/lightprocessor.py) | Découvrir les sessions de lights, grouper les images et orchestrer leur calibration |
 | [light_calibration.py](../../lib/light_calibration.py) | Calibrer une séquence de lights et construire récursivement le master flat associé avec l'interface commune des traitements |

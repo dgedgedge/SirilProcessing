@@ -211,7 +211,7 @@ Les options et leurs défauts sont déclarés par leurs propriétaires :
 
 | Classe | Paramètres |
 | --- | --- |
-| `MaskPreparationProcessor` | seuil des sources, échelles, croissance des masques |
+| `MaskPreparationProcessor` | seuil des sources, échelles, croissance des masques ; moteur des flous et des cartes locales ([préparation de la référence](#preparation-reference)) |
 | `SkyTileProcessor` | taille des tuiles |
 | `DiffuseSignalProcessor` | plafond des régions, stratifié par tailles et positions ; backend des filtres multiscales |
 | `SkyNoiseProcessor` | effectif minimal, gain, significativité, plafond et lots |
@@ -260,28 +260,47 @@ contiennent aussi la durée de leur détection Siril, y compris pour les essais
 de déconvolution. Ces détails complètent les [temps par moteur et par chaîne](timings.md).
 
 La détection est séparée du calcul de débruitage ou de déconvolution Siril pour
-mesurer son propre coût. Cela implique des appels Siril distincts, dont les
-temps de démarrage et de lecture sont inclus. La séparation ne garantit donc
-pas une accélération. Aucun cache entre lancements n'est introduit.
+mesurer son propre coût. Dans une déconvolution, toutes les détections d'une
+exécution passent par une seule session Siril
+([session persistante](../lightProcess/reference/SIRIL_API.md#session-persistante)) :
+le lancement de Siril (environ une seconde) n'est payé qu'une fois. Les autres
+appels Siril (déconvolution `rl`, PSF aveugle, débruitage) gardent une
+session propre par lot. Aucun cache entre lancements n'est introduit.
+
+<a id="caches-image-avant"></a>
 
 Dans un même processus, une recherche de netteté évalue des dizaines de
-candidats contre la même image avant. Deux mesures de cette image, qui ne
-dépendent pas du candidat, sont calculées une fois puis réutilisées
-(`BoundedCache`, huit entrées par mesure, la plus anciennement lue sortant
-d'abord). Chaque cache est porté par la classe de son processeur : c'est un
-état partagé par tous les threads du processus (pas avec les processus fils),
-borné et sans effet sur les résultats. Deux threads qui demandent en même temps une mesure absente peuvent
-la calculer chacun, avec le même résultat :
+candidats contre la même image avant. Les mesures de cette image qui ne
+dépendent pas du candidat sont calculées une fois puis réutilisées
+(`BoundedCache`, la plus anciennement lue sortant d'abord). Sauf les deux
+dernières lignes du tableau, portées par la référence préparée et par
+l'exécution de déconvolution, chaque cache est porté par la classe de son
+processeur : c'est un état partagé par tous les threads du processus (pas avec
+les processus fils), borné et sans effet sur les résultats. Deux threads qui demandent en même temps une mesure absente
+peuvent la calculer chacun, avec le même résultat :
 
-| Mesure de l'image avant | Clé |
-|---|---|
-| Ajustements aux positions initiales (`ReferenceStarMeasurementProcessor`) | fichier (chemin résolu, inode, taille, dates de modification et de changement d'état), canal, rayon, catalogue |
-| Autocorrélation du champ d'étoiles (`StellarGhostProcessor`) | contenu du plan (forme, type, empreinte BLAKE2 des octets), FWHM |
+| Mesure réutilisée | Clé | Entrées |
+|---|---|---|
+| Ajustements aux positions initiales (`ReferenceStarMeasurementProcessor`) | fichier (chemin résolu, inode, taille, dates de modification et de changement d'état), canal, rayon, catalogue | 8 |
+| Autocorrélation du champ d'étoiles (`StellarGhostProcessor`) | contenu du plan (forme, type, empreinte BLAKE2 des octets), FWHM | 8 |
+| Masque de ciel (40e centile) et bruit avant du diagnostic historique (`LegacyNoiseProcessor`) | contenu du plan | 8 |
+| Mesures avant de chaque étoile pour les halos (`StellarHaloProcessor`) : fenêtre, fond et σ du ciel, pic, profil, profondeur, remontée, puis grain de l'anneau | contenu du plan, puis position et FWHM de l'étoile | 8 plans, 8 192 entrées par plan |
+| Géométries des anneaux (`StellarRingProcessor`, `StellarHaloProcessor`) : masques et index des anneaux de 1 px | rayon et FWHM ; décalage sous-pixel en plus pour les halos | 2 048 par classe |
+| Plan du signal diffus (`DiffuseSignalProcessor`), voir [régions diffuses](diffuse-regions.md#plan-image-avant) | référence préparée, plafond des régions | 4 par référence |
+| Seuils de relèvement du halo sombre ([déconvolution](deconvolution.md#deconvolution-dering)) | fichiers de la source et de son catalogue, orientation | 3 par exécution |
 
 Un fichier remplacé ou réécrit change d'inode ou de date, un plan modifié
-change d'empreinte : la mesure est alors recalculée. Les résultats sont identiques
-avec ou sans cache ; sur deux recherches Richardson-Lucy complètes, le temps
-a baissé d'environ 9 %.
+change d'empreinte : la mesure est alors recalculée. Le hachage d'une image
+entière de trois canaux coûte environ 0,1 s. Seul le plan après est filtré à
+chaque essai par le bruit historique et par le grain des halos. Les médianes
+des anneaux de 1 px d'une vignette sont tirées d'un seul tri, avec les
+conventions de `np.median` (effectif pair, NaN, anneau vide). Les résultats
+sont identiques avec ou sans cache : rapports d'artefacts identiques octet
+pour octet sur plusieurs candidats successifs d'une galaxie, en zone et sur
+l'image entière. Sur deux recherches Richardson-Lucy complètes, les deux
+premiers caches avaient réduit le temps d'environ 9 % ; celui des halos
+divise par deux le contrôle des halos dès le deuxième candidat (SciPy), et
+réduit l'étape Richardson-Lucy d'environ 4 % sur une galaxie.
 
 <a id="execution-simultanee"></a>
 
@@ -321,12 +340,142 @@ La variable d'environnement `SIRIL_PARALLEL_MODE` règle l'exécution :
 
 Une autre valeur est refusée par une erreur au premier calcul parallèle
 d'AutoGHS. Les contrôles de qualité, qui partagent le GPU, Siril et des objets
-en mémoire, ne sont jamais placés dans des processus séparés. Voir les
+en mémoire, ne sont jamais placés dans des processus séparés ; seuls les
+ajustements stellaires, calculs purs sur de petites fenêtres, le sont
+([pool de processus](#pool-de-processus)). Voir les
 [essais AutoGHS en parallèle](ghs-quartiles.md#essais-en-parallele).
 
-Limite : deux contrôles qui utilisent le GPU (bruit sur tuiles et filtrages du
-signal diffus avec PyTorch) peuvent tourner en même temps. Ce partage n'a pas
-été testé sur MPS (Mac) ; `SIRIL_PARALLEL_MODE=serial` permet de l'écarter.
+**Canaux de la référence.** `MaskPreparationProcessor` traite les canaux en
+trois passes : étoiles et cartes locales, structures diffuses une fois toutes
+les étoiles connues, puis cartes du ciel. Dans chaque passe, les canaux sont
+indépendants et traités simultanément dans des threads ; les masques sont
+combinés dans l'ordre des canaux, comme en série. Leur nombre,
+`QualityReference.channel_workers()`, consigné dans le rapport de préparation
+(`channel_workers`), est le plus grand que la mémoire permet, sans dépasser
+le nombre de canaux :
+
+- RAM : un canal en plus demande `CHANNEL_HOST_BYTES_PER_PIXEL` = 64 octets
+  par pixel du plan (environ 50 mesurés sur une image de 9 Mpx, marge
+  comprise), dans `CHANNEL_HOST_MEMORY_FRACTION` = 50 % de la RAM disponible ;
+- GPU (CUDA ou MPS) : chaque canal demande l'estimation du moteur des masques
+  (64 octets par pixel, voir [préparation](#preparation-reference)), dans 80 %
+  de la mémoire libre relevée au contrôle du moteur ;
+- un seul canal avec `SIRIL_PARALLEL_MODE=serial`, ou pour une image mono.
+
+Les canaux étant indépendants, le résultat ne dépend pas de ce nombre.
+
+<a id="pool-de-processus"></a>
+
+**Pool de processus.** Les ajustements stellaires
+([mesures aux positions initiales](reference-stars.md#ajustements-paralleles))
+sont nombreux, courts et tenus par le GIL : des threads ne les accélèrent pas.
+`lib.parallel_tasks.process_map` les répartit sur un pool **persistant** de
+processus `spawn` :
+
+- le pool est créé au premier appel et gardé jusqu'à la fin du programme ; il
+  est recréé si le nombre de processus demandé change. Un processus disparu
+  (`BrokenProcessPool`) fait échouer l'appel en cours et recréer le pool à
+  l'appel suivant ;
+- les processus `spawn` sont neufs, sans état hérité (GPU, verrous de
+  threads), comme sur macOS. La fonction appelée doit être définie au niveau
+  d'un module importable ; fonction et arguments sont sérialisés ;
+- le script principal est masqué aux enfants pendant leur lancement : un
+  enfant ne l'importe pas, et ne relance donc pas le traitement d'un script
+  sans garde `if __name__ == '__main__'` ;
+- chaque processus fixe à 1 `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
+  `MKL_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS` et `NUMEXPR_NUM_THREADS` avant
+  de charger NumPy et SciPy. Sinon chaque processus lançait ses propres fils
+  OpenBLAS et ils se disputaient les cœurs : sur 12 cœurs, la comparaison
+  stellaire d'un candidat passait de 0,22 à 0,12 s avec huit processus. Le
+  processus appelant garde ses propres fils ;
+- le nombre de processus est borné par `CpuConfig.get_limit()`, les
+  processeurs utilisables et, si l'appelant donne la mémoire d'un processus,
+  par la RAM : `memory_workers` accorde `PROCESS_MEMORY_FRACTION` = 50 % de la
+  RAM disponible (`lib.host_memory`), plus la mémoire des processus déjà
+  lancés du pool, sinon le pool se réduirait à chaque appel. Une RAM inconnue
+  ne permet aucun processus : exécution en série ;
+- deux lots de tâches par processus ; résultats dans l'ordre d'entrée,
+  identiques à l'exécution en série ; la première exception, dans l'ordre
+  d'entrée, est propagée ;
+- exécution en série, dans le processus appelant, sous le nombre minimal de
+  tâches de l'appelant, avec un seul processus permis, ou avec
+  `SIRIL_PARALLEL_MODE` à `serial` ou `thread`.
+
+Le démarrage du pool coûte environ une seconde, une fois par programme.
+
+Limite : deux contrôles qui utilisent le GPU (bruit sur tuiles, filtrages du
+signal diffus, masques de la référence et filtres médians avec PyTorch)
+peuvent tourner en même temps, ainsi que les canaux de la référence. Les
+convolutions CUDA déterministes (flous gaussiens) sont toutefois envoyées au
+GPU une à une entre fils
+([verrou cuDNN](torch-compute.md#flous-et-filtres-medians-exacts)) ; les
+autres opérations ne sont pas sérialisées. Ce
+partage n'a pas été testé sur MPS : aucune voie MPS n'a été exécutée sur un
+vrai Mac ; `SIRIL_PARALLEL_MODE=serial` permet de l'écarter. La variable
+`VECLIB_MAXIMUM_THREADS` (Accelerate, macOS) n'a pas non plus été vérifiée sur
+Mac.
+
+<a id="preparation-reference"></a>
+
+### 3.2. Préparation de la référence sur GPU
+
+Les masques et cartes de la référence ([définitions](quality.md#masques-indépendants-des-moteurs))
+sont calculés une fois par source. Leur moteur est choisi à la construction de
+`QualityReference` : `--quality-mask-backend auto|cpu|cuda|mps` (défaut non
+défini) surcharge `--compute-backend`. Le contrôle est celui du
+[moteur PyTorch commun](torch-compute.md), avec une estimation de
+`MASK_BYTES_PER_PIXEL` = 64 octets par pixel du plan ; en `auto`, le CPU
+(SciPy, NumPy) est choisi avec avertissement si CUDA et MPS sont absents ou si
+la mémoire manque. Le moteur effectif est consigné dans
+`segmentation.compute_backend` de l'audit de la référence.
+
+| Calcul | CUDA | MPS | CPU |
+|---|---|---|---|
+| Flous gaussiens (σ 1 et 3 des étoiles, échelles diffuses, flou large) | `plane_gaussian` exact : identique au bit près à SciPy | `plane_gaussian` en float32, écart accepté | SciPy |
+| Niveau et dispersion des tuiles (cartes locales) | toutes les tuiles en un appel, identique au bit près à la boucle NumPy | même calcul en float32, identique au bit près à la boucle NumPy (contrairement aux flous) | boucle NumPy |
+| Maximum local, dilatations, interpolation des cartes | SciPy | SciPy | SciPy |
+
+Le contrat numérique de `plane_gaussian` est dans
+[Calculs PyTorch](torch-compute.md#flous-et-filtres-medians-exacts). Sur
+quatre images réelles, la voie CUDA a donné des masques et des cartes
+identiques au bit près à SciPy. La voie float32, mesurée sur CUDA en la
+forçant, fait basculer 1 à 110 pixels de masque sur 9 millions et laisse les
+cartes de fond et de bruit à 4,5e-6 près en absolu. Cet écart est accepté
+pour MPS ; son effet sur les scores n'est pas mesuré, et cette voie n'a
+jamais été exécutée sur un vrai Mac.
+
+Les statistiques des tuiles (`QualityReference._tile_statistics_torch`) rangent
+les tuiles du découpage de `np.array_split` dans un tableau tuiles × pixels,
+complété de cases invalides, puis prennent les médianes par tri. Elles
+reproduisent les conventions de NumPy 2, version minimale exigée par
+`requirements.txt` (NumPy 1 laisserait un petit écart) : moyenne des deux valeurs centrales
+d'un effectif pair dans le type du plan, `MAD_SCALE` appliqué en float32,
+seuil de 3 σ arrondi au type du plan ; la fin du calcul en double se fait
+avec NumPy, MPS n'ayant pas de float64. Le résultat est identique au bit près
+à la boucle NumPy, en test et sur deux images réelles (voie MPS simulée sur
+tenseurs CPU). Un plan non fini, ou float64 sur MPS, passe par la boucle
+NumPy. La valeur globale de repli n'est calculée que si une tuile a moins de
+32 échantillons.
+
+**Supports partagés.** La convolution normalisée de la segmentation diffuse
+divise par le flou des pixels admissibles (hors étoiles et pixels invalides).
+Ce support ne dépend que des masques communs aux canaux :
+`QualityReference.diffuse_supports` le calcule une fois par échelle, réparti
+sur les threads des canaux, puis le passe à chaque canal. Avec trois canaux et
+cinq échelles, cela fait dix flous de moins ; un plan float32 par échelle est
+gardé pendant la passe diffuse. Les références obtenues sont identiques au
+calcul par canal, en zone et sur l'image entière, en série comme en threads.
+
+Le même moteur sert aux filtres médians du bruit historique
+(`LegacyNoiseProcessor`, 3 × 3) et du grain des halos
+(`StellarHaloProcessor`, fenêtres de même taille filtrées ensemble) :
+`median_filter` y est identique au bit près à SciPy.
+
+Mesures sur une carte CUDA : la préparation complète d'une référence est
+passée de 41 à 14 s sur l'image entière d'une galaxie, et de 36 à 10 s sur une
+autre cible réelle, masques identiques au bit près. Il reste surtout les
+convolutions en float64, lentes sur cette carte (environ 4,5 s), et
+l'interpolation SciPy des cartes (environ 1,8 s).
 
 ## 4. Vérifications
 
@@ -336,7 +485,18 @@ les rapports et les échecs. Il vérifie aussi que l'exécution simultanée donn
 les mêmes résultats qu'en série, garde l'audit série et l'exception d'origine
 en cas d'échec, et ne relance pas les contrôles calculés pendant l'étape
 stellaire ; `tests/test_parallel_tasks.py` vérifie l'ordre des résultats, les
-modes, la limite de processeurs et l'isolement des processus `fork`. Une horloge déterministe vérifie une durée distincte
+modes, la limite de processeurs, l'isolement des processus `fork`, le pool
+`spawn` persistant, sa borne par la RAM, un fil de calcul par processus et la
+protection d'un script principal sans garde. `tests/test_restoration_quality.py`
+vérifie l'exactitude des statistiques de tuiles sur tenseurs, les canaux
+simultanés identiques à la série, les supports partagés et le nombre de
+canaux selon la mémoire ; `tests/test_torch_backend.py` compare
+`plane_gaussian` et `median_filter` à SciPy, voies CUDA et MPS simulées sur
+tenseurs CPU (ce n'est pas une exécution sur le matériel). Il vérifie aussi
+qu'un seul fil à la fois tient le contexte cuDNN déterministe, rendu même après
+une exception (`test_deterministic_cudnn_context_is_exclusive_between_threads`). `test_halo_before_measures_cache_keeps_results` et
+`test_ring_medians_match_numpy_masks` vérifient que caches et médianes
+groupées ne changent pas les résultats. Une horloge déterministe vérifie une durée distincte
 par feuille et une durée englobante par parent, sans attente artificielle.
 Les tests stellaires vérifient les mesures réelles sur étoiles synthétiques ;
 Siril est simulé dans les tests d'orchestration. Les contrôles existants de

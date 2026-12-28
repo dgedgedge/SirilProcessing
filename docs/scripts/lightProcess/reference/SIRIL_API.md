@@ -83,6 +83,35 @@ par exemple `record.incl` ou `record.H`. Ce sont des vues de données, pas
 des instances locales des classes sirilpy. Les méthodes privées et la gestion
 directe de `connect` / `disconnect` sont réservées à la session.
 
+<a id="session-persistante"></a>
+
+**Session persistante.** `run_commands` lance une session par lot. Quand des
+lots courts se répètent, le lancement de Siril (environ une seconde) domine.
+`lib.siril.PersistentSirilRunner` exécute alors les lots dans une seule
+session, ouverte au premier lot, avec le même contrat que `run_commands` :
+
+- chaque lot envoie `cd` vers son dossier de travail, puis ses réglages
+  (`requires 1.4.4`, `setcpu`, `setext fits`), puis ses propres commandes : il
+  ne dépend pas de l'état laissé par le lot précédent. Le plan
+  `<nom>.commands.json` contient les réglages et les commandes, pas `cd` ;
+- chaque lot garde son plan `<nom>.commands.json` et son journal `<nom>.log`,
+  extrait du journal de la session (`<nom de session>.log`, dans le dossier du
+  lot qui l'a ouverte) depuis le début du lot ;
+- une erreur ferme la session. Si Siril s'est arrêté pendant le lot, celui-ci
+  est rejoué une fois dans une session neuve ; une seconde erreur est
+  propagée, avec le journal du lot ;
+- un lot contenant `register`, ou lancé avec un fichier de préférences
+  (`initfile`), passe par `Siril.run_commands`, donc par une session propre
+  et l'audit de registration ;
+- les lots sont exécutés un à un (verrou) ; `close` termine Siril.
+
+La déconvolution l'utilise pour toutes les détections `findstar` d'une
+exécution, et ferme la session en fin d'exécution, y compris après une erreur.
+Ses autres appels Siril (`rl`, PSF aveugle) passent par `run_commands`.
+`tests/test_siril_persistent.py` vérifie la réutilisation de la session, les
+journaux par lot, le rejeu après un arrêt et les lots exclus, avec un Siril
+simulé.
+
 Le transport JSON est authentifié par un jeton de session et limité à 512 Mio
 par message. Il n’utilise pas pickle. Les appels d’une session sont sérialisés.
 Les tableaux, modèles, scalaires non finis et données binaires sont transportés

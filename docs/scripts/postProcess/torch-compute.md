@@ -7,7 +7,9 @@
 `TorchComputeBackend` (`lib.torch_backend`) partage la sélection CUDA/MPS,
 le précontrôle mémoire, les convolutions et les statistiques entre la
 [couleur finale](final-color.md), le [bruit sur tuiles](noise-tiles.md), les
-[filtres diffus](diffuse-regions.md) et [AutoGHS](auto-ghs-algorithm.md#cpu-cuda-et-ressources).
+[filtres diffus](diffuse-regions.md), la
+[préparation de la référence de qualité](quality-processors.md#preparation-reference),
+Richardson-Lucy et [AutoGHS](auto-ghs-algorithm.md#cpu-cuda-et-ressources).
 Il ne charge aucun modèle et ne modifie pas les images sources. PyTorch est déjà
 une dépendance de la restauration. AutoGHS y ajoute sa propre estimation
 mémoire, sa reprise CPU sur manque de mémoire GPU et sa précision float32 sur
@@ -17,7 +19,8 @@ MPS, décrites avec son algorithme.
 
 La politique globale est `--compute-backend auto|cpu`. Chaque traitement possède
 une surcharge locale facultative `auto|cpu|cuda|mps`, déclarée par sa classe :
-`--final-color-backend`, `--quality-noise-backend`, `--quality-diffuse-backend`.
+`--final-color-backend`, `--quality-noise-backend`, `--quality-diffuse-backend`,
+`--quality-mask-backend`, `--deconvolution-rl-backend`.
 Leur priorité est CLI > JSON > défaut non défini (héritage de la politique).
 Une surcharge locale reste prioritaire même si la politique générale est CPU.
 La sauvegarde reste explicite avec `-S`.
@@ -27,7 +30,9 @@ précontrôle ou un budget supérieur à 80 % de la mémoire disponible sélecti
 CPU avant calcul, avec avertissement. CUDA/MPS imposé échoue dans ce cas.
 La mémoire CUDA libre ou le budget MPS recommandé moins la mémoire pilote
 allouée est consulté, après avoir rendu au pilote les
-[réserves GPU inutilisées](compute-backend.md#réserves-gpu-rendues-au-pilote).
+[réserves GPU inutilisées](compute-backend.md#réserves-gpu-rendues-au-pilote),
+sans ramasse-miettes ; celui-ci n'est lancé, avant une seconde mesure, que si
+la mémoire manque.
 Ce contrôle est une estimation, pas une réservation.
 Les pannes après initialisation se propagent sans recommencer sur CPU. Seul
 AutoGHS en `auto` reprend une fois sur CPU après un manque de mémoire GPU.
@@ -49,6 +54,43 @@ AutoGHS en `auto` reprend une fois sur CPU après un manque de mémoire GPU.
   utilise des plans retirés en double sur CPU, puis des résidus normalisés
   convertis en float32 pour les statistiques GPU. Les flux diffus conservent
   leur règle distincte : une image float64 choisit CPU en auto, sans conversion.
+
+<a id="flous-et-filtres-medians-exacts"></a>
+
+**Flous et filtres médians exacts.** Deux opérations travaillent sur des plans
+NumPy et rendent le même résultat que SciPy :
+
+- `plane_gaussian(plan, σ)` reprend le noyau de `scipy.ndimage.gaussian_filter`
+  (troncature à 4 σ, rayon `int(4σ + 0,5)`) et son bord `reflect`. Sur CUDA, la
+  voie exacte accumule chaque passe en float64 puis arrondit au type d'entrée,
+  comme les tampons double de SciPy et sa sortie intermédiaire ; les
+  algorithmes cuDNN sont déterministes et TF32 désactivé. Le test synthétique
+  admet 1 ulp ; sur quatre images réelles, le résultat était identique au bit
+  près. MPS n'a pas de float64 : accumulation en float32, écart relatif de
+  l'ordre de 1e-6 ; un plan float64 y est refusé. Un plan 2D d'un autre type,
+  ou le CPU, passe par SciPy ;
+- `median_filter(plans, taille)` filtre un plan ou une pile de plans par tri
+  des fenêtres dépliées, par tranches de lignes (`MEDIAN_CHUNK_BYTES` =
+  256 Mio). La médiane d'un nombre impair de valeurs est une valeur du plan :
+  aucun arrondi, donc résultat identique au bit près à
+  `scipy.ndimage.median_filter`, aussi en float32 sur MPS. Bords `reflect` ou
+  `nearest` ; taille paire, autre bord, type non flottant, valeur non finie
+  ou float64 sur MPS passent par SciPy.
+
+Les tests automatiques de ces deux opérations (`tests/test_torch_backend.py`)
+s'exécutent sur tenseurs CPU qui suivent les voies CUDA et MPS, jamais sur le
+matériel. Sur CUDA réel, seuls des essais manuels sur images réelles ont été
+faits (masques de qualité et rapports d'artefacts identiques à SciPy). La
+voie MPS n'a jamais été exécutée sur un vrai Mac.
+
+Le réglage `torch.backends.cudnn.flags` est global au processus : en sortant
+de son contexte, un fil rétablirait TF32 pendant la convolution d'un autre.
+Les convolutions CUDA déterministes (`plane_gaussian` exact et les flous de
+`_torch_gaussian` sur CUDA) sont donc sérialisées entre fils par un verrou de
+module (`_CUDNN_FLAGS_LOCK`, via `_deterministic_cudnn`). Seul l'envoi des
+calculs à la file du GPU se fait sous le verrou ; le rapatriement vers l'hôte
+est hors verrou. Sur une référence RGB de 3000 × 3000 pixels, la préparation a
+pris 6,8 s avec ou sans verrou, avec des masques identiques.
 
 Les sorties d'image et petites matrices de statistiques sont rapatriées
 explicitement vers NumPy. `TorchArrayAPI` expose uniquement les opérations

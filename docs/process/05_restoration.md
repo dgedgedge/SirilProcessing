@@ -87,6 +87,18 @@ meilleur débruitage seul sont essayées, ou les nettetés seules si aucun
 débruitage seul n'est accepté avec un score strictement positif. Voir
 [la recherche réduite](../scripts/postProcess/restoration.md#restoration-early-stop).
 
+Une déconvolution creuse souvent, autour des étoiles, un anneau plus sombre
+que le ciel. Chaque candidat de Siril et de Richardson-Lucy est donc corrigé
+**avant ses mesures** (`--deconvolution-dering`, actif par défaut) : autour de
+chaque étoile du catalogue de l'image reçue, saturées comprises, un pixel
+devenu plus sombre que le niveau attendu (fond local plus grain de l'image
+reçue, sans dépasser l'image reçue) y est relevé. Autour des étoiles
+saturées, dont le sommet plat n'est pas une PSF, l'image reçue est rétablie,
+avec une transition progressive vers le candidat. Cosmic Clarity n'est pas
+corrigé. Les contrôles jugent donc l'image corrigée, et c'est elle qui est
+publiée si le candidat est retenu
+([méthode et rayons](../scripts/postProcess/deconvolution.md#deconvolution-dering)).
+
 ### 3.3. Contrôles
 
 - **Contrôle local** : chaque traitement est comparé à l’image qu’il a reçue.
@@ -96,6 +108,9 @@ débruitage seul n'est accepté avec un score strictement positif. Voir
 Les mesures portent sur la finesse et la rondeur des étoiles, les étoiles
 retrouvées, le bruit, les anneaux et halos autour des étoiles brillantes, les
 copies décalées des étoiles et la hauteur de leurs pics, et le signal diffus.
+Les étoiles sont repérées par la détection de Siril ; leur finesse est
+remesurée avant et après par le même ajustement, propre au projet
+([mesures aux positions initiales](../scripts/postProcess/reference-stars.md)).
 Une netteté qui dédouble les étoiles est rejetée ; dans une chaîne qui
 associe débruitage et netteté, ce dédoublement est jugé au contrôle local de
 la netteté, pas au contrôle final

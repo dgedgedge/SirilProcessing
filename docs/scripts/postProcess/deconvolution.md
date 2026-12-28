@@ -30,6 +30,16 @@ recherche, la [correction du halo sombre](#deconvolution-dering) et les
 l'image source : chaque calcul part d'une copie (`original.fits`) dans le
 dossier de l'opération.
 
+Les détections `findstar` d'une exécution, avant et après chaque essai,
+passent par une seule session Siril, ouverte à la première et fermée en fin
+d'exécution ([session persistante](../lightProcess/reference/SIRIL_API.md#session-persistante)) ;
+chacune garde son plan `<nom>.commands.json` et son journal `<nom>.log`. La
+déconvolution `rl` de Siril et la PSF aveugle gardent une session propre par
+lot. Le catalogue Siril fournit les positions des étoiles ; leurs
+FWHM, qui font le gain de finesse et le score, sont remesurées par
+l'[ajustement du projet](reference-stars.md) (`--deconvolution-reference-measurements`,
+actif par défaut).
+
 <a id="deconvolution-psf"></a>
 
 ## 2. PSF
@@ -261,6 +271,52 @@ important, et l'amortissement laisse surtout les étoiles
 corrigées ; sur une image non débruitée, c'est le contrôle du bruit qui arrête
 la recherche.
 
+<a id="rl-damping-scales"></a>
+
+**Échelles d'amortissement (essai).** `--deconvolution-rl-damping-scale`
+change la grandeur σ et la forme du seuil. Le défaut `intensity` est le
+comportement décrit ci-dessus ; les autres valeurs servent aux essais et ne
+sont pas validées :
+
+| Échelle | σ | Seuil de `U` |
+|---|---|---|
+| `intensity` (défaut) | MAD normalisée du plan | `T · σ` |
+| `pixel` | bruit de pixel : MAD normalisée des différences de voisins horizontales et verticales, divisée par √2 | `T · σ` |
+| `relative` | bruit de pixel | `max(T · σ, k · (u ⊛ P − fond))`, `k` = `--deconvolution-rl-damping-relative` (0,1) |
+| `poisson` | bruit de pixel | `T · √(σ² + s · max(0, u ⊛ P − fond))` |
+
+Le fond local est calculé sur une fenêtre de `W` = 4 côtés de PSF : l'image
+est sous-échantillonnée d'un pixel sur `f = max(1, ⌊W/16⌋)` dans chaque
+direction, filtrée par une médiane carrée à bords réfléchis de côté
+`max(3, ⌊W/f⌋)`, rendu impair (+1 s'il est pair), puis ramenée à la taille
+d'origine par interpolation bilinéaire (`scipy.ndimage.zoom`, ordre 1) si
+`f > 1`.
+
+`s` est la pente de la variance du bruit en fonction du signal au-dessus du
+fond (modèle de bruit de Poisson et de lecture, `σ² = σ²_fond + s · signal`).
+Elle est estimée ainsi :
+
+1. le plan est découpé en tuiles carrées sans recouvrement de côté `W`
+   (quatre côtés de PSF), depuis le premier pixel du tableau ; les bandes
+   incomplètes en fin de lignes et de colonnes sont ignorées ;
+2. pour chaque tuile, le signal est la médiane de (plan − fond local) et la
+   variance le carré de son bruit de pixel (MAD normalisée des différences de
+   voisins, divisée par √2) ;
+3. seules les tuiles au signal strictement positif sont gardées ;
+4. la variance est régressée sur le signal par une droite des moindres
+   carrés (`np.polyfit`, degré 1) ; `s` est sa pente.
+
+`s` vaut 0, ce qui ramène au seuil de l'échelle `pixel`, s'il reste moins de
+huit tuiles, si leur signal est constant (étendue nulle) ou si la pente n'est
+pas finie ou pas strictement positive. Le bruit de pixel s'annule sur une structure lisse ; sur
+une image débruitée, le bruit résiduel est corrélé et ce σ le sous-estime.
+Comme σ, le seuil absolu est mesuré sur la zone de recherche et réutilisé sur
+les autres images ; le fond et la pente `s` sont recalculés sur chaque image
+déconvoluée. Avec `T` = 0, l'échelle ne change rien (Richardson-Lucy
+classique).
+L'échelle `relative` laisse corriger les étoiles brillantes, où l'écart au
+modèle dépasse vite `T · σ`.
+
 Les fichiers FITS entiers sont ramenés à [0 ; 1] ; l'en-tête et `ROWORDER`
 sont conservés.
 
@@ -286,9 +342,11 @@ u ← u · ((d / (u ⊛ P)) ⊛ P†)^γ / (1 − γ · λ · div(∇u / √(|�
   différences arrière, opposée de l'adjoint de `∇`, sur l'estimation étendue ;
 - `λ` est multiplié par `γ` : la régularisation par itération équivalente ne
   dépend pas de l'exposant ;
-- `|∇u|` est régularisé par σ, la MAD normalisée du plan sur la zone de
-  recherche, déjà utilisée par l'amortissement (§ 5.1) ; cette dispersion
-  n'est pas une estimation du bruit des pixels. Ce choix atténue les
+- `|∇u|` est régularisé par le même σ que l'amortissement, mesuré sur la
+  zone de recherche et réutilisé sur les autres images : la MAD normalisée
+  des intensités du plan avec l'échelle `intensity` (défaut), qui n'est pas
+  une estimation du bruit des pixels, ou le bruit de pixel avec les échelles
+  `pixel`, `relative` et `poisson` ([échelles](#rl-damping-scales)). Ce choix atténue les
   variations du champ de directions là où le gradient est faible devant σ.
   Sans ce terme, le schéma explicite oscille sur un fond lisse (damier d'amplitude ≈ 2,5 λu, visible
   après étirement d'une image débruitée) ;
@@ -329,7 +387,14 @@ complémentaires, mesurées à gain égal :
   accepté.
 
 Pour chaque largeur, les instantanés `--deconvolution-rl-iterations` sont
-calculés en une passe puis évalués dans l'ordre. Par défaut, chaque valeur de
+évalués dans l'ordre et **calculés à la demande** : chacun reprend le calcul
+depuis le précédent (`RichardsonLucyRun`). L'état d'une itération est
+entièrement défini par l'intérieur de l'estimation, ses marges étant
+réfléchies : la reprise donne un résultat identique au bit près à un calcul
+d'un seul tenant. Les instantanés qui suivent l'arrêt d'une recherche ne sont
+ni calculés ni écrits ; leurs fichiers sont absents du dossier de travail. Le
+FITS d'entrée, la luminance et le seuil sont préparés une fois par image,
+largeur et réglage d'amortissement. Par défaut, chaque valeur de
 `0.25 0.5 0.75 1 1.25 1.5 2 3 5 10 20 40` est arrondie au multiple de `γ` le
 plus proche (moitié vers le haut, `γ` au moins) ; les doublons sont retirés,
 ainsi que les instantanés de plus de 1000 sous-itérations. Avec `γ = 0,25`
@@ -370,22 +435,48 @@ brillante simplement absente n'arrête rien) : l'erreur est consignée dans
 `adaptive_psf_error` et aucune largeur n'est essayée. L'échec de construction
 de la PSF d'une largeur suivante est enregistré comme essai en échec, avec le
 libellé de cette largeur ; une erreur pendant la recherche d'une largeur est
-consignée dans `psf_search_errors[]`. Ces échecs n'empêchent pas les autres
-largeurs d'être essayées.
+consignée dans `psf_search_errors[]`, de même qu'une erreur de calcul d'un
+instantané. Ces échecs n'empêchent pas les autres largeurs d'être essayées.
+
+<a id="rl-relative-candidate"></a>
+
+**Candidat d'amortissement relatif (essai).** Avec
+`--deconvolution-rl-relative-candidate` (désactivé par défaut), chaque largeur
+est aussi cherchée sur les zones avec un second réglage, l'échelle `relative`
+à `T` = 3 et `k` = 0,3 (`RL_RELATIVE_CANDIDATE`), s'il diffère du réglage
+demandé. Les couples (réglage, largeur) sont classés ensemble par score de
+zone, le réglage demandé d'abord à égalité, puis passent sur l'image entière
+selon la règle ci-dessus ; le réglage retenu est consigné dans
+`selected_damping`. Ses fichiers et libellés prennent le suffixe
+`_<échelle><T>k<k>` (`central_w2_relative3k0.3_rl_it001`,
+`full_trial_w2_relative3k0.3`) ; ceux du réglage demandé restent inchangés.
+L'option double à peu près les essais sur les zones : sur trois cibles
+réelles, l'étape Richardson-Lucy a pris environ deux fois plus de temps. Le
+candidat a été retenu sur une galaxie (score 1,49 contre 1,00), et le réglage
+par défaut conservé, au même score, sur les deux autres. Ces trois essais ne
+suffisent pas à en faire le défaut.
 
 Ce moteur n'a pas d'essai simple et n'utilise ni l'alpha, ni le pas, ni
 `--deconvolution-adaptive`. L'audit conserve `exponent`, `damping_sigma`,
+`damping_scale`, `damping_relative` (`null` hors échelle `relative`),
+`damping_candidates[]` (réglages cherchés en plus), `selected_damping`,
 `tv_lambda`, `regularization` (`tv` ou `null`), `channel_sigma` (liste d'une
 seule valeur, celle du plan déconvolué), `deconvolved_plane` (`luminance` ou
 `mono`), `compute_backend`, `adaptive_searches[]` (par largeur :
 `psf_half_width_fwhm`, `psf_path`, `trials`, `accepted_iterations`,
 `stopped_at_iterations`, `zone_score` (`null` sans dose acceptée),
 `full_trial` (largeur essayée sur l'image entière), `selected_iterations`,
-`full_score`, présent seulement si la largeur est acceptée sur l'image entière),
+`full_score`, présent seulement si la largeur est acceptée sur l'image
+entière, et le réglage d'amortissement de la recherche),
 `selected_psf_half_width_fwhm`, `selected_iterations`, `psf_search_errors[]`
-(`psf_half_width_fwhm`, `error`), `adaptive_psf_error` en cas d'abandon
-et `timings.rl_seconds`. Chaque essai donne aussi `iterations` (équivalentes),
-`sub_iterations` et `psf_half_width_fwhm`. Les instantanés sont nommés
+(`psf_half_width_fwhm`, `error`, plus `damping_scale` et `damping_sigma` pour
+une recherche du candidat relatif), `adaptive_psf_error` en cas d'abandon
+et `timings.rl_seconds` (préparation et calcul des instantanés). Chaque essai
+donne aussi `iterations` (équivalentes), `sub_iterations`,
+`psf_half_width_fwhm`, `damping_scale` et `damping_relative`. La pente `s` de
+l'échelle `poisson` figure dans le rapport de `deconvolve_fits` et de
+`RichardsonLucyRun` (`variance_slope`), mais n'est pas recopiée dans l'audit
+de la déconvolution. Les instantanés sont nommés
 `central_w2_rl_it000p25`, `bright_w5_rl_it001`, `full_w2_rl_it001p25`… (la
 virgule devient `p`, deux à six décimales) ; les essais sur l'image entière `full_trial_w2`,
 `full_trial_w2_2`…
@@ -422,6 +513,10 @@ le resserrement des ailes et le gain du cœur sont conservés.
 Autour des étoiles saturées (marquées par Siril, ou pic dans une FWHM d'au
 moins 95 % du maximum d'un canal), l'original est rétabli dans le même disque,
 avec un raccord cosinus depuis 3 FWHM : leur sommet plat n'est pas une PSF.
+Les seuils de relèvement ne dépendent que de l'entrée, de son catalogue et
+de l'orientation : ils sont calculés une fois (`dering_plan`) puis appliqués
+à chaque candidat (`apply_dering`), avec les mêmes résultats. Une exécution
+en garde trois (zone centrale, zone brillante, image entière).
 L'audit `dering` donne `star_count`, `saturated_count`, `lifted_pixels` et
 `lifted_fraction`. `--no-deconvolution-dering` désactive la correction pour
 comparer. Cosmic Clarity n'y est pas soumis.
@@ -592,6 +687,9 @@ défauts).
 | `--deconvolution-rl-psf-widths` | `2 5` | Demi-côtés de PSF essayés, en FWHM des étoiles, valeurs > 0 ; image entière par score de zone décroissant, arrêt à la première acceptée à la dose classée, sinon meilleur score |
 | `--deconvolution-rl-exponent` | `0.25` | Exposant γ de la correction, dans ]0 ; 1] (1 : Richardson-Lucy classique) |
 | `--deconvolution-rl-damping` | `1.0` | Seuil d'amortissement T en σ du plan déconvolué (luminance ou mono), ≥ 0 |
+| `--deconvolution-rl-damping-scale` | `intensity` | [Échelle du seuil](#rl-damping-scales) : `intensity`, `pixel`, `relative` ou `poisson` ; essai |
+| `--deconvolution-rl-damping-relative` | `0.1` | Tolérance relative `k` de l'échelle `relative`, ≥ 0 ; essai |
+| `--deconvolution-rl-relative-candidate` / `--no-deconvolution-rl-relative-candidate` | désactivé | Chercher aussi chaque largeur avec l'échelle `relative`, `T` 3, `k` 0,3 ([candidat](#rl-relative-candidate)) ; essai |
 | `--deconvolution-rl-tv` | `0` | Poids λ de la [régularisation TV](#rl-tv), dans [0 ; 0,25[ ; 0 : sans régularisation |
 | `--deconvolution-rl-backend` | non définie | Surcharge `auto`, `cpu`, `cuda` ou `mps` de `--compute-backend` |
 | `--deconvolution-output` | dossier du rapport | FITS accepté ; non mémorisé |
@@ -626,6 +724,12 @@ défauts).
   seconde par essai sur une image de galaxie. En parallèle des autres
   contrôles sur une grande image, plusieurs dizaines de secondes ont été
   mesurées, avant la mise en cache.
+- L'audit JSON de la déconvolution n'est écrit qu'en fin d'exécution,
+  acceptée, refusée ou en erreur : le réécrire après chaque essai coûtait
+  environ 10 % d'une recherche Richardson-Lucy. Un arrêt brutal du processus
+  perd donc l'audit en cours.
+- Les échelles d'amortissement autres que `intensity` et le candidat relatif
+  sont des essais, comparés sur trois cibles seulement.
 - Les contrôles mesurent des étoiles, du bruit et des anneaux ; ils ne
   remplacent pas l'inspection visuelle des étoiles brillantes et des
   nébulosités.
@@ -636,7 +740,7 @@ défauts).
 PIP_NO_INDEX=1 .venv/bin/python -m pytest -q \
   tests/test_deconvolution.py tests/test_deconvolution_quality.py \
   tests/test_richardson_lucy.py tests/test_quality_processors.py \
-  tests/test_restoration_chains.py
+  tests/test_restoration_chains.py tests/test_siril_persistent.py
 ```
 
 Ces tests utilisent des images synthétiques et un Siril simulé pour

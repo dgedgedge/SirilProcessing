@@ -9,10 +9,11 @@ from __future__ import annotations
 import builtins
 import importlib
 import logging
-from contextlib import nullcontext
+import threading
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING
 from types import ModuleType
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 
@@ -26,6 +27,19 @@ if TYPE_CHECKING:
 
 # torch.histc compte en float32 : exact jusqu'à 2**24 valeurs par appel.
 HISTC_EXACT_COUNT = 1 << 24
+
+# torch.backends.cudnn.flags modifie un réglage global au processus : en sortant
+# du contexte, un fil rétablirait TF32 pendant la convolution d'un autre. Les
+# convolutions déterministes sont donc sérialisées.
+_CUDNN_FLAGS_LOCK = threading.RLock()
+
+
+@contextmanager
+def _deterministic_cudnn(torch: ModuleType) -> Iterator[None]:
+    """Contexte cuDNN déterministe sans TF32, exclusif entre fils."""
+    with _CUDNN_FLAGS_LOCK, torch.backends.cudnn.flags(
+            enabled=True, benchmark=False, deterministic=True, allow_tf32=False):
+        yield
 
 
 def numpy_dtype(dtype: object) -> np.dtype:
@@ -146,9 +160,7 @@ class TorchComputeBackend:
             self._kernels[key] = torch.as_tensor(kernel, dtype=tensor.dtype, device=tensor.device)
         kernel = self._kernels[key]
         radius = kernel.numel() // 2
-        context = (torch.backends.cudnn.flags(enabled=True, benchmark=False,
-                                             deterministic=True, allow_tf32=False)
-                   if tensor.device.type == 'cuda' else nullcontext())
+        context = _deterministic_cudnn(torch) if tensor.device.type == 'cuda' else nullcontext()
         with context:
             for axis in (2, 3):
                 length = tensor.shape[axis]
@@ -197,8 +209,7 @@ class TorchComputeBackend:
             kernel = self._kernels[key]
             radius = kernel.numel() // 2
             # Algorithmes cuDNN déterministes : même ordre d'accumulation à chaque appel.
-            with torch.backends.cudnn.flags(enabled=True, benchmark=False,
-                                            deterministic=True, allow_tf32=False):
+            with _deterministic_cudnn(torch):
                 for axis in (2, 3):
                     length = tensor.shape[axis]
                     indices = torch.arange(-radius, length + radius, device=self.device)

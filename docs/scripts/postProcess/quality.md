@@ -216,7 +216,8 @@ Les options suivent CLI > JSON sauvegardé > défaut, avec sauvegarde explicite 
 | `--quality-mode` | `reliable` | `legacy` conserve les métriques historiques |
 | `--quality-tile-size` | 64 | Taille des tuiles, pixels ; minimum 16 |
 | `--quality-min-tiles` | 4 | Minimum de tuiles ; minimum configurable 2 |
-| `--quality-diffuse-backend` | politique globale | Filtres diffus : `auto`, `cpu` ou `cuda` forcé |
+| `--quality-diffuse-backend` | politique globale | Filtres diffus : `auto`, `cpu`, `cuda` ou `mps` |
+| `--quality-mask-backend` | politique globale | Masques et cartes de la référence, filtres médians des contrôles : `auto`, `cpu`, `cuda` ou `mps` ([préparation](quality-processors.md#preparation-reference)) |
 | `--quality-max-diffuse-regions` | 256 | Plafond des régions diffuses par tailles et positions ; 0 pour toutes |
 | `--quality-max-noise-tiles` | 256 | Plafond spatial des tuiles évaluées ; 0 pour toutes |
 | `--quality-noise-batch-size` | 32 | Taille maximale des lots CPU/GPU, de 1 à 256 |
