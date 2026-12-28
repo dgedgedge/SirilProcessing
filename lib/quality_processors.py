@@ -969,9 +969,13 @@ class MaskPreparationProcessor(QualityProcessor):
 
         # Toutes les étoiles RGB sont exclues avant toute détection diffuse :
         # sinon leur lumière lissée devient un faux fond diffus jusque dans le ciel.
+        # Supports de la convolution normalisée : communs aux canaux, un flou
+        # par échelle (au lieu d'un par canal et par échelle).
+        supports = reference.diffuse_supports(per_channel)
+
         def diffuse(clean: np.ndarray, background: np.ndarray, sigma: np.ndarray) -> tuple:
             objects, unsupported, scales_audit = reference._diffuse_objects(
-                clean - background, sigma
+                clean - background, sigma, supports
             )
             # Diagnostic conservateur à grande échelle, indépendant du fond local.
             floor = (
@@ -994,7 +998,7 @@ class MaskPreparationProcessor(QualityProcessor):
             reference.object_mask |= objects
             reference.uncertain_mask |= uncertain
             reference.segmentation_audit.append(scales_audit)
-        del channels
+        del channels, supports
         reference.object_mask = binary_dilation(
             reference.object_mask, iterations=max(1, reference.growth)
         )

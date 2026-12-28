@@ -11,6 +11,7 @@ import argparse
 import copy
 import hashlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -285,8 +286,24 @@ class QualityReference:
         """Flou gaussien des masques, sur le moteur choisi (voir _mask_backend)."""
         return self.mask_backend.plane_gaussian(plane, scale)
 
+    def diffuse_supports(self, mapper: Callable[..., list] | None = None) -> dict[float, np.ndarray]:
+        """Support de la convolution normalisée à chaque échelle : flou des pixels admissibles.
+
+        Ne dépend que des masques d'étoiles et de pixels invalides, communs à
+        tous les canaux : calculé une fois pour tous. ``mapper(fonction,
+        tâches)`` répartit les échelles (par exemple sur des fils) et rend les
+        résultats dans l'ordre ; en série à défaut.
+        """
+        weights = (~(self.star_mask | self.invalid_mask)).astype(np.float32)
+        scales = [float(scale) for scale in self.scales]
+        tasks = [(weights, scale) for scale in scales]
+        blurred = (mapper(self.gaussian, tasks) if mapper is not None
+                   else [self.gaussian(*task) for task in tasks])
+        return dict(zip(scales, blurred))
+
     def _diffuse_objects(
-        self, residual: np.ndarray, sigma: np.ndarray
+        self, residual: np.ndarray, sigma: np.ndarray,
+        supports: dict[float, np.ndarray] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, list[JSONReport]]:
         """Détecte les structures étendues sans diffuser les étoiles dans le ciel.
 
@@ -297,16 +314,19 @@ class QualityReference:
         peut inclure du signal : c’est une limite conservative de segmentation,
         jamais l’estimateur utilisé pour classer les débruitages. Un échantillon
         spatial régulier limite le coût sur les mosaïques. Voir quality.md.
+        ``supports`` : résultat de diffuse_supports, partagé par les canaux ;
+        calculé ici à défaut.
         """
         admissible = ~(self.star_mask | self.invalid_mask)
-        weights = admissible.astype(np.float32)
+        if supports is None:
+            supports = self.diffuse_supports()
         masked = np.where(admissible, residual, 0)
         objects = np.zeros(residual.shape, dtype=bool)
         unsupported = np.zeros(residual.shape, dtype=bool)
         audit = []
         stride = max(1, int(np.ceil(np.sqrt(residual.size / MAX_SEGMENTATION_SAMPLES))))
         for scale in self.scales:
-            support = self.gaussian(weights, scale)
+            support = supports[float(scale)]
             usable = admissible & (support >= MIN_FILTER_SUPPORT)
             unsupported |= admissible & ~usable
             filtered = self.gaussian(masked, scale) / np.maximum(

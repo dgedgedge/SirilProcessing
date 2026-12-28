@@ -465,6 +465,29 @@ def test_concurrent_channels_match_serial_preparation(tmp_path, monkeypatch):
     assert serial.channel_workers() == 1
 
 
+def test_shared_diffuse_supports_match_per_channel_supports(tmp_path):
+    """Supports de la convolution normalisée calculés une fois pour les canaux :
+    objets, zones incertaines et audit identiques au calcul dans chaque canal."""
+    rng = np.random.default_rng(9)
+    yy, xx = np.indices((150, 170))
+    plane = .1 + .01 * np.exp(-((xx - 85) ** 2 / 700 + (yy - 75) ** 2 / 300))
+    for y, x in ((30, 40), (110, 140)):
+        plane += .05 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 4.)
+    plane += rng.normal(0, .001, plane.shape)
+    source = tmp_path / 'mono.fits'
+    fits.writeto(source, plane.astype('float32'))
+    reference = QualityReference(source, argparse.Namespace(compute_backend='cpu'))
+    assert reference.star_mask.any()
+    supports = reference.diffuse_supports(lambda function, tasks: [function(*t) for t in tasks])
+    assert sorted(supports) == sorted(float(s) for s in reference.scales)
+    residual = reference.data[0] - reference.backgrounds[0]
+    shared = reference._diffuse_objects(residual, reference.sigmas[0], supports)
+    alone = reference._diffuse_objects(residual, reference.sigmas[0])
+    np.testing.assert_array_equal(shared[0], alone[0])
+    np.testing.assert_array_equal(shared[1], alone[1])
+    assert shared[2] == alone[2]
+
+
 def test_channel_workers_follow_available_memory(monkeypatch):
     """Canaux simultanés bornés par la RAM disponible et la mémoire GPU libre."""
     from types import SimpleNamespace
