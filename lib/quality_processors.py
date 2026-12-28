@@ -68,6 +68,9 @@ class BoundedCache:
     processus, borné et sans effet sur les résultats.
     """
 
+    # Marque d'une clé absente pour peek.
+    MISSING = object()
+
     def __init__(self, size: int) -> None:
         """Fixe le nombre d'entrées conservées."""
         from collections import OrderedDict
@@ -82,12 +85,24 @@ class BoundedCache:
                 self._entries.move_to_end(key)
                 return self._entries[key]
         value = compute()
+        self.put(key, value)
+        return value
+
+    def peek(self, key: object) -> object:
+        """Valeur de key si elle est rangée, sinon MISSING (None peut être une valeur)."""
+        with self._lock:
+            if key not in self._entries:
+                return self.MISSING
+            self._entries.move_to_end(key)
+            return self._entries[key]
+
+    def put(self, key: object, value: object) -> None:
+        """Range value sous key, en évinçant les entrées les plus anciennes."""
         with self._lock:
             self._entries[key] = value
             self._entries.move_to_end(key)
             while len(self._entries) > self.size:
                 self._entries.popitem(last=False)
-        return value
 
     def clear(self) -> None:
         """Vide le cache."""
@@ -1382,6 +1397,9 @@ class StellarHaloProcessor(QualityProcessor):
     # Géométries des profils par (rayon, décalage sous-pixel, FWHM) : les mêmes
     # étoiles reviennent à chaque candidat d'une recherche.
     _GEOMETRIES = BoundedCache(2048)
+    # Mesures de l'image avant (profil, grain) par plan, puis par étoile.
+    _BEFORE_CACHE = BoundedCache(8)
+    BEFORE_STARS = 8192
 
     @classmethod
     def profile_geometry(
@@ -1401,8 +1419,45 @@ class StellarHaloProcessor(QualityProcessor):
         return cls._GEOMETRIES.get((radius, float(dx), float(dy), float(fwhm)), build)
 
     @classmethod
+    def _before_profile(
+        cls, before: np.ndarray, x: float, y: float, fwhm: float,
+    ) -> tuple | None:
+        """Mesures d'une étoile sur l'image avant seule, ou None si non jugeable.
+
+        (fenêtre, fond lointain, σ du ciel, pic en σ, profil moins le fond,
+        profondeur en σ, remontée) ; None pour une FWHM invalide, au bord,
+        pour une valeur non finie, un anneau lointain trop pauvre, un σ nul
+        ou un pic sous HALO_MIN_PEAK_SIGMA σ.
+        """
+        if not np.isfinite(fwhm) or fwhm <= 0:
+            return None
+        radius = int(np.ceil(cls.HALO_FAR_FWHM[1] * fwhm))
+        cx, cy = int(round(x)), int(round(y))
+        if (min(cx, cy) < radius or cx + radius >= before.shape[1]
+                or cy + radius >= before.shape[0]):
+            return None
+        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
+        b = before[window]
+        if not np.isfinite(b).all():
+            return None
+        far, core, _, gather, counts = cls.profile_geometry(radius, x - cx, y - cy, fwhm)
+        if far.sum() < cls.HALO_MIN_FAR_PIXELS:
+            return None
+        sky = float(np.median(b[far]))
+        sigma = 1.4826 * float(np.median(np.abs(b[far] - sky)))
+        if not np.isfinite(sigma) or sigma <= 0:
+            return None
+        peak = (float(b[core].max()) - sky) / sigma
+        if peak < cls.HALO_MIN_PEAK_SIGMA:
+            return None
+        profile = ring_medians(b, gather, counts) - sky
+        return (window, sky, sigma, peak, profile,
+                min(0.0, float(profile.min())) / sigma, cls._rebound(profile))
+
+    @classmethod
     def star_profiles(
         cls, before: np.ndarray, after: np.ndarray, x: float, y: float, fwhm: float,
+        measured: BoundedCache | None = None,
     ) -> dict[str, float] | None:
         """Écarts de profil d'une étoile en σ du ciel, ou None si non jugeable.
 
@@ -1414,6 +1469,9 @@ class StellarHaloProcessor(QualityProcessor):
             Centre en pixels du tableau (colonne, ligne).
         fwhm : float
             FWHM avant traitement, en pixels.
+        measured : BoundedCache, optional
+            Mesures de l'image avant déjà faites, propres à ``before`` : une
+            recherche juge chaque étoile contre la même image avant.
 
         Returns
         -------
@@ -1424,37 +1482,29 @@ class StellarHaloProcessor(QualityProcessor):
             touche le bord, si σ est nul ou non fini, ou si son pic n'atteint
             pas HALO_MIN_PEAK_SIGMA σ.
         """
-        if not np.isfinite(fwhm) or fwhm <= 0:
+        if measured is None:
+            reference = cls._before_profile(before, x, y, fwhm)
+        else:
+            reference = measured.get(
+                ('profile', float(x), float(y), float(fwhm)),
+                lambda: cls._before_profile(before, x, y, fwhm))
+        if reference is None:
             return None
-        far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
-        radius = int(np.ceil(far_hi))
+        window, sky_b, sigma, peak, profile_b, depth_b, rebound_b = reference
+        a = after[window]
+        if not np.isfinite(a).all():
+            return None
+        radius = (window[0].stop - window[0].start) // 2
         cx, cy = int(round(x)), int(round(y))
-        if (min(cx, cy) < radius or cx + radius >= before.shape[1]
-                or cy + radius >= before.shape[0]):
-            return None
-        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
-        b, a = before[window], after[window]
-        if not (np.isfinite(b).all() and np.isfinite(a).all()):
-            return None
-        far, core, edges, gather, counts = cls.profile_geometry(radius, x - cx, y - cy, fwhm)
-        if far.sum() < cls.HALO_MIN_FAR_PIXELS:
-            return None
-        sky_b, sky_a = float(np.median(b[far])), float(np.median(a[far]))
-        sigma = 1.4826 * float(np.median(np.abs(b[far] - sky_b)))
-        if not np.isfinite(sigma) or sigma <= 0:
-            return None
-        peak = (float(b[core].max()) - sky_b) / sigma
-        if peak < cls.HALO_MIN_PEAK_SIGMA:
-            return None
-        profile_b = ring_medians(b, gather, counts) - sky_b
+        far, _, edges, gather, counts = cls.profile_geometry(radius, x - cx, y - cy, fwhm)
+        sky_a = float(np.median(a[far]))
         profile_a = ring_medians(a, gather, counts) - sky_a
-        depth_b = min(0.0, float(profile_b.min())) / sigma
         depth_a = min(0.0, float(profile_a.min())) / sigma
         outer = edges >= cls.BRIGHT_RING_INNER_FWHM * fwhm
         scale = np.hypot(sigma, cls.BRIGHT_RING_LOCAL_TOLERANCE * np.clip(profile_b, 0, None))
         bright = (float(((profile_a - profile_b) / scale)[outer].max())
                   if outer.any() else 0.0)
-        rebound = (cls._rebound(profile_a) - cls._rebound(profile_b)) / sigma
+        rebound = (cls._rebound(profile_a) - rebound_b) / sigma
         return dict(before_sigma=depth_b, after_sigma=depth_a,
                     dark_added_sigma=depth_b - depth_a,
                     bright_added_sigma=bright, rebound_added_sigma=rebound,
@@ -1477,15 +1527,18 @@ class StellarHaloProcessor(QualityProcessor):
         cls, before: np.ndarray, after: np.ndarray,
         stars: Sequence[tuple[float, float, float]],
         backend: TorchComputeBackend | None = None,
+        measured: BoundedCache | None = None,
     ) -> list[float | None]:
         """texture_kept de plusieurs étoiles (x, y, FWHM), mêmes résultats.
 
         Les fenêtres de même forme et de même taille de filtre sont filtrées
         ensemble par ``backend.median_filter`` (identique à SciPy) ; sans
-        moteur, une à une par SciPy.
+        moteur, une à une par SciPy. ``measured`` (propre à ``before``) garde
+        le grain de l'image avant de chaque étoile : seule la fenêtre après
+        est alors filtrée.
         """
         results: list[float | None] = [None] * len(stars)
-        groups: dict[tuple[int, int], list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
+        groups: dict[tuple[int, int], list[tuple]] = {}
         for index, (x, y, fwhm) in enumerate(stars):
             if not np.isfinite(fwhm) or fwhm <= 0:
                 continue
@@ -1504,23 +1557,37 @@ class StellarHaloProcessor(QualityProcessor):
             ring = (rr >= cls.FLAT_RING_FWHM[0] * fwhm) & (rr <= cls.FLAT_RING_FWHM[1] * fwhm)
             far = (rr >= far_lo) & (rr < far_hi)
             size = max(3, 2 * int(round(fwhm / 2)) + 1)
-            groups.setdefault((radius, size), []).append((index, ring, far, b, a))
+            key = ('grain', float(x), float(y), float(fwhm))
+            known = measured.peek(key) if measured is not None else BoundedCache.MISSING
+            groups.setdefault((radius, size), []).append((index, ring, far, b, a, key, known))
+
+        def grain(plane: np.ndarray, smooth: np.ndarray, ring: np.ndarray,
+                  far: np.ndarray) -> float | None:
+            """Grain de l'anneau sur celui de l'anneau lointain, None s'il n'est pas mesurable."""
+            hp = plane - smooth
+            inner, outer = robust_sigma(hp[ring]), robust_sigma(hp[far])
+            if not (np.isfinite(inner) and np.isfinite(outer)) or outer <= 0:
+                return None
+            return inner / outer
+
         for (_, size), members in groups.items():
-            planes = [plane for _, _, _, b, a in members for plane in (b, a)]
+            planes = [plane for _, _, _, b, a, _, known in members
+                      for plane in ((a,) if known is not BoundedCache.MISSING else (b, a))]
             if backend is not None and len({p.dtype for p in planes}) == 1:
                 filtered = backend.median_filter(np.stack(planes), size, 'nearest')
             else:
                 filtered = [median_filter(p, size=size, mode='nearest') for p in planes]
-            for k, (index, ring, far, b, a) in enumerate(members):
-                grains = []
-                for plane, smooth in ((b, filtered[2 * k]), (a, filtered[2 * k + 1])):
-                    hp = plane - smooth
-                    inner, outer = robust_sigma(hp[ring]), robust_sigma(hp[far])
-                    if not (np.isfinite(inner) and np.isfinite(outer)) or outer <= 0:
-                        break
-                    grains.append(inner / outer)
-                if len(grains) == 2:
-                    results[index] = grains[1] / grains[0] if grains[0] > 0 else None
+            k = 0
+            for index, ring, far, b, a, key, known in members:
+                if known is BoundedCache.MISSING:
+                    known = grain(b, filtered[k], ring, far)
+                    k += 1
+                    if measured is not None:
+                        measured.put(key, known)
+                after_grain = grain(a, filtered[k], ring, far)
+                k += 1
+                if known is not None and after_grain is not None:
+                    results[index] = after_grain / known if known > 0 else None
         return results
 
     @staticmethod
@@ -1533,11 +1600,14 @@ class StellarHaloProcessor(QualityProcessor):
         channels = []
         for before, after in zip(self.context.before, self.context.candidate):
             stars, positions = [], {}
+            measured = self._BEFORE_CACHE.get(
+                array_key(before), lambda: BoundedCache(self.BEFORE_STARS))
             for pair in self.context.pairs:
                 x = pair["x_before"] - .5
                 y = (before.shape[0] - pair["y_before"] - .5 if self.context.top_down
                      else pair["y_before"] - .5)
-                profile = self.star_profiles(before, after, x, y, pair["fwhm_before_px"])
+                profile = self.star_profiles(before, after, x, y, pair["fwhm_before_px"],
+                                             measured)
                 if profile is not None:
                     stars.append(dict(reference_id=pair["reference_id"], **profile))
                     positions[pair["reference_id"]] = (x, y, pair["fwhm_before_px"])
@@ -1552,11 +1622,11 @@ class StellarHaloProcessor(QualityProcessor):
                         :self.MIN_BRIGHT_STARS]
             bright = [s['bright_added_sigma'] for s in bright_stars]
             rebound = [s['rebound_added_sigma'] for s in bright_stars]
-            # Grain mesuré sur le seul quart brillant : deux filtres médians par
-            # étoile, groupés sur le moteur des masques.
+            # Grain mesuré sur le seul quart brillant : filtres médians groupés
+            # sur le moteur des masques, celui de l'image avant une fois par étoile.
             textures = self.texture_kept_many(
                 before, after, [positions[s['reference_id']] for s in bright_stars],
-                quality_backend(self.context))
+                quality_backend(self.context), measured)
             for star, texture in zip(bright_stars, textures):
                 star['texture_kept'] = texture
             kept = [s['texture_kept'] for s in bright_stars if s['texture_kept'] is not None]

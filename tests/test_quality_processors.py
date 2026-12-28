@@ -694,6 +694,56 @@ def test_stellar_ghost_cache_keeps_result() -> None:
     assert first == second and first['excess'] > .02
 
 
+@pytest.mark.parametrize('kind', [None, 'cuda'])
+def test_halo_before_measures_cache_keeps_results(kind: str | None, monkeypatch) -> None:
+    """Profils et grain avec les mesures de l'image avant en cache : mêmes
+    résultats qu'un calcul neuf sur deux candidats successifs, y compris un
+    grain avant non mesurable (ciel constant) ; au second candidat, seules les
+    fenêtres après passent au filtre médian."""
+    import lib.quality_processors as qp
+    from lib.quality_processors import BoundedCache, StellarHaloProcessor as H
+
+    backend = None
+    if kind is not None:
+        import torch
+        from lib.torch_backend import TorchComputeBackend
+        backend = TorchComputeBackend('cpu')
+        backend.name, backend.torch, backend.device = kind, torch, torch.device('cpu')
+    before, pairs = _star_field(3.2)
+    before[300:384, 300:384] = .01
+    stars = [(p['x_before'] - .5, p['y_before'] - .5, p['fwhm_before_px']) for p in pairs]
+    stars += [(340.0, 340.0, 3.2), (5.0, 5.0, 3.2), (100.0, 100.0, float('nan'))]
+    rng = np.random.default_rng(5)
+    candidates = [before + rng.normal(0, .001, before.shape).astype(np.float32),
+                  before * np.float32(.9) + np.float32(.001)]
+    expected = [([H.star_profiles(before, after, *star) for star in stars],
+                 H.texture_kept_many(before, after, stars, backend)) for after in candidates]
+    assert expected[0][1][-3:] == [None, None, None]
+    assert any(v is not None for v in expected[0][1])
+    planes = []
+    if backend is None:
+        def counted(plane, **options):
+            planes.append(1)
+            return median_filter(plane, **options)
+        from scipy.ndimage import median_filter
+        monkeypatch.setattr(qp, 'median_filter', counted)
+    else:
+        filtered = backend.median_filter
+
+        def counted(stack, size, mode):
+            planes.append(len(stack))
+            return filtered(stack, size, mode)
+        monkeypatch.setattr(backend, 'median_filter', counted)
+    measured = BoundedCache(H.BEFORE_STARS)
+    filtered_planes = []
+    for after, (profiles, textures) in zip(candidates, expected):
+        planes.clear()
+        assert [H.star_profiles(before, after, *star, measured) for star in stars] == profiles
+        assert H.texture_kept_many(before, after, stars, backend, measured) == textures
+        filtered_planes.append(sum(planes))
+    assert filtered_planes[0] == 2 * filtered_planes[1] > 0
+
+
 @pytest.mark.parametrize('kind', ['cuda', 'mps'])
 def test_texture_kept_many_matches_single_star(kind: str) -> None:
     """Grain groupé (fenêtres de même forme filtrées ensemble sur le moteur)
