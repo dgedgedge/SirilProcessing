@@ -63,9 +63,16 @@ de l'opération :
 
 Par défaut, seul le moteur par défaut de chaque opération est ensuite essayé
 (`DEFAULT_ENGINES`) : GraXpert pour le débruitage, Richardson-Lucy amorti pour
-la netteté. Ce choix vient des comparaisons de tous les moteurs sur les images
-d'essai du projet, où ces deux moteurs ont été retenus à chaque fois ; il ne
-garantit pas qu'un autre moteur ne ferait pas mieux sur une autre image.
+la netteté. Ce choix vient d'une exécution de la chaîne complète sur dix
+images (six galaxies, deux amas d'étoiles, une nébuleuse en émission et un
+rémanent de supernova), tous moteurs activés et
+[recherche réduite](#restoration-early-stop) active. La chaîne retenue
+comprenait toujours GraXpert : GraXpert → Richardson-Lucy sur six images,
+GraXpert seul sur quatre. La comparaison n'était pas exhaustive : sur neuf
+images, le raccourci GraXpert n'a évalué que GraXpert seul, GraXpert → Siril
+et GraXpert → Richardson-Lucy ; sur la dixième, les trois débruitages seuls
+et les trois suites de GraXpert. Ce choix ne garantit donc pas qu'un autre
+moteur ne ferait pas mieux sur une autre image.
 `--restoration-all-engines` (désactivée par défaut) essaie tous les moteurs
 activés. L'option sert aux chaînes complètes comme aux
 étapes isolées (`--no-restoration-compare-chains`). Le mode `legacy` essaie
