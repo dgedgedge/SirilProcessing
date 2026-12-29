@@ -45,6 +45,28 @@ l'orchestrateur complet même si la cohorte stellaire est insuffisante : les
 mesures stellaires manquantes sont alors inconnues. Une erreur technique ou
 une géométrie invalide reste bloquante.
 
+<a id="metadata-check"></a>
+
+`GeometryQualityProcessor` exige aussi que le moteur conserve `ROWORDER`
+(orientation), `BUNIT`, `BAYERPAT`, les clés WCS (`CTYPE`, `CRPIX`, `CRVAL`,
+`CDELT`, `CD`, `PC`, `PV`, `PS`, `RADESYS`, `EQUINOX`, coefficients SIP `A_`,
+`B_`, `AP_`, `BP_`), prises dans les deux en-têtes : une clé retirée ou
+ajoutée par le moteur est un rejet. Les extensions FITS sont comparées à
+l'identique, en nombre, en-têtes et données. Dans l'en-tête principal, les
+textes sont comparés à l'identique. Si les deux
+en-têtes sont en ICRS, `EQUINOX`, qui ne s'y applique pas, est retiré de la
+comparaison : il peut changer ou disparaître. Chaque valeur numérique admet un
+écart relatif de 1e-10 de sa propre valeur, sans écart absolu, y compris pour
+les coefficients SIP et `PV` ; un zéro réécrit doit rester zéro. Siril réécrit
+parfois un terme `PC` avec un chiffre d'arrondi de plus (écart relatif 1e-15),
+ce qui faisait rejeter à tort une sortie valide. Un écart absolu fixe aurait
+accepté la modification d'un coefficient SIP d'ordre élevé, minuscule en valeur
+mais capable de déplacer les bords de l'image de dizaines de pixels. Pour un
+terme `PC` ou `CDELT`, l'écart toléré correspond à environ 1e-6 px à 10 000 px
+du centre de référence. Ce n'est pas une borne générale : les clés sont
+comparées une à une, sans calcul du déplacement résultant. Tout écart supérieur
+est un rejet.
+
 Les contrôles indépendants d'un même niveau s'exécutent simultanément ; l'ordre
 de l'arbre reste celui des audits et des rapports
 ([exécution simultanée](#execution-simultanee)).

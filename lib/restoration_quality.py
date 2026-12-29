@@ -11,6 +11,7 @@ import argparse
 import copy
 import hashlib
 import logging
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -675,9 +676,11 @@ class QualityReference:
         """Refuse orientation, WCS ou unités altérés ; ne rééchantillonne rien."""
         before, after = fits.getheader(source), fits.getheader(candidate)
         keys = {"ROWORDER", "BUNIT", "BAYERPAT"}
+        # Clés des deux en-têtes : une clé WCS ajoutée par le moteur (terme SIP,
+        # PV) change aussi la solution astrométrique.
         keys |= {
             key
-            for key in before
+            for key in (*before, *after)
             if key.startswith(
                 (
                     "CTYPE",
@@ -704,7 +707,9 @@ class QualityReference:
             for header in (before, after)
         ):
             keys.discard("EQUINOX")
-        if any(before.get(key) != after.get(key) for key in keys):
+        if any(
+            not _same_header_value(before.get(key), after.get(key)) for key in keys
+        ):
             raise ValueError("Orientation, WCS ou unités modifiés par le moteur")
         with fits.open(source) as original, fits.open(candidate) as changed:
             if len(original) != len(changed):
@@ -719,6 +724,26 @@ class QualityReference:
                 )
                 if left.header != right.header or not same_data:
                     raise ValueError("Extension FITS auxiliaire modifiée")
+
+
+# Écart relatif toléré sur une clé numérique : Siril réécrit parfois une valeur
+# avec un chiffre d'arrondi de plus (PC2_1 0,99262885341521 → 0,992628853415211,
+# écart 1e-15). Aucun écart absolu : un coefficient SIP d'ordre élevé vaut moins
+# de 1e-12 et déplace pourtant les bords de dizaines de pixels ; un zéro réécrit
+# reste zéro. Chaque terme ne varie que de 1e-10 de sa propre valeur : pour PC
+# ou CDELT, environ 1e-6 px à 10 000 px du centre de référence.
+WCS_REL_TOL = 1e-10
+
+
+def _same_header_value(before: object, after: object) -> bool:
+    """Égalité stricte, sauf arrondi relatif sur deux nombres (texte, absence exacts)."""
+    numbers = all(
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        for value in (before, after)
+    )
+    if not numbers:
+        return before == after
+    return math.isclose(float(before), float(after), rel_tol=WCS_REL_TOL, abs_tol=0.0)
 
 
 def reference_for(

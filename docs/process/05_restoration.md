@@ -127,6 +127,13 @@ publiée si le candidat est retenu
 - **Contrôle final** (`verification_finale/`) : la chaîne complète est comparée à
   l’image d’origine de l’étape.
 
+En mode fiable, le mode par défaut, le contrôle vérifie aussi que le moteur
+conserve l'orientation de l'image, ses unités, son WCS (World Coordinate
+System : les métadonnées qui relient chaque pixel à sa position dans le ciel)
+et les extensions du fichier FITS. Un écart d'arrondi sur une valeur numérique
+est toléré ; toute autre modification bloque le candidat
+([contrôle des métadonnées](../scripts/postProcess/quality-processors.md#metadata-check)).
+
 Les mesures portent sur la finesse et la rondeur des étoiles, les étoiles
 retrouvées, le bruit, les anneaux et halos autour des étoiles brillantes, les
 copies décalées des étoiles, la hauteur de leurs pics et le signal diffus.
