@@ -140,7 +140,7 @@ def test_autoghs_backend_releases_before_measuring(monkeypatch: pytest.MonkeyPat
                             device=lambda name: name, inference_mode=lambda: nullcontext())
     monkeypatch.setattr(torch_backend.importlib, 'import_module', lambda name: torch)
     monkeypatch.setattr(torch_backend, 'release_accelerator_memory',
-                        lambda stage: events.append(f'release {stage}'))
+                        lambda stage, collect=True: events.append(f'release {stage}'))
     monkeypatch.setattr(torch_backend.TorchComputeBackend, '_check_memory',
                         lambda self: events.append('measure'))
     monkeypatch.setattr(torch_backend.TorchComputeBackend, '_preflight', lambda self: None)
@@ -158,10 +158,47 @@ def test_torch_backend_releases_before_measuring(monkeypatch: pytest.MonkeyPatch
                             device=lambda name: name, inference_mode=lambda: nullcontext())
     monkeypatch.setattr(torch_backend.importlib, 'import_module', lambda name: torch)
     monkeypatch.setattr(torch_backend, 'release_accelerator_memory',
-                        lambda stage: events.append(f'release {stage}'))
+                        lambda stage, collect=True: events.append(f'release {stage}'))
     monkeypatch.setattr(torch_backend.TorchComputeBackend, '_check_memory',
                         lambda self: events.append('measure'))
     monkeypatch.setattr(torch_backend.TorchComputeBackend, '_preflight', lambda self: None)
     backend = torch_backend.TorchComputeBackend('auto', 1, engine='Couleur finale')
     assert backend.name == 'cuda'
     assert events == ['release Couleur finale', 'measure']
+
+
+def test_collect_false_skips_garbage_collection(no_gpu_modules: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """collect=False vide les réserves sans lancer le ramasse-miettes ; le défaut le lance."""
+    calls = []
+    monkeypatch.setattr('lib.gpu_memory.gc.collect', lambda: calls.append('gc'))
+    release_accelerator_memory('Étape', collect=False)
+    assert calls == []
+    release_accelerator_memory('Étape')
+    assert calls == ['gc']
+
+
+@pytest.mark.parametrize('first_fits, expected', [(True, [False]), (False, [False, True])])
+def test_preflight_collects_only_when_memory_is_short(
+    monkeypatch: pytest.MonkeyPatch, first_fits: bool, expected: list[bool],
+) -> None:
+    """Précontrôle : réserves vidées sans ramasse-miettes ; s'il manque de la mémoire,
+    ramasse-miettes puis nouvelle mesure, avant tout repli CPU."""
+    torch = pytest.importorskip('torch')
+    from lib.torch_backend import TorchComputeBackend
+
+    releases, checks = [], []
+    monkeypatch.setattr(TorchComputeBackend, '_select_device', lambda self, requested: 'cuda')
+    monkeypatch.setattr(TorchComputeBackend, '_preflight', lambda self: None)
+    monkeypatch.setattr('lib.torch_backend.release_accelerator_memory',
+                        lambda stage, collect=True: releases.append(collect))
+
+    def check(self: TorchComputeBackend) -> None:
+        """Échoue au premier essai si la mémoire manque avant ramasse-miettes."""
+        checks.append(len(releases))
+        if not first_fits and len(checks) == 1:
+            raise RuntimeError('Mémoire cuda insuffisante')
+
+    monkeypatch.setattr(TorchComputeBackend, '_check_memory', check)
+    backend = TorchComputeBackend('auto', 1000)
+    assert backend.name == 'cuda' and releases == expected
+    assert len(checks) == len(expected)

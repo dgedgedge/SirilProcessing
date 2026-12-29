@@ -13,6 +13,8 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
+import uuid
 from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -319,19 +321,8 @@ class Siril(ParameterizedComponent):
         Chaque register est audité avant close dans <nom>.registration.json,
         y compris les réalignements et les commandes échouées encore lisibles.
         """
-        operations = list(commands)
-        if not all(isinstance(operation, SirilCommand) for operation in operations):
-            raise TypeError('run_commands attend des SirilCommand, jamais du texte SSF')
-        name = name or 'siril_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        safe_name = ''.join(c if c.isalnum() or c in '._-' else '_' for c in Path(name).stem)
         directory = Path(working_dir)
-        directory.mkdir(parents=True, exist_ok=True)
-        operations = self.prepare_commands(operations)
-        plan = directory / f'{safe_name}.commands.json'
-        plan.write_text(json.dumps([dict(method='cmd', command=operation.name,
-                                        arguments=list(operation.arguments)) for operation in operations],
-                                   indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-        logging.info('Appels sirilpy : %s', plan)
+        safe_name, operations = self.write_plan(commands, directory, name)
         session = self.session(directory, safe_name, initfile=initfile)
         audit = SirilRegistrationAudit(directory / f'{safe_name}.registration.json', session.api)
         try:
@@ -351,21 +342,182 @@ class Siril(ParameterizedComponent):
             if session.exit_code:
                 raise RuntimeError(f'Siril terminé avec le code {session.exit_code}')
         except (OSError, RuntimeError, ValueError) as error:
-            if session.exit_code is not None and session.exit_code < 0:
-                try:
-                    label = signal.Signals(-session.exit_code).name
-                except ValueError:
-                    label = str(-session.exit_code)
-                logging.error('Processus Siril interrompu par %s', label)
-                if session.exit_code == -signal.SIGKILL:
-                    logging.error('SIGKILL : vérifier la pression mémoire et les journaux système')
-            if session.log_path.is_file():
-                with session.log_path.open('rb') as stream:
-                    stream.seek(max(0, session.log_path.stat().st_size - 64000))
-                    logging.error('Sortie Siril (%s) :\n%s', session.log_path,
-                                  stream.read().decode('utf-8', errors='replace'))
+            self.log_failure(session.exit_code, session.log_path)
             raise RuntimeError(f'Échec des appels sirilpy ; consulter {session.log_path} : {error}') from error
         return True
+
+    def write_plan(
+        self, commands: Sequence[SirilCommand], directory: Path, name: str | None,
+    ) -> tuple[str, list[SirilCommand]]:
+        """Nom sûr du lot et commandes préparées ; écrit leur plan <nom>.commands.json."""
+        operations = list(commands)
+        if not all(isinstance(operation, SirilCommand) for operation in operations):
+            raise TypeError('run_commands attend des SirilCommand, jamais du texte SSF')
+        name = name or 'siril_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        safe_name = ''.join(c if c.isalnum() or c in '._-' else '_' for c in Path(name).stem)
+        directory.mkdir(parents=True, exist_ok=True)
+        operations = self.prepare_commands(operations)
+        plan = directory / f'{safe_name}.commands.json'
+        plan.write_text(json.dumps([dict(method='cmd', command=operation.name,
+                                        arguments=list(operation.arguments)) for operation in operations],
+                                   indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        logging.info('Appels sirilpy : %s', plan)
+        return safe_name, operations
+
+    @staticmethod
+    def log_failure(exit_code: int | None, log_path: Path) -> None:
+        """Journalise le signal d'un Siril interrompu et la fin de sa sortie."""
+        if exit_code is not None and exit_code < 0:
+            try:
+                label = signal.Signals(-exit_code).name
+            except ValueError:
+                label = str(-exit_code)
+            logging.error('Processus Siril interrompu par %s', label)
+            if exit_code == -signal.SIGKILL:
+                logging.error('SIGKILL : vérifier la pression mémoire et les journaux système')
+        if log_path.is_file():
+            with log_path.open('rb') as stream:
+                stream.seek(max(0, log_path.stat().st_size - 64000))
+                logging.error('Sortie Siril (%s) :\n%s', log_path,
+                              stream.read().decode('utf-8', errors='replace'))
+
+
+class PersistentSirilRunner:
+    """Exécute des lots sirilpy dans une seule session Siril, ouverte au premier lot.
+
+    Le lancement de Siril (environ 1 s) dominait les détections répétées
+    d'une recherche. Chaque lot renvoie ses réglages (version, CPU,
+    extension, puis ses propres commandes) et garde son plan
+    <nom>.commands.json et son journal <nom>.log, extrait du journal de la
+    session. Siril écrit sa sortie dans ce journal par son propre tampon :
+    chaque lot se termine par un marqueur unique (``log``), attendu dans le
+    journal avant la copie, pour que le journal d'un lot ne perde pas sa fin
+    ni ne reçoive celle du précédent ; sans marqueur, la session est fermée
+    pour que le lot suivant n'hérite pas de cette fin. Une erreur ferme la
+    session (son journal devient définitif) avant la copie ; si Siril s'est
+    arrêté, le lot est rejoué une fois dans une session neuve. Les lots avec ``register`` ou un
+    fichier de préférences passent par une session propre (``Siril``).
+    Les lots sont exécutés un à un (verrou). ``close`` termine Siril.
+    """
+
+    #: Attente maximale du marqueur de fin de lot dans le journal de session.
+    LOG_MARKER_TIMEOUT_SECONDS = 10.
+
+    def __init__(self, siril: Siril, name: str = 'siril_session') -> None:
+        """Associe la configuration Siril validée et le nom du journal de session."""
+        from threading import Lock
+
+        self.siril, self.name = siril, name
+        self.session: SirilSession | None = None
+        self.launches = 0
+        self._lock = Lock()
+
+    def run_commands(
+        self, commands: Sequence[SirilCommand], working_dir: Path | str,
+        name: str | None = None, *, initfile: Path | None = None,
+    ) -> bool:
+        """Même contrat que ``Siril.run_commands`` : True, ou RuntimeError."""
+        operations = list(commands)
+        if initfile is not None or any(getattr(op, 'name', None) == 'register' for op in operations):
+            return self.siril.run_commands(operations, working_dir, name, initfile=initfile)
+        directory = Path(working_dir)
+        safe_name, operations = self.siril.write_plan(operations, directory, name)
+        log_path = directory / f'{safe_name}.log'
+        with self._lock:
+            for attempt in (1, 2):
+                session, start = None, 0
+                try:
+                    session = self._open(directory)
+                    start = session.log_path.stat().st_size if session.log_path.is_file() else 0
+                    session.api.cmd('cd', directory)
+                    for operation in operations:
+                        logging.debug('sirilpy.cmd : %s', operation.render())
+                        session.api.cmd(operation.name, *operation.arguments)
+                    marker = f'siril-batch-end {safe_name} {uuid.uuid4().hex}'
+                    session.api.log(marker)
+                    end = self._wait_for_marker(session, start, marker.encode('utf-8'))
+                    if end is None:   # fin du lot non bornée : le lot suivant ne doit pas la recevoir
+                        self.close()  # le tampon vidé à la fermeture peut contenir le marqueur
+                        end = self._marker_line(session.log_path, start, marker.encode('utf-8'))
+                    self._extract_log(session.log_path, start, log_path, end)
+                    return True
+                except (OSError, RuntimeError, ValueError) as error:
+                    stopped = session is None or session.process is None or session.process.poll() is not None
+                    exit_code = None if session is None or session.process is None else session.process.poll()
+                    self.close(abort=True)   # Siril arrêté : plus rien ne s'ajoute à son journal
+                    if session is not None:
+                        self._extract_log(session.log_path, start, log_path)
+                    if attempt == 1 and stopped and session is not None:
+                        logging.warning('Siril arrêté pendant %s (%s) : lot rejoué dans une session neuve',
+                                        safe_name, error)
+                        continue
+                    self.siril.log_failure(exit_code, log_path)
+                    raise RuntimeError(f'Échec des appels sirilpy ; consulter {log_path} : {error}') from error
+        return True
+
+    def _open(self, directory: Path) -> SirilSession:
+        """Session courante, ou nouvelle session lancée et connectée."""
+        if self.session is None:
+            session = self.siril.session(directory, self.name)
+            session.__enter__()
+            self.session, self.launches = session, self.launches + 1
+        return self.session
+
+    def _wait_for_marker(self, session: SirilSession, start: int, marker: bytes) -> int | None:
+        """Attend le marqueur de fin de lot dans le journal de session.
+
+        Siril écrit dans l'ordre : toute la sortie du lot précède le marqueur.
+
+        Args:
+            session: Session dont le journal reçoit la sortie de Siril.
+            start: Taille du journal de session au début du lot (octets).
+            marker: Marqueur unique écrit par ``api.log`` en fin de lot.
+
+        Returns:
+            Position du début de la ligne du marqueur, ou None si Siril s'est
+            arrêté ou si le délai est dépassé ; un avertissement le signale
+            et l'appelant ferme alors la session.
+        """
+        deadline, pause = time.monotonic() + self.LOG_MARKER_TIMEOUT_SECONDS, .001
+        while True:
+            end = self._marker_line(session.log_path, start, marker)
+            if end is not None:
+                return end
+            stopped = session.process is None or session.process.poll() is not None
+            if stopped or time.monotonic() >= deadline:
+                logging.warning('Fin du lot absente du journal Siril %s ; session fermée, '
+                                'journal du lot copié jusqu\'à la fin', session.log_path)
+                return None
+            time.sleep(pause)
+            pause = min(.05, pause * 2)
+
+    @staticmethod
+    def _marker_line(session_log: Path, start: int, marker: bytes) -> int | None:
+        """Position du début de la ligne du marqueur après ``start``, ou None s'il est absent."""
+        if not session_log.is_file():
+            return None
+        with session_log.open('rb') as stream:
+            stream.seek(start)
+            content = stream.read()
+        found = content.find(marker)
+        return None if found < 0 else start + content.rfind(b'\n', 0, found) + 1
+
+    @staticmethod
+    def _extract_log(session_log: Path, start: int, destination: Path, end: int | None = None) -> None:
+        """Copie la sortie Siril d'un lot, de l'octet ``start`` à ``end`` exclu (fin du fichier si None)."""
+        if session_log.is_file():
+            with session_log.open('rb') as stream:
+                stream.seek(start)
+                destination.write_bytes(stream.read() if end is None else stream.read(max(0, end - start)))
+
+    def close(self, *, abort: bool = False) -> None:
+        """Ferme la session ouverte, sans erreur si aucune ne l'est."""
+        session, self.session = self.session, None
+        if session is not None:
+            session.close(abort=abort)
+            if session.exit_code and not abort:
+                logging.warning('Session Siril %s terminée avec le code %s ; consulter %s',
+                                self.name, session.exit_code, session.log_path)
 
 
 @dataclass

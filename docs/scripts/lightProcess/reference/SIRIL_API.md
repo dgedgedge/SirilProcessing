@@ -83,6 +83,58 @@ par exemple `record.incl` ou `record.H`. Ce sont des vues de données, pas
 des instances locales des classes sirilpy. Les méthodes privées et la gestion
 directe de `connect` / `disconnect` sont réservées à la session.
 
+<a id="session-persistante"></a>
+
+**Session persistante.** `run_commands` lance une session par lot. Quand des
+lots courts se répètent, le lancement de Siril (environ une seconde) domine.
+`lib.siril.PersistentSirilRunner` exécute alors les lots dans une seule
+session, ouverte au premier lot, avec le même contrat que `run_commands` :
+
+- chaque lot envoie `cd` vers son dossier de travail, puis ses réglages
+  (`requires 1.4.4`, `setcpu`, `setext fits`), puis ses propres commandes : il
+  ne dépend pas de l'état laissé par le lot précédent. Le plan
+  `<nom>.commands.json` contient les réglages et les commandes, pas `cd` ;
+- chaque lot garde son plan `<nom>.commands.json` et son journal `<nom>.log`,
+  extrait du journal de la session (`<nom de session>.log`, dans le dossier du
+  lot qui l'a ouverte). Siril écrit ce journal par son propre tampon de
+  sortie : la fin d'un lot peut y arriver après le retour de sa dernière
+  commande. Chaque lot se termine donc par un marqueur unique, écrit par
+  l'appel sirilpy `log` (`SirilInterface.log`) et non par une commande de
+  script : il ne figure pas dans `<nom>.commands.json`. Le marqueur
+  `siril-batch-end <nom> <identifiant>` apparaît au journal de session
+  précédé de `log: `. Le journal du lot va de la
+  taille du journal de session au début du lot jusqu'à la ligne du marqueur,
+  exclue. La sortie des commandes et le marqueur passent par la même sortie
+  standard de Siril, dans l'ordre des appels : toute la sortie du lot
+  précède ce marqueur. Sans marqueur après 10 s
+  (`PersistentSirilRunner.LOG_MARKER_TIMEOUT_SECONDS`) ou si Siril s'arrête,
+  la session est fermée, le journal du lot est copié jusqu'à la fin du
+  fichier et un avertissement le signale : le lot suivant, dans une session
+  neuve, ne reçoit pas cette fin. Si le marqueur n'arrive qu'à la fermeture,
+  sa ligne est encore retirée. Toutes ses commandes et l'écriture du
+  marqueur ayant réussi, le lot est compté réussi et n'est pas rejoué ;
+- une erreur d'une commande ou de l'écriture du marqueur ferme la session,
+  puis le journal du lot est copié : Siril est arrêté, plus rien ne s'ajoute
+  à son journal (ce qu'il n'avait pas encore écrit au moment de l'arrêt peut
+  manquer). Si Siril s'était arrêté, le lot est rejoué une fois dans une
+  session neuve ; sinon, ou à la seconde erreur, l'erreur est propagée, avec
+  le journal du lot ;
+- un lot contenant `register`, ou lancé avec un fichier de préférences
+  (`initfile`), passe par `Siril.run_commands`, donc par une session propre
+  et l'audit de registration ;
+- les lots sont exécutés un à un (verrou) ; `close` termine Siril.
+
+La déconvolution l'utilise pour toutes les détections `findstar` d'une
+exécution, et ferme la session en fin d'exécution, y compris après une erreur.
+Ses autres appels Siril (`rl`, PSF aveugle) passent par `run_commands`.
+`tests/test_siril_persistent.py` vérifie avec un Siril simulé :
+- la réutilisation de la session ;
+- les journaux par lot, y compris une fin de lot arrivée en retard ;
+- le marqueur absent, vidé seulement à la fermeture, ou Siril arrêté pendant
+  l'attente ;
+- le rejeu après un arrêt, l'erreur de commande propagée sans rejeu, et les
+  lots exclus.
+
 Le transport JSON est authentifié par un jeton de session et limité à 512 Mio
 par message. Il n’utilise pas pickle. Les appels d’une session sont sérialisés.
 Les tableaux, modèles, scalaires non finis et données binaires sont transportés

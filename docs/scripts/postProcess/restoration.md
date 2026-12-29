@@ -37,10 +37,9 @@ paramètres prépare les classes des moteurs qui seront créés lors du traiteme
 
 `post_process(input_path, output_path, args=None)` reçoit l’image source et le
 chemin de rapport JSON ; les surcharges suivent le contrat de `processor`.
-Les moteurs actifs reçoivent la même image et sont exécutés séquentiellement :
-Cosmic Clarity, Siril, puis Richardson-Lucy pour la netteté (hors mode
-`legacy`, désactivable par `--no-deconvolution-rl`) ou GraXpert pour le
-débruitage lorsqu’il est activé.
+Les moteurs essayés ([ci-dessous](#restoration-default-engines)) reçoivent
+la même image et sont exécutés séquentiellement, dans l'ordre Cosmic Clarity,
+Siril, puis Richardson-Lucy pour la netteté ou GraXpert pour le débruitage.
 Chaque moteur
 retourne son statut, son candidat, les mesures et les motifs de qualité.
 L’orchestrateur retient seulement les candidats acceptés, calcule leurs scores,
@@ -50,9 +49,54 @@ positif pour battre l’identité. Les scores sont décrits dans
 [Cosmic Clarity](cosmic-clarity.md#score-de-sélection-utilisé), et les masques,
 incertitudes et états UNKNOWN dans [Qualité astrophotographique](quality.md).
 
-Avec Clarity et GraXpert désactivés, la netteté compare encore Siril et le
-Richardson-Lucy amorti du projet en mode fiable ; ajouter `--no-deconvolution-rl`
-pour n’utiliser que Siril.
+<a id="restoration-default-engines"></a>
+
+### Moteurs essayés
+
+`RestorationComparisonProcessor.engines` recense d'abord les moteurs activés
+de l'opération :
+
+| Opération | Moteurs activés | Option qui retire le moteur |
+|---|---|---|
+| Débruitage | Cosmic Clarity, Siril, GraXpert (poids locaux valides ou `--enable-graxpert`) | `--disable-clarity`, `--no-restoration-siril`, `--no-enable-graxpert` |
+| Netteté | Cosmic Clarity, Siril, Richardson-Lucy amorti (hors mode `legacy`) | `--disable-clarity`, `--no-restoration-siril`, `--no-deconvolution-rl` |
+
+Par défaut, seul le moteur par défaut de chaque opération est ensuite essayé
+(`DEFAULT_ENGINES`) : GraXpert pour le débruitage, Richardson-Lucy amorti pour
+la netteté. Ce choix vient d'une exécution de la chaîne complète sur dix
+images (six galaxies, deux amas d'étoiles, une nébuleuse en émission et un
+rémanent de supernova), tous moteurs activés et
+[recherche réduite](#restoration-early-stop) active. La chaîne retenue
+comprenait toujours GraXpert : GraXpert → Richardson-Lucy sur six images,
+GraXpert seul sur quatre. La comparaison n'était pas exhaustive : sur neuf
+images, le raccourci GraXpert n'a évalué que GraXpert seul, GraXpert → Siril
+et GraXpert → Richardson-Lucy ; sur la dixième, les trois débruitages seuls
+et les trois suites de GraXpert. Ce choix ne garantit donc pas qu'un autre
+moteur ne ferait pas mieux sur une autre image.
+`--restoration-all-engines` (désactivée par défaut) essaie tous les moteurs
+activés. L'option sert aux chaînes complètes comme aux
+étapes isolées (`--no-restoration-compare-chains`). Le mode `legacy` essaie
+toujours tous les moteurs activés, pour garder ses comparaisons historiques
+par étape.
+
+Si le moteur par défaut d'une opération n'est pas activé (GraXpert sans poids
+locaux ou désactivé, `--no-deconvolution-rl` pour Richardson-Lucy), tous les
+moteurs activés de cette opération sont essayés. Le journal le signale par un
+avertissement quand GraXpert automatique ne trouve pas ses poids, et par une
+simple information quand le moteur a été écarté par une option
+(`--no-enable-graxpert`, `--no-deconvolution-rl`) :
+
+```text
+Débruitage : moteur par défaut (graxpert) indisponible ; moteurs activés essayés : cosmic_clarity, siril
+```
+
+L'autre opération garde son moteur par défaut. Sans aucun moteur activé, la
+liste reste vide, sans avertissement. Le journal de configuration indique
+`moteurs par défaut (GraXpert, Richardson-Lucy)`, `moteurs tous activés` ou,
+en mode `legacy`, `moteurs tous activés (mode legacy)`, et
+la valeur de `restoration_all_engines` figure parmi les paramètres de la
+[synthèse des essais](quality.md#synthèse-des-essais-et-des-éliminations).
+
 Le rapport historique direct reste disponible en mode `legacy`. Aucun moteur neuronal n’est créé. Un refus de déconvolution
 Siril permet d’évaluer l’autre candidat. En mode fiable, un échec technique d’un
 moteur est audité puis les autres moteurs sont essayés ; le mode `legacy`
@@ -92,7 +136,7 @@ Restauration — Préparation de la référence et des masques
 ------------------------------------------------------------
 …
 ------------------------------------------------------------
-Restauration — Calcul 01 : Débruitage avec Cosmic Clarity
+Restauration — Calcul 01 : Débruitage avec GraXpert
 ------------------------------------------------------------
 ```
 
@@ -100,7 +144,8 @@ Dans la comparaison des chaînes, les titres signalent :
 
 1. La préparation de la référence commune et des masques.
 2. Chaque calcul distinct de débruitage ou de netteté, avec son numéro et son
-   moteur : Siril, Cosmic Clarity ou GraXpert selon les moteurs actifs.
+   moteur : GraXpert et Richardson-Lucy par défaut, Siril ou Cosmic Clarity
+   selon les moteurs essayés.
 3. Le contrôle final de chaque variante admissible, identifié par le numéro
    de variante et sa chaîne. Le titre suivant, `Contrôle final : bruit, flux
    et artefacts`, annonce ces mesures après validation de la comparaison stellaire.
@@ -112,8 +157,8 @@ Le bandeau de chaque nouveau calcul et ses lignes de durée indiquent la
 séquence jusqu’au moteur courant, dans l’ordre d’application. Par exemple :
 
 ```text
-Restauration — Calcul 06 : Débruitage avec GraXpert
-Restauration — Calcul 09 : Débruitage avec GraXpert → Netteté avec Siril
+Restauration — Calcul 01 : Débruitage avec GraXpert
+Restauration — Calcul 02 : Débruitage avec GraXpert → Netteté avec Richardson-Lucy
 ```
 
 Le titre donne la séquence jusqu'au calcul courant. Chaque opération reçoit
@@ -201,7 +246,11 @@ Les contrôles locaux comparent l'entrée effective et le candidat du moteur.
 Les contrôles finaux comparent volontairement le dernier candidat à la
 **référence initiale commune**, pour mesurer le gain total de la chaîne sans
 additionner les scores locaux. L'usage de cette référence par le contrôle final
-ne signifie pas que les moteurs repartent de l'image d'origine.
+ne signifie pas que les moteurs repartent de l'image d'origine. La copie
+décalée des étoiles (`max_stellar_ghost`) compare deux images au même bruit :
+pour une chaîne associant débruitage et netteté, `_final_evaluation` ne la
+juge pas, elle l'est au contrôle local de la netteté ; voir
+[copie décalée et pics](deconvolution.md#stellar-ghosts).
 
 La publication copie le candidat final gagnant vers `restoration.fits`.
 La séquence de post-traitement affecte ensuite cette sortie à `current_path`
@@ -278,7 +327,18 @@ Un débruiteur absent du plan (GraXpert sans poids locaux, moteur désactivé)
 est sauté ; sans GraXpert, la recherche commence directement par la
 sélection. Sans aucun débruitage seul dans le plan, celui-ci n'est pas modifié.
 
-Exemple, avec trois débruitages et trois nettetés (16 variantes) : GraXpert
+Avec les [moteurs par défaut](#restoration-default-engines), le plan compte
+4 variantes : référence, GraXpert seul, Richardson-Lucy seul et GraXpert →
+Richardson-Lucy. GraXpert seul est évalué en premier. Accepté avec un score
+au moins égal au seuil, il n'est suivi que de GraXpert → Richardson-Lucy ;
+accepté avec un score strictement positif sous le seuil, il est retenu par la
+sélection, qui évalue la même chaîne et, avec `--restoration-reverse-order`,
+Richardson-Lucy → GraXpert. Rejeté, en erreur ou sans score strictement
+positif, il laisse évaluer Richardson-Lucy seul, qui n'est évalué que dans
+ce cas.
+
+Exemple avec `--restoration-all-engines`, trois débruitages et trois nettetés
+(16 variantes) : GraXpert
 seul obtient 0,25, sous le seuil ; Cosmic Clarity seul est rejeté par ses
 contrôles locaux et Siril seul obtient 0,20. GraXpert reste le meilleur
 débruitage seul : seules les chaînes GraXpert → Siril, GraXpert → Cosmic

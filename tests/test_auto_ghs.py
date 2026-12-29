@@ -331,7 +331,7 @@ def test_auto_cuda_selection_vram_guard_and_fatal_runtime(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(TorchComputeBackend, '_select_device', lambda self, requested: 'cuda')
     monkeypatch.setattr(TorchComputeBackend, '_preflight', lambda self: None)
-    monkeypatch.setattr('lib.torch_backend.release_accelerator_memory', lambda stage: None)
+    monkeypatch.setattr('lib.torch_backend.release_accelerator_memory', lambda stage, collect=True: None)
     monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda device: (10000, 20000))
     assert ComputeBackend("auto", 1000).name == "cuda"
     assert ComputeBackend("auto", 9000).name == "cpu"

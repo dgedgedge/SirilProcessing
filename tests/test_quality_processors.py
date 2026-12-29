@@ -196,8 +196,9 @@ def test_complete_orchestrator_recurses_and_caches_reference_catalog(
     assert [child['stage'] for child in stellar['children']] == ['star_detection', 'star_comparison']
     pixels = first['processing']['children'][2]
     assert [child['stage'] for child in pixels['children']] == [
-        'legacy_noise', 'rings', 'stellar_halos', 'chromatic_fringes', 'reference_evaluation']
-    assert len(pixels['children'][4]['children']) == 5
+        'legacy_noise', 'rings', 'stellar_halos', 'chromatic_fringes', 'stellar_ghosts',
+        'reference_evaluation']
+    assert len(pixels['children'][5]['children']) == 5
     assert first['artifacts']['max_noise_ratio'] == pytest.approx(.5, abs=1e-5)
     second = step.post_process(context.candidate_path, None)
     assert second['reference_preparation_reused'] is True
@@ -508,7 +509,7 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
     from types import SimpleNamespace
     from lib.quality_processors import (
         ArtifactQualityProcessor, ChromaticFringeProcessor, LegacyNoiseProcessor,
-        StellarHaloProcessor, StellarRingProcessor,
+        StellarGhostProcessor, StellarHaloProcessor, StellarRingProcessor,
     )
 
     keys = ('dark_halo_fraction', 'bright_ring_fraction', 'brightest_ring_sigma',
@@ -519,12 +520,15 @@ def test_artifact_processor_keeps_failure_of_measured_channel() -> None:
         StellarRingProcessor: dict(channels=[dict(ring_fraction=0.)] * 3),
         StellarHaloProcessor: dict(channels=halos),
         ChromaticFringeProcessor: dict(chromatic_fringe_added=.04),
+        StellarGhostProcessor: dict(max_stellar_ghost=.05, min_stellar_peak_ratio=.9),
     }
     fake = SimpleNamespace(children=lambda args, calls: [children[cls] for cls, _ in calls])
     result = ArtifactQualityProcessor._process(fake, argparse.Namespace(quality_mode='legacy'))
     assert all(result[f'max_{key}'] == .5 for key in keys)
     assert result['max_ring_fraction'] == 0.
     assert result['max_chromatic_fringe'] == .04
+    assert result['max_stellar_ghost'] == .05
+    assert result['min_stellar_peak_ratio'] == .9
 
 
 def _gaussian_star(size: int, x: float, y: float, fwhm: float, peak: float) -> np.ndarray:
@@ -589,3 +593,207 @@ def test_chromatic_fringe_processor_median_and_mono() -> None:
     assert result['chromatic_fringe_added'] > .03
     rgb.context.before, rgb.context.candidate = _rgb(4.0)[:1], _rgb(3.0)[:1]
     assert P._process(rgb, argparse.Namespace())['chromatic_fringe_added'] is None
+
+
+def _star_field(fwhm: float, seed: int = 3) -> tuple[np.ndarray, list[dict[str, float]]]:
+    """Champ 384² d'étoiles gaussiennes de flux conservé, ciel bruité, et ses paires."""
+    rng = np.random.default_rng(seed)
+    shape, sigma = (384, 384), fwhm / 2.3548
+    rows, cols = rng.uniform(40, 344, (2, 60))
+    fluxes = 20 * rng.lognormal(0, .8, 60)
+    yy, xx = np.indices(shape)
+    image = np.full(shape, .01)
+    for r, c, f in zip(rows, cols, fluxes):
+        image += f / (2 * np.pi * sigma ** 2) * np.exp(-((yy - r) ** 2 + (xx - c) ** 2)
+                                                        / (2 * sigma ** 2))
+    image += np.random.default_rng(seed + 1).normal(0, .002, shape)
+    pairs = [dict(x_before=c + .5, y_before=r + .5, fwhm_before_px=3.2, reference_id=i)
+             for i, (r, c) in enumerate(zip(rows, cols))]
+    return image.astype(np.float32), pairs
+
+
+@pytest.mark.parametrize('case', ['sharpened', 'ghost', 'unchanged'])
+def test_stellar_ghost_detects_shifted_copy_and_peak_loss(case) -> None:
+    """Copie décalée de (−7, +6) px à 15 % : excès > 0,02 et pics en baisse ;
+    étoiles resserrées à flux conservé : excès faible et pics en hausse."""
+    from lib.quality_processors import QualityContext, StellarGhostProcessor
+
+    before, pairs = _star_field(3.2)
+    after = {
+        'sharpened': _star_field(2.6)[0],
+        'ghost': .85 * before + .15 * np.roll(before, (-7, 6), axis=(0, 1)),
+        'unchanged': before,
+    }[case]
+    context = QualityContext(Path('before.fits'), None, before[None], after[None], pairs=pairs)
+    result = StellarGhostProcessor(context)._process(argparse.Namespace())
+    assert result['peak_star_count'] >= StellarGhostProcessor.MIN_BRIGHT_STARS
+    if case == 'ghost':
+        assert result['max_stellar_ghost'] > .02
+        assert (result['ghost']['dy_px'], result['ghost']['dx_px']) in [(-7, 6), (7, -6)]
+        assert result['min_stellar_peak_ratio'] < .9
+    elif case == 'sharpened':
+        assert result['max_stellar_ghost'] < .02
+        assert result['min_stellar_peak_ratio'] > 1.2
+    else:
+        assert result['max_stellar_ghost'] == pytest.approx(0, abs=1e-6)
+        assert result['min_stellar_peak_ratio'] == pytest.approx(1)
+
+
+def test_stellar_ghost_without_pairs_or_with_saturation_is_unknown() -> None:
+    """Sans paire : mesures None ; étoile au maximum de l'image : exclue des pics."""
+    from lib.quality_processors import QualityContext, StellarGhostProcessor
+
+    before, pairs = _star_field(3.2)
+    empty = StellarGhostProcessor(QualityContext(Path('b'), None, before[None], before[None]))
+    result = empty._process(argparse.Namespace())
+    assert result['max_stellar_ghost'] is None and result['min_stellar_peak_ratio'] is None
+    flat = np.minimum(before, .9 * before.max())
+    peaks = StellarGhostProcessor(QualityContext(
+        Path('b'), None, flat[None], flat[None], pairs=pairs))._process(argparse.Namespace())
+    assert len(peaks['peak_stars']) < len(pairs)
+    assert all(s['ratio'] == pytest.approx(1) for s in peaks['peak_stars'])
+
+
+def test_stellar_ghost_ignores_non_finite_pixels() -> None:
+    """Un pixel non fini, avant ou après, ne fausse pas l'excès d'autocorrélation."""
+    from lib.quality_processors import StellarGhostProcessor
+
+    before, _ = _star_field(3.2)
+    reference = StellarGhostProcessor.ghost_excess(before, before.copy(), 3.2)['excess']
+    for side in (0, 1):
+        planes = [before.copy(), before.copy()]
+        planes[side][5, 7] = np.nan
+        excess = StellarGhostProcessor.ghost_excess(*planes, 3.2)['excess']
+        assert np.isfinite(excess) and abs(excess - reference) < .005
+    nan = np.full_like(before, np.nan)
+    assert StellarGhostProcessor.ghost_excess(nan, nan, 3.2) is None
+
+
+def test_bounded_cache_reuses_and_evicts() -> None:
+    """Cache des mesures avant : un calcul par clé, éviction de la plus ancienne."""
+    from lib.quality_processors import BoundedCache, array_key
+
+    cache, calls = BoundedCache(2), []
+    for key in ('a', 'b', 'a', 'c', 'b'):
+        cache.get(key, lambda key=key: calls.append(key) or key.upper())
+    # « a » réutilisé ; « c » évince « b » (le moins récent), recalculé ensuite.
+    assert calls == ['a', 'b', 'c', 'b']
+    data = np.arange(6, dtype='float32').reshape(2, 3)
+    assert array_key(data) == array_key(data.copy()) != array_key(data + 1)
+
+
+def test_stellar_ghost_cache_keeps_result() -> None:
+    """L'autocorrélation avant mise en cache rend le même excès qu'un calcul neuf."""
+    from lib.quality_processors import StellarGhostProcessor
+
+    before, _ = _star_field(3.2)
+    after = before + .5 * np.roll(before, (6, -7), axis=(0, 1))
+    StellarGhostProcessor._BEFORE_CACHE.clear()
+    first = StellarGhostProcessor.ghost_excess(before, after, 3.2)
+    second = StellarGhostProcessor.ghost_excess(before, after, 3.2)
+    assert first == second and first['excess'] > .02
+
+
+@pytest.mark.parametrize('kind', [None, 'cuda'])
+def test_halo_before_measures_cache_keeps_results(kind: str | None, monkeypatch) -> None:
+    """Profils et grain avec les mesures de l'image avant en cache : mêmes
+    résultats qu'un calcul neuf sur deux candidats successifs, y compris un
+    grain avant non mesurable (ciel constant) ; au second candidat, seules les
+    fenêtres après passent au filtre médian."""
+    import lib.quality_processors as qp
+    from lib.quality_processors import BoundedCache, StellarHaloProcessor as H
+
+    backend = None
+    if kind is not None:
+        import torch
+        from lib.torch_backend import TorchComputeBackend
+        backend = TorchComputeBackend('cpu')
+        backend.name, backend.torch, backend.device = kind, torch, torch.device('cpu')
+    before, pairs = _star_field(3.2)
+    before[300:384, 300:384] = .01
+    stars = [(p['x_before'] - .5, p['y_before'] - .5, p['fwhm_before_px']) for p in pairs]
+    stars += [(340.0, 340.0, 3.2), (5.0, 5.0, 3.2), (100.0, 100.0, float('nan'))]
+    rng = np.random.default_rng(5)
+    candidates = [before + rng.normal(0, .001, before.shape).astype(np.float32),
+                  before * np.float32(.9) + np.float32(.001)]
+    expected = [([H.star_profiles(before, after, *star) for star in stars],
+                 H.texture_kept_many(before, after, stars, backend)) for after in candidates]
+    assert expected[0][1][-3:] == [None, None, None]
+    assert any(v is not None for v in expected[0][1])
+    planes = []
+    if backend is None:
+        def counted(plane, **options):
+            planes.append(1)
+            return median_filter(plane, **options)
+        from scipy.ndimage import median_filter
+        monkeypatch.setattr(qp, 'median_filter', counted)
+    else:
+        filtered = backend.median_filter
+
+        def counted(stack, size, mode):
+            planes.append(len(stack))
+            return filtered(stack, size, mode)
+        monkeypatch.setattr(backend, 'median_filter', counted)
+    measured = BoundedCache(H.BEFORE_STARS)
+    filtered_planes = []
+    for after, (profiles, textures) in zip(candidates, expected):
+        planes.clear()
+        assert [H.star_profiles(before, after, *star, measured) for star in stars] == profiles
+        assert H.texture_kept_many(before, after, stars, backend, measured) == textures
+        filtered_planes.append(sum(planes))
+    assert filtered_planes[0] == 2 * filtered_planes[1] > 0
+
+
+@pytest.mark.parametrize('kind', ['cuda', 'mps'])
+def test_texture_kept_many_matches_single_star(kind: str) -> None:
+    """Grain groupé (fenêtres de même forme filtrées ensemble sur le moteur)
+    identique à l'appel étoile par étoile par SciPy, bords et FWHM invalides
+    compris."""
+    import torch
+    from lib.quality_processors import StellarHaloProcessor
+    from lib.torch_backend import TorchComputeBackend
+
+    rng = np.random.default_rng(13)
+    before = (0.1 + rng.normal(0, 0.01, (200, 220))).astype(np.float32)
+    after = (0.1 + rng.normal(0, 0.006, before.shape)).astype(np.float32)
+    stars = [(60.3, 70.8, 3.1), (140.2, 90.4, 3.3), (100.0, 150.6, 4.6),
+             (5.0, 5.0, 3.0), (110.0, 100.0, float('nan')), (150.5, 60.2, 2.6)]
+    backend = TorchComputeBackend('cpu')
+    backend.name, backend.torch, backend.device = kind, torch, torch.device('cpu')
+    expected = [StellarHaloProcessor.texture_kept(before, after, *star) for star in stars]
+    assert expected[3] is None and expected[4] is None and expected[0] is not None
+    assert StellarHaloProcessor.texture_kept_many(before, after, stars, backend) == expected
+    assert StellarHaloProcessor.texture_kept_many(before, after, stars) == expected
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('radius, fwhm', [(8, 1.3), (12, 3.7), (21, 6.95)])
+def test_ring_medians_match_numpy_masks(dtype: type, radius: int, fwhm: float) -> None:
+    """Médianes groupées des anneaux identiques, bit à bit, à np.median des masques d'origine
+    (effectifs pairs et impairs, valeurs répétées, NaN)."""
+    from lib.quality_processors import StellarRingProcessor, ring_medians
+
+    yy, xx = np.indices((2*radius + 1, 2*radius + 1))
+    rr = np.hypot(xx - radius, yy - radius)
+    bins = np.arange(max(1, 0.8 * fwhm), radius - 1, 1)
+    outer, gather, counts = StellarRingProcessor.ring_geometry(radius, fwhm)
+    np.testing.assert_array_equal(outer, rr >= 2.5 * fwhm)
+    rng = np.random.default_rng(radius)
+    stamp = rng.normal(.1, .01, rr.shape).astype(dtype)
+    stamp[::3, ::4] = stamp[0, 0]
+    for nan in (False, True):
+        if nan:
+            stamp[radius, radius + 3] = np.nan
+        expected = np.array([np.median(stamp[(rr >= r) & (rr < r + 1)]) for r in bins])
+        actual = ring_medians(stamp, gather, counts)
+        assert actual.dtype == stamp.dtype and expected.dtype == stamp.dtype
+        np.testing.assert_array_equal(actual, expected)
+    # Anneaux centrés : effectifs pairs par symétrie ; groupes impairs et vide construits à la main.
+    groups = [np.arange(5), np.arange(7, 10), np.array([], dtype=int), np.arange(2, 13)]
+    counts = np.array([len(g) for g in groups])
+    gather = np.full((len(groups), counts.max()), stamp.size, dtype=np.int32)
+    for row, group in enumerate(groups):
+        gather[row, :len(group)] = group
+    with np.errstate(invalid='ignore'), pytest.warns(RuntimeWarning):
+        expected = np.array([np.median(stamp.ravel()[g]) for g in groups])
+    np.testing.assert_array_equal(ring_medians(stamp, gather, counts), expected)

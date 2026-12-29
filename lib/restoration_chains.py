@@ -281,12 +281,22 @@ class RestorationChainProcessor(processor):
             )
         artifacts = evaluation['artifacts']
         if "sharpen" in operations:
+            judged = artifacts
+            if "denoise" in operations:
+                # L'excès d'autocorrélation compare des champs d'étoiles au même
+                # bruit : contre une référence non débruitée, le débruitage seul
+                # le fait monter (GraXpert 0,066 sur une galaxie, sans netteté).
+                # La copie décalée est jugée à l'étape de netteté, contre son
+                # entrée débruitée ; le rapport des pics reste jugé ici.
+                judged = {**artifacts, "max_stellar_ghost": None}
             verdict = assess_quality(
                 comparison,
-                artifacts,
+                judged,
                 min_gain=getattr(args, "deconvolution_min_gain", 0.02),
                 max_noise=getattr(args, "deconvolution_max_noise", 1.15),
                 max_rings=getattr(args, "deconvolution_max_rings", 0.1),
+                max_stellar_ghost=getattr(args, "deconvolution_max_stellar_ghost", 0.02),
+                min_stellar_peak_ratio=getattr(args, "deconvolution_min_stellar_peak_ratio", 1.0),
             )
             reasons = verdict["reasons"]
             criteria = dict(verdict["criteria"])
@@ -299,6 +309,11 @@ class RestorationChainProcessor(processor):
             criteria["useful_noise_gain"] = artifacts.get(
                 "noise", criterion("UNKNOWN", "NOT_MEASURED")
             )
+            if judged is not artifacts:
+                criteria["stellar_ghosts"] = criterion(
+                    "UNKNOWN", "JUDGED_AT_SHARPEN_STEP",
+                    value=artifacts.get("max_stellar_ghost"),
+                )
         else:
             reasons = assess_denoising(
                 comparison, artifacts, max_blur=getattr(args, "denoise_max_blur", 0.03)

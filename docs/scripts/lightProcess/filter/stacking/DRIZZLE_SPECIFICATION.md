@@ -488,7 +488,8 @@ les répertoires, scripts, transferts de données et branches optionnelles.
 
 ### RAM disponible sous Linux
 
-Le budget automatique utilise `MemAvailable` de `/proc/meminfo`, qui estime la
+Le budget automatique (`lib.host_memory.memory_resources`, partagé avec les
+calculs de qualité de la restauration) utilise `MemAvailable` de `/proc/meminfo`, qui estime la
 RAM utilisable sans swap, en tenant compte des caches récupérables. `MemFree` et
 `SC_AVPHYS_PAGES` ne reflètent que la RAM libre et peuvent sous-estimer fortement
 la capacité disponible. `sysconf` reste un repli conservateur si `MemAvailable`

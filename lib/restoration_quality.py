@@ -11,6 +11,7 @@ import argparse
 import copy
 import hashlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -18,18 +19,28 @@ import numpy as np
 from astropy.io import fits
 from scipy.ndimage import (
     binary_dilation,
-    gaussian_filter,
     label,
     maximum_filter,
 )
 
 from lib.parameterized_component import ParameterizedComponent
+from lib.torch_backend import TorchComputeBackend, numpy_dtype
 from lib.type_defs import ConfigValue, JSONReport
 
 MAD_SCALE = 1.4826
 BOOTSTRAP_REPEATS = 256
 MIN_FILTER_SUPPORT = 0.5
 MAX_SEGMENTATION_SAMPLES = 262144
+# Mémoire GPU des masques, par pixel du plan : flous (copie étendue et résultat
+# float64, entrée et sortie float32) ou statistiques des tuiles (plan, tuiles
+# complétées, masques, tri : valeurs et indices int64).
+MASK_BYTES_PER_PIXEL = 64
+# Canaux préparés simultanément (QualityReference.channel_workers) : mémoire
+# hôte supplémentaire par canal et par pixel du plan, mesurée à environ 50
+# octets (tracemalloc, image de 9 Mpx), marge comprise ; part de la RAM
+# disponible qui peut leur être accordée.
+CHANNEL_HOST_BYTES_PER_PIXEL = 64
+CHANNEL_HOST_MEMORY_FRACTION = 0.5
 
 
 def criterion(
@@ -181,6 +192,7 @@ class QualityReference:
         ):
             raise ValueError("Paramètres de qualité invalides")
         self.fingerprint = hashlib.sha256(self.data.tobytes()).hexdigest()
+        self.mask_backend = self._mask_backend(args)
         from lib.quality_processors import QualityContext, ReferencePreparationProcessor
 
         context = QualityContext(self.path, None, self.data, self.data, self)
@@ -210,6 +222,11 @@ class QualityReference:
             *self.sigmas,
         ):
             array.setflags(write=False)
+        from lib.quality_processors import BoundedCache
+
+        # Grandeurs dérivées de cette seule référence (plan du signal diffus…),
+        # calculées une fois pour tous les candidats ; partagées par aliased.
+        self.derived = BoundedCache(4)
         self._sealed = True
         logging.info(
             "Sélection du ciel : %.2f %% de pixels ; %d tuiles dans %d quadrants ; "
@@ -220,8 +237,73 @@ class QualityReference:
             self.min_tiles,
         )
 
+    def _mask_backend(self, args: argparse.Namespace | None) -> TorchComputeBackend:
+        """Moteur des flous des masques : quality-mask-backend, sinon compute-backend.
+
+        CUDA reproduit SciPy au bit près (float64 par passe) ; MPS, sans
+        float64, accumule en float32 (TorchComputeBackend.plane_gaussian).
+        """
+        from lib.compute_config import ComputeConfig
+
+        requested = ComputeConfig.requested(argparse.Namespace(
+            compute_backend=getattr(args, 'compute_backend', 'auto'),
+            quality_mask_backend=getattr(args, 'quality_mask_backend', None),
+        ), 'quality_mask_backend')
+        pixels = int(np.prod(self.data.shape[1:]))
+        return TorchComputeBackend(requested, pixels * MASK_BYTES_PER_PIXEL,
+                                   engine='Masques de qualité')
+
+    def channel_workers(self) -> int:
+        """Nombre de canaux préparés simultanément par MaskPreparationProcessor.
+
+        Tous les canaux à la fois si la mémoire le permet : chaque canal en
+        plus demande CHANNEL_HOST_BYTES_PER_PIXEL octets par pixel, dans
+        CHANNEL_HOST_MEMORY_FRACTION de la RAM disponible, et, sur CUDA ou
+        MPS, l'estimation de _mask_backend dans 80 % de la mémoire libre
+        relevée au contrôle du moteur. Un seul avec
+        SIRIL_PARALLEL_MODE=serial. Les canaux sont indépendants : le
+        résultat ne dépend pas de ce nombre.
+        """
+        from lib.host_memory import memory_resources
+        from lib.parallel_tasks import thread_mode
+
+        channels = len(self.data)
+        if channels <= 1 or thread_mode() == 'serial':
+            return 1
+        pixels = int(np.prod(self.data.shape[1:]))
+        available = memory_resources()['available_memory_bytes']
+        count = 1 + int(CHANNEL_HOST_MEMORY_FRACTION * available
+                        // max(1, pixels * CHANNEL_HOST_BYTES_PER_PIXEL))
+        backend = self.mask_backend
+        if backend.name != 'cpu':
+            info = backend.device_info
+            free = info['free_bytes'] if 'free_bytes' in info else (
+                info.get('recommended_bytes', 0) - info.get('driver_allocated_bytes', 0))
+            count = min(count, int(.8 * free // max(1, backend.required_bytes)))
+        return max(1, min(channels, count))
+
+    def gaussian(self, plane: np.ndarray, scale: float) -> np.ndarray:
+        """Flou gaussien des masques, sur le moteur choisi (voir _mask_backend)."""
+        return self.mask_backend.plane_gaussian(plane, scale)
+
+    def diffuse_supports(self, mapper: Callable[..., list] | None = None) -> dict[float, np.ndarray]:
+        """Support de la convolution normalisée à chaque échelle : flou des pixels admissibles.
+
+        Ne dépend que des masques d'étoiles et de pixels invalides, communs à
+        tous les canaux : calculé une fois pour tous. ``mapper(fonction,
+        tâches)`` répartit les échelles (par exemple sur des fils) et rend les
+        résultats dans l'ordre ; en série à défaut.
+        """
+        weights = (~(self.star_mask | self.invalid_mask)).astype(np.float32)
+        scales = [float(scale) for scale in self.scales]
+        tasks = [(weights, scale) for scale in scales]
+        blurred = (mapper(self.gaussian, tasks) if mapper is not None
+                   else [self.gaussian(*task) for task in tasks])
+        return dict(zip(scales, blurred))
+
     def _diffuse_objects(
-        self, residual: np.ndarray, sigma: np.ndarray
+        self, residual: np.ndarray, sigma: np.ndarray,
+        supports: dict[float, np.ndarray] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, list[JSONReport]]:
         """Détecte les structures étendues sans diffuser les étoiles dans le ciel.
 
@@ -232,19 +314,22 @@ class QualityReference:
         peut inclure du signal : c’est une limite conservative de segmentation,
         jamais l’estimateur utilisé pour classer les débruitages. Un échantillon
         spatial régulier limite le coût sur les mosaïques. Voir quality.md.
+        ``supports`` : résultat de diffuse_supports, partagé par les canaux ;
+        calculé ici à défaut.
         """
         admissible = ~(self.star_mask | self.invalid_mask)
-        weights = admissible.astype(np.float32)
+        if supports is None:
+            supports = self.diffuse_supports()
         masked = np.where(admissible, residual, 0)
         objects = np.zeros(residual.shape, dtype=bool)
         unsupported = np.zeros(residual.shape, dtype=bool)
         audit = []
         stride = max(1, int(np.ceil(np.sqrt(residual.size / MAX_SEGMENTATION_SAMPLES))))
         for scale in self.scales:
-            support = gaussian_filter(weights, scale)
+            support = supports[float(scale)]
             usable = admissible & (support >= MIN_FILTER_SUPPORT)
             unsupported |= admissible & ~usable
-            filtered = gaussian_filter(masked, scale) / np.maximum(
+            filtered = self.gaussian(masked, scale) / np.maximum(
                 support, MIN_FILTER_SUPPORT
             )
             sample = filtered[::stride, ::stride][usable[::stride, ::stride]]
@@ -297,13 +382,47 @@ class QualityReference:
     def _local_maps(
         self, plane: np.ndarray, excluded: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Estime médiane et MAD par tuiles, interpolées sans correction d’image."""
+        """Estime médiane et MAD par tuiles, interpolées sans correction d’image.
+
+        Les statistiques des tuiles passent par le moteur des masques
+        (_tile_statistics_torch) sur CUDA/MPS, par la boucle NumPy sinon ;
+        les deux suivent les mêmes conventions. Le repli global n'est
+        calculé que si une tuile manque d'échantillons.
+        """
         from scipy.ndimage import zoom
 
         height, width = plane.shape
         rows, columns = max(1, int(np.ceil(height / self.tile_size))), max(
             1, int(np.ceil(width / self.tile_size))
         )
+        if self.mask_backend.name != 'cpu' and np.isfinite(plane).all():
+            levels, sigmas = self._tile_statistics_torch(plane, excluded, rows, columns)
+        else:
+            levels, sigmas = self._tile_statistics(plane, excluded, rows, columns)
+        if not (np.isfinite(levels).all() and np.isfinite(sigmas).all()):
+            finite = ~excluded & np.isfinite(plane)
+            fallback = plane[finite]
+            level = float(np.median(fallback)) if fallback.size else 0.0
+            sigma = max(robust_sigma(fallback), 1e-12) if fallback.size else 1e-12
+            levels = np.where(np.isfinite(levels), levels, level)
+            sigmas = np.where(np.isfinite(sigmas), sigmas, sigma)
+        factors = height / rows, width / columns
+        return (
+            zoom(levels, factors, order=1).astype(np.float32),
+            zoom(sigmas, factors, order=1).astype(np.float32),
+        )
+
+    @staticmethod
+    def _tile_statistics(
+        plane: np.ndarray, excluded: np.ndarray, rows: int, columns: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Niveau et dispersion de chaque tuile, NaN sous 32 échantillons (NumPy).
+
+        Niveau : médiane après au plus trois écrêtages à 3 MAD. Dispersion :
+        MAD des différences horizontales admissibles / √2, ou MAD des
+        valeurs retenues s'il y a moins de 32 différences ; plancher 1e-12.
+        """
+        height, width = plane.shape
         levels, sigmas = np.full((rows, columns), np.nan), np.full(
             (rows, columns), np.nan
         )
@@ -332,17 +451,94 @@ class QualityReference:
                 levels[iy, ix], sigmas[iy, ix] = np.median(values), max(
                     dispersion, 1e-12
                 )
-        finite = ~excluded & np.isfinite(plane)
-        fallback = plane[finite]
-        level = float(np.median(fallback)) if fallback.size else 0.0
-        sigma = max(robust_sigma(fallback), 1e-12) if fallback.size else 1e-12
-        levels = np.where(np.isfinite(levels), levels, level)
-        sigmas = np.where(np.isfinite(sigmas), sigmas, sigma)
-        factors = height / rows, width / columns
-        return (
-            zoom(levels, factors, order=1).astype(np.float32),
-            zoom(sigmas, factors, order=1).astype(np.float32),
-        )
+        return levels, sigmas
+
+    def _tile_statistics_torch(
+        self, plane: np.ndarray, excluded: np.ndarray, rows: int, columns: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Mêmes statistiques que _tile_statistics, toutes les tuiles à la fois.
+
+        Les tuiles (découpage de np.array_split) sont rangées dans un tableau
+        tuiles × pixels complété de cases invalides. Médianes par tri, valeurs
+        invalides à +∞ ; un effectif pair moyenne les deux valeurs centrales
+        dans le type du plan, comme NumPy. MAD_SCALE multiplie en float32 et
+        le seuil 3σ est comparé après arrondi au type du plan, comme les
+        scalaires Python de NumPy 2 : sans accumulation, le résultat est
+        identique à NumPy, y compris en float32 sur MPS. Plan fini requis.
+        """
+        backend = self.mask_backend
+        torch = backend.torch
+        device = backend.device
+        dtype = torch.float32 if plane.dtype == np.float32 else torch.float64
+        if dtype == torch.float64 and backend.name == 'mps':
+            return self._tile_statistics(plane, excluded, rows, columns)
+        height, width = plane.shape
+        row_parts = np.array_split(np.arange(height), rows)
+        column_parts = np.array_split(np.arange(width), columns)
+        tall, wide = max(map(len, row_parts)), max(map(len, column_parts))
+        # Indices (ligne, colonne) de chaque case des tuiles complétées.
+        row_index = np.zeros((rows, tall), dtype=np.int64)
+        row_valid = np.zeros((rows, tall), dtype=bool)
+        for i, part in enumerate(row_parts):
+            row_index[i, :len(part)], row_valid[i, :len(part)] = part, True
+        column_index = np.zeros((columns, wide), dtype=np.int64)
+        column_valid = np.zeros((columns, wide), dtype=bool)
+        for i, part in enumerate(column_parts):
+            column_index[i, :len(part)], column_valid[i, :len(part)] = part, True
+        scale = torch.tensor(MAD_SCALE, dtype=dtype, device=device)
+        infinity = torch.tensor(float('inf'), dtype=dtype, device=device)
+
+        def median(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+            """Médiane NumPy de chaque ligne sur ses cases valides (effectif ≥ 1)."""
+            ordered = torch.where(mask, values, infinity).sort(dim=1).values
+            count = mask.sum(dim=1).clamp(min=1)
+            low = ordered.gather(1, ((count - 1) // 2)[:, None])[:, 0]
+            high = ordered.gather(1, (count // 2)[:, None])[:, 0]
+            return torch.where(count % 2 == 1, low, (low + high) / 2)
+
+        def mad(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+            """robust_sigma de chaque ligne : MAD_SCALE · médiane des écarts absolus."""
+            centre = median(values, mask)
+            return scale * median((values - centre[:, None]).abs(), mask)
+
+        with torch.inference_mode():
+            data = torch.as_tensor(np.ascontiguousarray(plane), device=device)
+            admissible = torch.as_tensor(~excluded, device=device)
+            ys = torch.as_tensor(row_index, device=device)[:, None, :, None]
+            xs = torch.as_tensor(column_index, device=device)[None, :, None, :]
+            inside = (torch.as_tensor(row_valid, device=device)[:, None, :, None]
+                      & torch.as_tensor(column_valid, device=device)[None, :, None, :])
+            tiles = data[ys, xs].reshape(rows * columns, tall, wide)
+            usable = (admissible[ys, xs] & inside).reshape(rows * columns, tall, wide)
+            values, mask = tiles.reshape(rows * columns, -1), usable.reshape(rows * columns, -1)
+            counted = mask.sum(dim=1) >= 32
+            active = counted.clone()
+            for _ in range(3):
+                centre = median(values, mask)
+                sigma = mad(values, mask)
+                # max(3σ, 1e-12) en double (NumPy : MPS n'a pas de float64),
+                # puis arrondi au type du plan.
+                threshold = np.maximum(3 * backend.numpy(sigma).astype(np.float64), 1e-12)
+                threshold = torch.as_tensor(threshold.astype(numpy_dtype(dtype)), device=device)
+                keep = mask & ((values - centre[:, None]).abs() <= threshold[:, None])
+                stop = (keep == mask).all(dim=1) | (keep.sum(dim=1) < 32)
+                update = active & ~stop
+                mask = torch.where(update[:, None], keep, mask)
+                active = update
+            level = median(values, mask)
+            adjacent = usable[:, :, 1:] & usable[:, :, :-1]
+            differences = (tiles[:, :, 1:] - tiles[:, :, :-1]).reshape(rows * columns, -1)
+            adjacent = adjacent.reshape(rows * columns, -1)
+            enough = backend.numpy(adjacent.sum(dim=1) >= 32)
+            spread = backend.numpy(mad(differences, adjacent)).astype(np.float64) / np.sqrt(2)
+            retained = backend.numpy(mad(values, mask)).astype(np.float64)
+            counted = backend.numpy(counted)
+            level = backend.numpy(level).astype(np.float64)
+        # Fin en double sur CPU, comme robust_sigma(...) / np.sqrt(2) et max(…, 1e-12).
+        dispersion = np.maximum(np.where(enough, spread, retained), 1e-12)
+        levels = np.where(counted, level, np.nan).reshape(rows, columns)
+        sigmas = np.where(counted, dispersion, np.nan).reshape(rows, columns)
+        return levels, sigmas
 
     def audit(self) -> JSONReport:
         """Résume provenance, couverture, politique et limites scientifiques."""
@@ -372,6 +568,7 @@ class QualityReference:
                 method="star_masked_normalized_convolution",
                 min_filter_support=MIN_FILTER_SUPPORT,
                 per_channel=self.segmentation_audit,
+                compute_backend=self.mask_backend.report(),
             ),
         )
 

@@ -383,3 +383,24 @@ def test_chromatic_fringes_block_sharpening(fringe, accepted):
     assert result['thresholds']['max_chromatic_fringe'] == .03
     assert result['criteria']['chromatic_fringes']['status'] == (
         'UNKNOWN' if fringe is None else 'PASS' if fringe <= .03 else 'FAIL')
+
+
+@pytest.mark.parametrize('ghost,peaks,reasons', [
+    (None, None, []), (.011, 1.006, []), (.032, 1.01, ['stellar_ghosts']),
+    (.005, .993, ['stellar_peak_loss']), (.32, .78, ['stellar_ghosts', 'stellar_peak_loss'])])
+def test_stellar_ghosts_and_peak_loss_block_sharpening(ghost, peaks, reasons):
+    """Copie décalée (excès > 0,02) ou pic médian en baisse : refus et artefact ;
+    mesures absentes : UNKNOWN sans blocage."""
+    artifacts = dict(max_noise_ratio=1, max_ring_fraction=0, max_dark_halo_fraction=0,
+                     max_bright_ring_fraction=0, max_stellar_ghost=ghost,
+                     min_stellar_peak_ratio=peaks)
+    result = assess_quality(comparison(), artifacts)
+    assert result['reasons'] == reasons
+    assert result['accepted'] is not reasons
+    assert result['artifact_failure'] is bool(reasons)
+    assert result['thresholds']['max_stellar_ghost'] == .02
+    assert result['thresholds']['min_stellar_peak_ratio'] == 1.0
+    assert result['criteria']['stellar_ghosts']['status'] == (
+        'UNKNOWN' if ghost is None else 'FAIL' if 'stellar_ghosts' in reasons else 'PASS')
+    assert result['criteria']['stellar_peaks']['status'] == (
+        'UNKNOWN' if peaks is None else 'FAIL' if 'stellar_peak_loss' in reasons else 'PASS')

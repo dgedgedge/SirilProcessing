@@ -67,18 +67,18 @@ M31/
     00_mask_origine/
       common_masks.fits         # entrée des premiers traitements
       common_masks.png
-    01_denoise_siril/            # exemple ; ordre selon les moteurs actifs
-      01_denoise_siril.json
-      01_denoise_siril.fits
-      01_denoise_siril_masks.fits # si ce résultat sert d’entrée ensuite
-      01_denoise_siril_masks.png
+    01_denoise_graxpert/         # exemple ; ordre selon les moteurs essayés
+      01_denoise_graxpert.json
+      01_denoise_graxpert.fits
+      01_denoise_graxpert_masks.fits # si ce résultat sert d’entrée ensuite
+      01_denoise_graxpert_masks.png
       verifications_locales.txt
       verification_finale/
         verifications.txt
         verification.json
         ...                     # catalogues, scripts et journaux finaux
       ...                       # scripts, candidats et résultat de cet essai
-    09_denoise_graxpert_then_sharpen_siril/  # exemple d’essai enchaîné
+    02_denoise_graxpert_then_sharpen_richardson_lucy/  # exemple d’essai enchaîné
   06_autoghs/
     autoghs.json
     00_normalisation/

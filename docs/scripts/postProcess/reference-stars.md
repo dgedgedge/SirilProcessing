@@ -36,8 +36,9 @@ pas réécrites ni reclassées automatiquement.
 
 ## Module et étapes
 
-`lib/reference_stars.py` fournit `image_plane`, `measure_star` et
-`measure_reference_catalog`. `compare_star_catalogs` reçoit les chemins des deux
+`lib/reference_stars.py` fournit `image_plane`, `measure_star`,
+`measure_stars`, `fit_star_patch` et `measure_reference_catalog`.
+`compare_star_catalogs` reçoit les chemins des deux
 FITS via `reference_images`, puis produit ses statistiques et contrôles habituels
 à partir des mesures locales. Les dimensions des deux FITS doivent être identiques.
 La gestion de `ROWORDER` convertit les tableaux FITS dans les coordonnées Siril
@@ -52,12 +53,33 @@ Le même modèle est ajusté avant et après : gaussienne elliptique tournée,
 amplitude positive et fond plan. Le centre reste libre dans le rayon
 d’appariement ; un déplacement atteignant 99 % du rayon est refusé. Les sigmas
 sont compris entre 0.5 pixel et la moitié du rayon de fenêtre. L’ajustement utilise
-SciPy `least_squares`, borné à 150 évaluations. Une non-convergence, une largeur
+SciPy `least_squares` avec bornes, donc sa méthode par défaut Trust Region
+Reflective (Branch, Coleman et Li 1999, voir [références](#references)),
+borné à 150 évaluations du modèle. Une non-convergence, une largeur
 sur une borne ou un Jacobien singulier des cinq paramètres principaux est refusé.
+
+Le Jacobien des résidus est **analytique** : dérivées de la gaussienne par
+rapport à l’amplitude, au centre, aux deux sigmas et à l’angle ; le fond plan
+et ses deux pentes sont linéaires. Les différences finies demandaient neuf
+évaluations du modèle par itération, soit environ 85 % du temps de la
+comparaison stellaire. Sur des images réelles (zones et image entière d’une
+galaxie, avant et après Richardson-Lucy), la durée des ajustements est divisée
+par environ deux, sans qu’aucun motif de rejet ne change ; l’écart médian de
+FWHM avec les différences finies vaut 1e-9. Sur environ 1 100 étoiles, trois
+s’écartent davantage (jusqu’à 5,6 %), toujours avec un résidu égal ou plus
+faible : l’ajustement atteint alors un meilleur minimum. Le test
+`test_analytic_jacobian_matches_finite_differences` compare ce Jacobien aux
+différences finies à trois points (tolérance relative 1e-5).
 
 Les positions de la référence remesurée guident l’ajustement candidat. La FWHM
 est calculée par `2 sqrt(2 ln 2) × sigma`. Les deux FWHM sont donc issues de la
 même méthode de mesure, au lieu de mélanger ajustement Siril et ajustement Python.
+
+Avec ce réglage (actif par défaut), les FWHM des paires, donc les gains de
+finesse et le [score de sélection](deconvolution.md#deconvolution-selection-score)
+des essais, viennent de ce réajustement, et non du catalogue de Siril. Le
+catalogue `findstar` fournit les positions initiales, l’isolement, la taille
+de la fenêtre et le point de départ des sigmas.
 
 ## Signal/bruit et incertitudes
 
@@ -100,7 +122,33 @@ initial. Un nombre trop faible de références fiables peut empêcher la validat
 
 Deux plans flottants sont chargés en mémoire, et deux ajustements locaux sont
 nécessaires par référence fiable, pour chaque essai. Le temps augmente avec le
-nombre d’étoiles et d’essais adaptatifs. Les profils non gaussiens, nébulosités,
+nombre d’étoiles et d’essais adaptatifs. Les ajustements de l’image avant sont
+calculés une fois par recherche et réutilisés
+([caches de l’image avant](quality-processors.md#caches-image-avant)).
+
+<a id="ajustements-paralleles"></a>
+
+**Ajustements répartis sur des processus.** `measure_stars` ajuste une liste
+d’étoiles dans l’ordre et rend les mêmes résultats que `measure_star` appelé en
+série. Seule la fenêtre de chaque étoile, copiée en tableau contigu, est
+transmise à `fit_star_patch` ; une fenêtre qui sort du plan est refusée
+(`edge_window`) sans être transmise. Les ajustements passent par
+`lib.parallel_tasks.process_map`
+([pool de processus](quality-processors.md#pool-de-processus)) :
+
+- au plus `STAR_FIT_WORKERS` = 8 processus, et pas plus que
+  `CpuConfig.get_limit()` (N − 1 par défaut). Au-delà de huit, aucun gain n’a
+  été mesuré sur environ 130 ajustements par candidat ;
+- au plus autant de processus que la RAM disponible en loge, chacun estimé à
+  `STAR_FIT_WORKER_BYTES` = 128 Mio (94 Mio de mémoire résidente mesurés, dont
+  60 Mio propres, marge comprise) ;
+- en série sous `STAR_FIT_MIN_TASKS` = 32 ajustements : le transfert coûterait
+  plus que le calcul.
+
+`ReferenceStarMeasurementProcessor` appelle `measure_stars` pour les étoiles
+isolées de l’image avant, puis pour les références fiables du candidat.
+
+Les profils non gaussiens, nébulosités,
 voisins non détectés et structures introduites par le réseau peuvent encore
 biaiser les ajustements. L’isolation est déterminée depuis les détections initiales.
 L’inspection des candidats demeure nécessaire.
@@ -114,3 +162,47 @@ L’inspection des candidats demeure nécessaire.
 Les tests synthétiques vérifient une étoile absente du catalogue candidat,
 un léger déplacement et une réduction connue de largeur, un signal candidat
 perdu, les références faibles ou proches du bord et les dimensions incompatibles.
+`tests/test_parallel_tasks.py` vérifie le pool de processus (ordre, série
+demandée, première erreur, borne par la RAM, un fil de calcul par processus).
+
+<a id="references"></a>
+
+## Références
+
+**Détection Siril.** Les positions initiales viennent de la commande
+`findstar` de Siril. Selon la
+[documentation de Siril (Dynamic PSF)](https://siril.readthedocs.io/en/stable/Dynamic-PSF.html),
+sa détection s’inspire du manuel de DAOPHOT, avec des simplifications, et
+ajuste une gaussienne ou une fonction de Moffat elliptiques par l’algorithme
+non linéaire de Levenberg-Marquardt de la GNU Scientific Library :
+
+- P. B. Stetson, « DAOPHOT: A computer program for crowded-field stellar
+  photometry », *Publications of the Astronomical Society of the Pacific* 99,
+  191, 1987, [doi:10.1086/131977](https://doi.org/10.1086/131977) ;
+- K. Levenberg, « A method for the solution of certain non-linear problems in
+  least squares », *Quarterly of Applied Mathematics* 2(2), 164–168, 1944,
+  [doi:10.1090/qam/10666](https://doi.org/10.1090/qam/10666) ;
+- D. W. Marquardt, « An Algorithm for Least-Squares Estimation of Nonlinear
+  Parameters », *Journal of the Society for Industrial and Applied
+  Mathematics* 11(2), 431–441, 1963,
+  [doi:10.1137/0111030](https://doi.org/10.1137/0111030).
+
+Le logiciel Siril est présenté dans C. Richard, V. Hourdin, C. Melis,
+A. Knagg-Baugh, « Siril: An Advanced Tool for Astronomical Image Processing »,
+*Journal of Open Source Software* 9(102), 7242, 2024,
+[doi:10.21105/joss.07242](https://doi.org/10.21105/joss.07242). Cet article
+décrit le logiciel dans son ensemble ; il ne détaille pas la détection des
+étoiles.
+
+**Réajustement du projet.** L’ajustement d’un profil stellaire par moindres
+carrés est la méthode de la photométrie par profil de DAOPHOT (Stetson 1987).
+La minimisation bornée est celle de SciPy, Trust Region Reflective :
+
+- M. A. Branch, T. F. Coleman, Y. Li, « A Subspace, Interior, and Conjugate
+  Gradient Method for Large-Scale Bound-Constrained Minimization Problems »,
+  *SIAM Journal on Scientific Computing* 21(1), 1–23, 1999,
+  [doi:10.1137/S1064827595289108](https://doi.org/10.1137/S1064827595289108).
+
+Sont propres au projet, sans article de référence : le modèle (gaussienne
+elliptique tournée et fond plan, sans profil de Moffat), le Jacobien
+analytique, les refus aux bornes, le SNR d’ouverture et son incertitude.

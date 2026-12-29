@@ -125,10 +125,28 @@ Une erreur de calcul après initialisation se propage sans reprise CPU.
 PyTorch est déjà installé pour les moteurs de restauration ; aucune dépendance
 supplémentaire n'est nécessaire pour ces filtres.
 
+<a id="plan-image-avant"></a>
+
+### 6.1. Plan de l'image avant
+
+Les régions retenues, leurs fenêtres, ouvertures et couronnes de ciel, les
+tuiles d'au moins 16 pixels d'ouverture, et, par canal, le fond, le flux et le
+σ de l'image avant ne dépendent pas du candidat. Ils forment le **plan** de la
+référence, calculé une fois par référence préparée et par plafond de régions,
+puis réutilisé par tous les candidats d'une recherche (cache de quatre plans
+dans la référence). Le verdict `UNKNOWN` d'une région sans couronne de ciel
+(`NO_LOCAL_SKY`) ou au SNR avant trop faible (`LOW_DIFFUSE_SNR`) en fait partie.
+Les formules et les types sont ceux du calcul complet : les résultats sont
+identiques au bit près. Seules les grandeurs du candidat (fond et flux après,
+blocs, filtres multiscales) sont mesurées à chaque essai.
+
+### 6.2. Mode fenêtre
+
 La segmentation, l'échantillonnage, les ouvertures et couronnes, les flux,
-les estimations de fond et le bootstrap restent sur CPU. Chaque fenêtre
-admissible est transférée sur le GPU. Les deux plans de structure et de résidu
-sont filtrés par convolutions PyTorch séparables, sans mélange entre plans.
+les estimations de fond et le bootstrap restent sur CPU. En mode fenêtre,
+chaque fenêtre admissible est transférée sur le GPU, l'une après l'autre. Les
+deux plans de structure et de résidu sont filtrés par convolutions PyTorch
+séparables, sans mélange entre plans.
 Si leurs types diffèrent, ils sont filtrés séparément pour conserver leur
 précision. Le repliement des indices reproduit le mode `reflect` de SciPy,
 qui inclut les pixels de bord, contrairement au padding `reflect` natif PyTorch.
@@ -141,20 +159,80 @@ MPS ne prend pas en charge float64 : en présence de tels plans, `auto` choisit
 CPU avant les fenêtres ; `mps` imposé produit une erreur explicite. Il n'y a
 pas de conversion silencieuse vers float32.
 
-Les fenêtres restent successives. Le contrôle mémoire utilise une estimation
-de 128 octets par pixel de la plus grande fenêtre et une limite de 80 % de
-la mémoire disponible. L'image entière n'est pas transférée. L'audit
-`diffuse.backend` indique le moteur effectif, l'implémentation, la politique
-demandée, la raison du choix, la mémoire estimée, la version PyTorch et le
-nombre de fenêtres/échelles filtrées. La préparation des masques reste distincte.
+Le contrôle mémoire utilise une estimation de 128 octets par pixel de la plus
+grande fenêtre et une limite de 80 % de la mémoire disponible.
+
+### 6.3. Mode image entière (GPU)
+
+Sur CUDA ou MPS, le mode **image entière** remplace les fenêtres quand trois
+conditions sont réunies au contrôle du moteur :
+
+- la marge des fenêtres autour de l'ouverture couvre le rayon de chaque noyau
+  (`int(4 × échelle maximale) + min(2 × croissance, 8)` au moins égal à
+  `int(4 × échelle + 0,5)` pour chaque échelle) : les bords réfléchis d'une
+  fenêtre n'atteignent alors jamais son ouverture, et filtrer l'image entière
+  donne les mêmes valeurs dans l'ouverture. C'est le cas avec les échelles et
+  la croissance par défaut ;
+- l'image avant, le candidat et les cartes de σ sont en float32 ;
+- l'image entière tient dans 80 % de la mémoire libre, estimée à
+  `IMAGE_BYTES_PER_PIXEL` = 48 octets par pixel d'un canal (avant et
+  différence, copies de bord, sortie, plans filtrés gardés et seuils, en
+  float32).
+
+Sinon, le mode fenêtre est gardé. Par canal, l'image avant et la différence
+après − avant sont filtrées une fois par échelle sur toute l'image. L'image
+avant est d'abord décalée d'un niveau commun, la médiane des fonds avant des
+régions : proche du ciel, cette soustraction est exacte pour les pixels de
+ciel (lemme de Sterbenz), et la structure filtrée reste petite. Chaque
+fenêtre retranche ensuite, pixel par pixel, l'écart entre son fond et ce
+niveau, arrondi en float32 ; le noyau étant de somme 1, retrancher avant ou
+après le filtrage revient au même, aux arrondis float32 près.
+
+Toutes les fenêtres d'un canal sont traitées **ensemble** à chaque échelle :
+
+1. les pixels d'ouverture de toutes les fenêtres sont rassemblés, fenêtre par
+   fenêtre ; un pixel commun à deux ouvertures dilatées figure dans chacune ;
+2. les valeurs non retenues (structure filtrée au plus égale au seuil) sont
+   remplacées par +∞,
+   triées par valeur, puis d'un tri stable par fenêtre (clé int32, accepté par
+   MPS) : chaque fenêtre garde ses valeurs retenues triées, les exclues après ;
+3. la médiane de chaque fenêtre est lue à ses rangs centraux (moyenne des deux
+   valeurs centrales d'un effectif pair) ; effectifs et NaN sont comptés par
+   `index_add_` ; un NaN parmi les valeurs retenues donne NaN, comme NumPy ;
+   comme en mode fenêtre, une échelle de moins de 32 valeurs retenues n'est
+   pas rapportée ;
+4. effectifs et médianes de toutes les échelles reviennent au CPU en une seule
+   lecture par canal.
+
+Les médianes sont identiques à celles de chaque fenêtre prise seule. Le
+regroupement évite une dizaine de lancements de noyaux GPU et deux
+synchronisations par fenêtre et par échelle, coûteux quand les contrôles
+tournent en threads. Les rapports d'artefacts sont restés identiques octet
+pour octet à ceux du traitement fenêtre par fenêtre du même mode, sur des
+zones et une image entière réelles ;
+sur une zone, le contrôle diffus en série passe de 0,44 à 0,32 s.
+
+Les écarts au mode fenêtre se limitent aux arrondis float32. Les tests
+comparent les amplitudes du mode image entière à celles du CPU avec la
+tolérance du mode fenêtre et vérifient les mêmes décisions.
+
+### 6.4. Audit et vérifications
+
+L'audit `diffuse.backend` indique le moteur effectif, l'implémentation, le
+mode (`image` ou `window`), la politique demandée, la raison du choix, la
+mémoire estimée, la version PyTorch et le nombre de fenêtres et d'échelles
+filtrées. La [préparation des masques](quality-processors.md#preparation-reference)
+a son propre moteur, `--quality-mask-backend` ; ses supports de convolution
+normalisée sont calculés une fois pour tous les canaux.
 
 Les définitions de flux, seuils et verdicts sont identiques aux calculs CPU.
 Les tests comparent les amplitudes avec une tolérance de
 `3e-9 + 3e-5 × abs(amplitude CPU)` et vérifient les décisions : cette tolérance
 est une vérification numérique, pas un nouveau seuil scientifique.
 Les bords, petits axes et médianes sont aussi vérifiés avec PyTorch sur CPU.
-Le test matériel MPS est ignoré en l'absence de Mac compatible ; la validation
-sur un vrai Mac reste à effectuer lorsque les vérifications sont faites sous Linux.
+Les tests CUDA et MPS sont ignorés sans matériel compatible. Aucune voie MPS
+n'a été exécutée sur un vrai Mac, en particulier le tri stable (`argsort`) et
+`index_add_` du regroupement des fenêtres ; cette validation reste à faire.
 
 Références : [convolution PyTorch](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.conv2d.html),
 [backend MPS](https://docs.pytorch.org/docs/stable/notes/mps.html)

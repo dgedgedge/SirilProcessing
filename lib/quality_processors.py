@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import argparse
 from abc import abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from copy import deepcopy
 import json
 import logging
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.ndimage import (
@@ -32,6 +33,14 @@ from lib.restoration_quality import (
 )
 from lib.type_defs import ConfigValue, JSONReport
 
+if TYPE_CHECKING:
+    from lib.torch_backend import TorchComputeBackend
+
+
+def quality_backend(context: QualityContext) -> TorchComputeBackend | None:
+    """Moteur des masques de la référence du contexte (filtres GPU), sinon None (SciPy)."""
+    return getattr(context.reference, 'mask_backend', None)
+
 
 @dataclass(frozen=True)
 class ChildOutcome:
@@ -45,6 +54,80 @@ class ChildOutcome:
     report: JSONReport | None
     processing: JSONReport | None
     error: Exception | None = None
+
+
+class BoundedCache:
+    """Petit cache LRU partagé entre fils, pour les mesures de l'image avant.
+
+    Une recherche de netteté évalue des dizaines de candidats contre la même
+    image avant : ses mesures, déterministes, ne sont calculées qu'une fois.
+    Les valeurs sont rendues telles quelles : l'appelant ne les modifie pas.
+    Le calcul se fait hors verrou : deux fils qui demandent la même clé
+    absente peuvent la calculer chacun, avec le même résultat ; le dernier
+    rangé reste. Instance portée par une classe : état partagé par tout le
+    processus, borné et sans effet sur les résultats.
+    """
+
+    # Marque d'une clé absente pour peek.
+    MISSING = object()
+
+    def __init__(self, size: int) -> None:
+        """Fixe le nombre d'entrées conservées."""
+        from collections import OrderedDict
+        from threading import Lock
+
+        self.size, self._entries, self._lock = size, OrderedDict(), Lock()
+
+    def get(self, key: object, compute: Callable[[], object]) -> object:
+        """Rend la valeur de key, calculée par compute() au premier appel."""
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+                return self._entries[key]
+        value = compute()
+        self.put(key, value)
+        return value
+
+    def peek(self, key: object) -> object:
+        """Valeur de key si elle est rangée, sinon MISSING (None peut être une valeur)."""
+        with self._lock:
+            if key not in self._entries:
+                return self.MISSING
+            self._entries.move_to_end(key)
+            return self._entries[key]
+
+    def put(self, key: object, value: object) -> None:
+        """Range value sous key, en évinçant les entrées les plus anciennes."""
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.size:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        """Vide le cache."""
+        with self._lock:
+            self._entries.clear()
+
+
+def array_key(array: np.ndarray) -> tuple:
+    """Clé de contenu d'un tableau : forme, type et empreinte BLAKE2 des octets.
+
+    Un tableau déjà contigu est haché sans copie.
+    """
+    import hashlib
+
+    data = np.ascontiguousarray(array)
+    digest = hashlib.blake2b(memoryview(data).cast('B'), digest_size=16).digest()
+    return data.shape, str(data.dtype), digest
+
+
+def file_key(path: Path | str) -> tuple:
+    """Clé d'un fichier : chemin résolu, inode, taille, dates de modification
+    et de changement d'état (ns) ; un fichier remplacé ou réécrit change de clé."""
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    return str(resolved), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 @dataclass(frozen=True)
@@ -521,50 +604,31 @@ class DiffuseSignalProcessor(FluxQualityProcessor):
                 help='Surcharge du moteur des filtres diffus ; sinon compute-backend',
             )
 
-    def _process(self, args: argparse.Namespace) -> JSONReport:
-        """Calcule ce diagnostic sur les données partagées sans modifier les pixels."""
-        reference = self.reference()
-        candidate = self.context.candidate
+    @staticmethod
+    def _plan(reference: QualityReference, maximum: int) -> JSONReport:
+        """Grandeurs du signal diffus propres à l'image avant, communes à tous les candidats.
+
+        Régions retenues, fenêtres, ouvertures et anneaux de ciel, tuiles
+        retenues, et par canal fond, flux et σ avant, ou le verdict UNKNOWN
+        qui ne dépend que d'eux. Mêmes formules et mêmes types que le calcul
+        complet : les résultats sont identiques au bit près.
+        """
         from lib.diffuse_regions import select_diffuse_regions
 
         regions, _ = label(reference.object_mask)
         sizes = np.bincount(regions.ravel())
-        maximum = getattr(args, 'quality_max_diffuse_regions', reference.max_diffuse_regions)
         selected, sampling = select_diffuse_regions(
             find_objects(regions), sizes, regions.shape, maximum,
         )
-        logging.getLogger(__name__).info(
-            'Signal diffus : %d/%d régions, %d classes de taille, plafond %d (0 = exhaustif)',
-            len(selected), sampling['available_regions'], len(sampling['area_strata']), maximum,
-        )
-        from lib.compute_config import ComputeConfig
-        from lib.diffuse_filters import DiffuseFilterBackend
-
-        policy = ComputeConfig.requested(argparse.Namespace(
-            compute_backend=getattr(args, 'compute_backend', getattr(reference, 'noise_compute_backend', 'auto')),
-            quality_diffuse_backend=getattr(args, 'quality_diffuse_backend',
-                                            getattr(reference, 'diffuse_compute_backend', None)),
-        ), 'quality_diffuse_backend')
         margin = int(4 * max(reference.scales)) + 2 * reference.growth + 8
-        maximum_pixels = max((
-            (min(regions.shape[0], region.bounds[0].stop + margin)
-             - max(0, region.bounds[0].start - margin))
-            * (min(regions.shape[1], region.bounds[1].stop + margin)
-               - max(0, region.bounds[1].start - margin)) for region in selected
-        ), default=0)
-        filters = DiffuseFilterBackend(
-            policy, maximum_pixels,
-            requires_float64=any(array.dtype == np.float64 for array in (reference.data, candidate)),
-        ) if selected else None
-        entries = []
+        windows = []
         for region in selected:
             index, bounds = region.identifier, region.bounds
             ys, xs = (
                 slice(max(0, axis.start - margin), min(length, axis.stop + margin))
                 for axis, length in zip(bounds, regions.shape)
             )
-            local_regions = regions[ys, xs]
-            mask = local_regions == index
+            mask = regions[ys, xs] == index
             # Inclure une marge de redistribution ; les étoiles restent exclues.
             aperture = (
                 binary_dilation(mask, iterations=max(8, 2 * reference.growth))
@@ -575,98 +639,150 @@ class DiffuseSignalProcessor(FluxQualityProcessor):
                 binary_dilation(aperture, iterations=reference.growth + 4)
                 & reference.sky_mask[ys, xs]
             )
-            for channel, (before_full, after_full) in enumerate(
-                zip(reference.data, candidate)
-            ):
-                before, after = before_full[ys, xs], after_full[ys, xs]
-                if annulus.sum() < 64:
-                    entries.append(
-                        dict(
-                            criterion(
-                                "UNKNOWN",
-                                "NO_LOCAL_SKY",
-                                sample_count=int(aperture.sum()),
-                            ),
-                            channel=channel,
-                            region=index,
-                        )
-                    )
+            samples = int(aperture.sum())
+            sky = annulus.sum() >= 64
+            tiles = [
+                (y, x)
+                for y in range(0, mask.shape[0], reference.tile_size)
+                for x in range(0, mask.shape[1], reference.tile_size)
+                if aperture[y : y + reference.tile_size, x : x + reference.tile_size].sum() >= 16
+            ] if sky else []
+            channels = []
+            for before_full, sigma_full in zip(reference.data, reference.sigmas):
+                if not sky:
+                    channels.append(dict(reason="NO_LOCAL_SKY"))
                     continue
-                bg_before, bg_after = np.median(before[annulus]), np.median(
-                    after[annulus]
-                )
+                before = before_full[ys, xs]
+                bg_before = np.median(before[annulus])
                 fb = float(np.sum(before[aperture] - bg_before))
+                sigma = float(np.median(sigma_full[ys, xs][annulus]))
+                uncertainty = sigma * np.sqrt(aperture.sum())
+                channels.append(
+                    dict(reason="LOW_DIFFUSE_SNR") if fb <= 10 * uncertainty else
+                    dict(reason=None, bg_before=bg_before, fb=fb, sigma=sigma,
+                         uncertainty=uncertainty)
+                )
+            windows.append(dict(index=index, ys=ys, xs=xs, aperture=aperture,
+                                annulus=annulus, samples=samples, tiles=tiles,
+                                channels=channels))
+        return dict(windows=windows, sampling=sampling,
+                    available=sampling['available_regions'],
+                    maximum_pixels=max((window['aperture'].size for window in windows), default=0))
+
+    def _process(self, args: argparse.Namespace) -> JSONReport:
+        """Calcule ce diagnostic sur les données partagées sans modifier les pixels.
+
+        Le plan de l'image avant (``_plan``) est calculé une fois par
+        référence ; seules les grandeurs du candidat sont mesurées ici.
+        """
+        reference = self.reference()
+        candidate = self.context.candidate
+        maximum = getattr(args, 'quality_max_diffuse_regions', reference.max_diffuse_regions)
+        derived = getattr(reference, 'derived', None)
+        plan = (derived.get(('diffuse_plan', maximum), lambda: self._plan(reference, maximum))
+                if derived is not None else self._plan(reference, maximum))
+        windows = plan['windows']
+        logging.getLogger(__name__).info(
+            'Signal diffus : %d/%d régions, %d classes de taille, plafond %d (0 = exhaustif)',
+            len(windows), plan['available'], len(plan['sampling']['area_strata']), maximum,
+        )
+        from lib.compute_config import ComputeConfig
+        from lib.diffuse_filters import DiffuseFilterBackend
+
+        policy = ComputeConfig.requested(argparse.Namespace(
+            compute_backend=getattr(args, 'compute_backend', getattr(reference, 'noise_compute_backend', 'auto')),
+            quality_diffuse_backend=getattr(args, 'quality_diffuse_backend',
+                                            getattr(reference, 'diffuse_compute_backend', None)),
+        ), 'quality_diffuse_backend')
+        # Mode image entière (GPU) : la marge des fenêtres autour de l'ouverture
+        # doit couvrir le rayon de chaque noyau, comme int(4σ + 0,5) du filtre.
+        covered = (int(4 * max(reference.scales)) + min(2 * reference.growth, 8)
+                   >= max(int(4 * float(scale) + .5) for scale in reference.scales))
+        float32 = all(array.dtype == np.float32
+                      for array in (reference.data, candidate, *reference.sigmas))
+        filters = DiffuseFilterBackend(
+            policy, plan['maximum_pixels'],
+            requires_float64=any(array.dtype == np.float64 for array in (reference.data, candidate)),
+            image_pixels=int(reference.data[0].size) if covered and float32 else 0,
+        ) if windows else None
+        size = reference.tile_size
+        entries: list[JSONReport] = []
+        deferred: dict[int, list[tuple[int, tuple[slice, slice, np.ndarray, float, float, float]]]] = {}
+
+        def finish(entry: JSONReport, scale_results: list[JSONReport], corroborated: bool) -> JSONReport:
+            """Complète une mesure de flux par ses filtres multiéchelles."""
+            measured = entry.pop('_pending')
+            lost = measured['relative_change'] < -reference.flux_loss and measured['significant'] and corroborated
+            return dict(
+                criterion(
+                    "FAIL" if lost else "PASS" if entry['block_interval'] is not None else "UNKNOWN",
+                    "CORROBORATED_DIFFUSE_LOSS" if lost else "NO_CONFIRMED_DIFFUSE_LOSS",
+                    value=measured['relative_change'],
+                    threshold=-reference.flux_loss,
+                    uncertainty=float(measured['uncertainty'] / entry['flux_before']),
+                    sample_count=measured['samples'],
+                ),
+                channel=entry['channel'],
+                region=entry['region'],
+                flux_before=entry['flux_before'],
+                flux_after=entry['flux_after'],
+                unit="normalized_pixel_sum",
+                block_interval=entry['block_interval'],
+                multiscale=scale_results,
+            )
+        for window in windows:
+            index, ys, xs = window['index'], window['ys'], window['xs']
+            aperture, annulus, samples = window['aperture'], window['annulus'], window['samples']
+            for channel, (before_full, after_full, measured) in enumerate(
+                zip(reference.data, candidate, window['channels'])
+            ):
+                if measured['reason'] is not None:
+                    entries.append(dict(
+                        criterion("UNKNOWN", measured['reason'], sample_count=samples),
+                        channel=channel, region=index,
+                    ))
+                    continue
+                before, after = before_full[ys, xs], after_full[ys, xs]
+                bg_before, fb = measured['bg_before'], measured['fb']
+                sigma, uncertainty = measured['sigma'], measured['uncertainty']
+                bg_after = np.median(after[annulus])
                 fa = float(np.sum(after[aperture] - bg_after))
                 difference = (after - before) - (bg_after - bg_before)
-                blocks = []
-                for y in range(0, mask.shape[0], reference.tile_size):
-                    for x in range(0, mask.shape[1], reference.tile_size):
-                        tile = aperture[y : y + reference.tile_size, x : x + reference.tile_size]
-                        if tile.sum() >= 16:
-                            blocks.append(
-                                float(
-                                    np.sum(
-                                        difference[
-                                            y : y + reference.tile_size,
-                                            x : x + reference.tile_size,
-                                        ][tile]
-                                    )
-                                )
-                            )
+                blocks = [
+                    float(np.sum(difference[y : y + size, x : x + size][aperture[y : y + size, x : x + size]]))
+                    for y, x in window['tiles']
+                ]
                 ci = (
                     bootstrap_mean_interval(np.array(blocks))
                     if len(blocks) >= 4
                     else None
                 )
-                sigma = float(np.median(reference.sigmas[channel][ys, xs][annulus]))
-                uncertainty = sigma * np.sqrt(aperture.sum())
-                if fb <= 10 * uncertainty:
-                    entries.append(
-                        dict(
-                            criterion(
-                                "UNKNOWN",
-                                "LOW_DIFFUSE_SNR",
-                                sample_count=int(aperture.sum()),
-                            ),
-                            channel=channel,
-                            region=index,
-                        )
-                    )
-                    continue
                 relative_change = (fa - fb) / fb
-                scale_results, corroborated = filters.multiscale(
-                    before - bg_before, difference, aperture, reference.sigmas[channel][ys, xs],
-                    reference.scales, reference.source_sigma, sigma,
-                )
                 significant = (
                     ci is not None
                     and (ci[0] > 0 or ci[1] < 0)
                     and abs(fb - fa) > 3 * uncertainty
                 )
-                lost = relative_change < -reference.flux_loss and significant and corroborated
-                entries.append(
-                    dict(
-                        criterion(
-                            "FAIL" if lost else "PASS" if ci is not None else "UNKNOWN",
-                            (
-                                "CORROBORATED_DIFFUSE_LOSS"
-                                if lost
-                                else "NO_CONFIRMED_DIFFUSE_LOSS"
-                            ),
-                            value=relative_change,
-                            threshold=-reference.flux_loss,
-                            uncertainty=float(uncertainty / fb),
-                            sample_count=int(aperture.sum()),
-                        ),
-                        channel=channel,
-                        region=index,
-                        flux_before=fb,
-                        flux_after=fa,
-                        unit="normalized_pixel_sum",
-                        block_interval=ci,
-                        multiscale=scale_results,
-                    )
-                )
+                entry = dict(channel=channel, region=index, flux_before=fb, flux_after=fa,
+                             block_interval=ci, _pending=dict(
+                                 relative_change=relative_change, significant=significant,
+                                 uncertainty=uncertainty, samples=samples))
+                if filters.image_mode:
+                    deferred.setdefault(channel, []).append(
+                        (len(entries), (ys, xs, aperture, bg_before, bg_after, sigma)))
+                    entries.append(entry)
+                    continue
+                entries.append(finish(entry, *filters.multiscale(
+                    before - bg_before, difference, aperture, reference.sigmas[channel][ys, xs],
+                    reference.scales, reference.source_sigma, sigma,
+                )))
+        for channel, items in deferred.items():
+            measured = filters.image_multiscale(
+                reference.data[channel], candidate[channel], reference.sigmas[channel],
+                [request for _, request in items], reference.scales, reference.source_sigma,
+            )
+            for (slot, _), (scale_results, corroborated) in zip(items, measured, strict=True):
+                entries[slot] = finish(entries[slot], scale_results, corroborated)
         status = (
             "FAIL"
             if any(item["status"] == "FAIL" for item in entries)
@@ -681,7 +797,7 @@ class DiffuseSignalProcessor(FluxQualityProcessor):
             reason="NO_DETECTED_DIFFUSE_OBJECT" if not entries else "DIFFUSE_AUDIT",
             blocking=reference.enforce_diffuse,
             per_region=entries,
-            sampling=sampling,
+            sampling=deepcopy(plan['sampling']),
             backend=filters.report() if filters is not None else {'name': 'not_used', 'reason': 'No diffuse region'},
         )
 
@@ -788,7 +904,7 @@ class MaskPreparationProcessor(QualityProcessor):
 
     CONFIG_DEFAULTS = {
         'quality_source_sigma': 4.0, 'quality_scales': [2, 4, 8, 16, 32],
-        'quality_mask_growth': 5,
+        'quality_mask_growth': 5, 'quality_mask_backend': None,
     }
 
     @classmethod
@@ -802,9 +918,22 @@ class MaskPreparationProcessor(QualityProcessor):
             parser.add_argument('--quality-scales', type=float, nargs='+', default=defaults['quality_scales'])
         if not cls.has_argument(parser, 'quality_mask_growth'):
             parser.add_argument('--quality-mask-growth', type=int, default=defaults['quality_mask_growth'])
+        if not cls.has_argument(parser, 'quality_mask_backend'):
+            parser.add_argument(
+                '--quality-mask-backend', choices=('auto', 'cpu', 'cuda', 'mps'), default=None,
+                help='Surcharge du moteur des flous des masques de qualité ; sinon compute-backend',
+            )
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
-        """Calcule ce diagnostic sur les données partagées sans modifier les pixels."""
+        """Calcule ce diagnostic sur les données partagées sans modifier les pixels.
+
+        Trois passes sur les canaux : étoiles et cartes locales, structures
+        diffuses une fois toutes les étoiles connues, puis cartes du ciel.
+        Dans chaque passe, les canaux sont indépendants et traités
+        simultanément dans des threads, autant que
+        QualityReference.channel_workers le permet ; les masques sont
+        combinés dans l'ordre des canaux, comme en série.
+        """
         reference = self.reference()
         shape = reference.data.shape[1:]
         reference.invalid_mask = ~np.isfinite(reference.data).all(axis=0)
@@ -813,34 +942,41 @@ class MaskPreparationProcessor(QualityProcessor):
         reference.star_mask = np.zeros(shape, dtype=bool)
         reference.object_mask = np.zeros(shape, dtype=bool)
         reference.uncertain_mask = np.zeros(shape, dtype=bool)
-        reference.backgrounds, reference.sigmas = [], []
-        reference.segmentation_audit = []
-        for plane in reference.data:
+        workers = reference.channel_workers()
+
+        def per_channel(function: Callable[..., object], tasks: list[tuple]) -> list:
+            # Canaux indépendants, dans l'ordre : mêmes résultats qu'en série.
+            return ordered_map(function, tasks, workers=workers, mode=thread_mode())
+
+        def stars(plane: np.ndarray) -> tuple:
             clean = np.where(np.isfinite(plane), plane, np.nanmedian(plane))
             background, sigma = reference._local_maps(clean, reference.invalid_mask)
-            reference.backgrounds.append(background)
-            reference.sigmas.append(sigma)
             residual = clean - background
-            smooth = gaussian_filter(residual, 1)
-            narrow = smooth - gaussian_filter(residual, 3)
+            smooth = reference.gaussian(residual, 1)
+            narrow = smooth - reference.gaussian(residual, 3)
             compact = (smooth == maximum_filter(smooth, size=7)) & (
                 narrow > 2 * reference.source_sigma * sigma
             )
-            reference.star_mask |= binary_dilation(
+            return clean, background, sigma, binary_dilation(
                 compact, iterations=max(8, 2 * reference.growth)
             )
+
+        channels = per_channel(stars, [(plane,) for plane in reference.data])
+        reference.backgrounds = [background for _, background, _, _ in channels]
+        reference.sigmas = [sigma for _, _, sigma, _ in channels]
+        for *_, stars_found in channels:
+            reference.star_mask |= stars_found
+
         # Toutes les étoiles RGB sont exclues avant toute détection diffuse :
         # sinon leur lumière lissée devient un faux fond diffus jusque dans le ciel.
-        for plane, background, sigma in zip(
-            reference.data, reference.backgrounds, reference.sigmas,
-        ):
-            clean = np.where(np.isfinite(plane), plane, np.nanmedian(plane))
+        # Supports de la convolution normalisée : communs aux canaux, un flou
+        # par échelle (au lieu d'un par canal et par échelle).
+        supports = reference.diffuse_supports(per_channel)
+
+        def diffuse(clean: np.ndarray, background: np.ndarray, sigma: np.ndarray) -> tuple:
             objects, unsupported, scales_audit = reference._diffuse_objects(
-                clean - background, sigma
+                clean - background, sigma, supports
             )
-            reference.object_mask |= objects
-            reference.uncertain_mask |= unsupported
-            reference.segmentation_audit.append(scales_audit)
             # Diagnostic conservateur à grande échelle, indépendant du fond local.
             floor = (
                 float(np.quantile(clean[~reference.invalid_mask], 0.1))
@@ -848,12 +984,21 @@ class MaskPreparationProcessor(QualityProcessor):
                 else 0
             )
             broad = (
-                gaussian_filter(
+                reference.gaussian(
                     np.where(reference.star_mask, background, clean), max(reference.scales)
                 )
                 - floor
             )
-            reference.uncertain_mask |= broad > 3 * sigma
+            return objects, unsupported | (broad > 3 * sigma), scales_audit
+
+        reference.segmentation_audit = []
+        for objects, uncertain, scales_audit in per_channel(
+            diffuse, [(clean, background, sigma) for clean, background, sigma, _ in channels],
+        ):
+            reference.object_mask |= objects
+            reference.uncertain_mask |= uncertain
+            reference.segmentation_audit.append(scales_audit)
+        del channels, supports
         reference.object_mask = binary_dilation(
             reference.object_mask, iterations=max(1, reference.growth)
         )
@@ -864,13 +1009,11 @@ class MaskPreparationProcessor(QualityProcessor):
             | reference.object_mask | reference.uncertain_mask
         )
         # Réestimation diagnostique limitée, sans réviser les exclusions à la baisse.
-        reference.backgrounds, reference.sigmas = zip(
-            *[
-                reference._local_maps(np.nan_to_num(plane), ~reference.sky_mask)
-                for plane in reference.data
-            ]
-        )
-        return {'status': 'prepared'}
+        reference.backgrounds, reference.sigmas = zip(*per_channel(
+            lambda plane: reference._local_maps(np.nan_to_num(plane), ~reference.sky_mask),
+            [(plane,) for plane in reference.data],
+        ))
+        return {'status': 'prepared', 'channel_workers': workers}
 
 
 
@@ -1014,28 +1157,47 @@ class LegacyNoiseProcessor(QualityProcessor):
 
     stage_key = 'legacy_noise'
     stage_label = 'Qualité — bruit haute fréquence historique'
+    # Masque de ciel et bruit du plan avant, par contenu : communs à tous les
+    # candidats d'une recherche.
+    _BEFORE_CACHE = BoundedCache(8)
+
+    @staticmethod
+    def _filter(plane: np.ndarray, backend: TorchComputeBackend | None) -> np.ndarray:
+        """Filtre médian 3×3, sur le moteur des masques s'il existe (identique à SciPy)."""
+        return backend.median_filter(plane, 3) if backend is not None else median_filter(plane, size=3)
+
+    @staticmethod
+    def _noise(plane: np.ndarray, smooth: np.ndarray, mask: np.ndarray) -> float:
+        """Estime le bruit par MAD du résidu au filtre médian sur le masque de ciel fixe."""
+        high = plane - smooth
+        values = high[mask]
+        return float(1.4826 * np.median(abs(values - np.median(values))))
+
+    @classmethod
+    def _before(cls, before: np.ndarray, backend: TorchComputeBackend | None) -> tuple[np.ndarray, float]:
+        """Masque de ciel fixe (pixels faibles de l'original) et bruit du plan avant."""
+        finite = np.isfinite(before)
+        if not finite.any():
+            raise ValueError("Image originale sans pixels finis")
+        mask = finite & (before <= np.percentile(before[finite], 40))
+        mask[:2] = mask[-2:] = False
+        mask[:, :2] = mask[:, -2:] = False
+        mask.setflags(write=False)
+        return mask, cls._noise(before, cls._filter(before, backend), mask)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
-        """Analyse les mêmes plans avant/après et conserve les unités existantes."""
+        """Analyse les mêmes plans avant/après et conserve les unités existantes.
+
+        Le masque et le bruit du plan avant sont mis en cache par contenu ; le
+        filtre médian, sélection exacte, donne le même plan seul ou en lot.
+        """
         channels = []
         original, changed = self.context.before, self.context.candidate
-        pairs, top_down = self.context.pairs, self.context.top_down
+        backend = quality_backend(self.context)
         for before, after in zip(original, changed):
-            finite = np.isfinite(before)
-            if not finite.any():
-                raise ValueError("Image originale sans pixels finis")
-            # Masque fixe : pixels faibles, déterminés exclusivement sur l'original.
-            mask = finite & (before <= np.percentile(before[finite], 40))
-            mask[:2] = mask[-2:] = False
-            mask[:, :2] = mask[:, -2:] = False
-
-            def noise(plane: np.ndarray) -> float:
-                """Estime le bruit par MAD du résidu au filtre médian sur le masque de ciel fixe."""
-                high = plane - median_filter(plane, size=3)
-                values = high[mask]
-                return float(1.4826 * np.median(abs(values - np.median(values))))
-
-            nb, na = noise(before), noise(after)
+            mask, nb = self._BEFORE_CACHE.get(
+                array_key(before), lambda plane=before: self._before(plane, backend))
+            na = self._noise(after, self._filter(after, backend), mask)
             ratio = na / max(nb, np.finfo(np.float32).eps)
             if mask.sum() < 100 and getattr(args, 'quality_mode', 'reliable') == 'legacy':
                 raise ValueError(
@@ -1047,11 +1209,61 @@ class LegacyNoiseProcessor(QualityProcessor):
 
 
 
+def ring_rows(masks: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Index aplatis des pixels de chaque masque, une ligne par masque, et effectifs.
+
+    Les lignes sont complétées par l'index ``size`` d'une sentinelle (+inf,
+    rangée après les pixels) ; ``ring_medians`` en tire les médianes.
+    """
+    members = [np.flatnonzero(mask) for mask in masks]
+    counts = np.array([len(index) for index in members], dtype=np.intp)
+    size = masks[0].size if len(masks) else 0
+    gather = np.full((len(members), max(counts, default=0)), size, dtype=np.int32)
+    for row, index in enumerate(members):
+        gather[row, :len(index)] = index
+    return gather, counts
+
+
+def ring_medians(stamp: np.ndarray, gather: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """``np.median`` de chaque ligne de ``ring_rows``, dans le type de la vignette, en un seul tri.
+
+    Effectif impair : valeur centrale ; pair : moyenne des deux centrales ;
+    un NaN dans l'anneau, ou un anneau vide, donne NaN comme NumPy.
+    """
+    flat = np.append(stamp.ravel(), stamp.dtype.type(np.inf))
+    ordered = np.sort(flat[gather], axis=1)
+    rows = np.arange(len(counts))
+    low = ordered[rows, np.maximum(counts - 1, 0) // 2]
+    high = ordered[rows, np.minimum(counts // 2, ordered.shape[1] - 1)]
+    middle = np.where(counts % 2 == 1, high, (low + high) / 2)
+    # NaN se range après la sentinelle +inf : on le cherche sur toute la ligne.
+    missing = (counts == 0) | np.isnan(ordered).any(axis=1)
+    return np.where(missing, stamp.dtype.type(np.nan), middle).astype(stamp.dtype, copy=False)
+
+
 class StellarRingProcessor(QualityProcessor):
     """Qualité — profils radiaux et anneaux stellaires, sans dépendre des autres mesures de qualité."""
 
     stage_key = 'rings'
     stage_label = 'Qualité — profils radiaux et anneaux stellaires'
+    # Géométries d'anneaux par (rayon, FWHM) : quelques centaines d'étoiles par recherche.
+    _GEOMETRIES = BoundedCache(2048)
+
+    @classmethod
+    def ring_geometry(cls, radius: int, fwhm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Masque du fond, index des anneaux de 1 px complétés par une sentinelle, et effectifs.
+
+        Les anneaux sont les masques ``r <= rr < r + 1`` d'origine, évalués une
+        fois ; la ligne k regroupe les pixels de l'anneau k, puis l'index de la
+        sentinelle (+inf, rangée après eux).
+        """
+        def build() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            yy, xx = np.indices((2*radius + 1, 2*radius + 1))
+            rr = np.hypot(xx - radius, yy - radius)
+            bins = np.arange(max(1, 0.8 * fwhm), radius - 1, 1)
+            gather, counts = ring_rows([(rr >= r) & (rr < r + 1) for r in bins])
+            return rr >= 2.5 * fwhm, gather, counts
+        return cls._GEOMETRIES.get((radius, float(fwhm)), build)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Analyse les mêmes plans avant/après et conserve les unités existantes."""
@@ -1075,10 +1287,7 @@ class StellarRingProcessor(QualityProcessor):
                     continue
                 b = before[y - radius : y + radius + 1, x - radius : x + radius + 1]
                 a = after[y - radius : y + radius + 1, x - radius : x + radius + 1]
-                yy, xx = np.indices(b.shape)
-                rr = np.hypot(xx - radius, yy - radius)
-                outer = rr >= 2.5 * pair["fwhm_before_px"]
-                bins = np.arange(max(1, 0.8 * pair["fwhm_before_px"]), radius - 1, 1)
+                outer, gather, counts = self.ring_geometry(radius, pair["fwhm_before_px"])
 
                 def rings(stamp: np.ndarray) -> float:
                     """Mesure le creux ou rebond maximal du profil radial normalisé autour de l’étoile."""
@@ -1090,17 +1299,12 @@ class StellarRingProcessor(QualityProcessor):
                         ),
                         1e-8,
                     )
-                    profile = (
-                        np.array(
-                            [np.median(stamp[(rr >= r) & (rr < r + 1)]) - bg for r in bins]
-                        )
-                        / peak
-                    )
+                    profile = (ring_medians(stamp, gather, counts) - bg) / peak
                     dark = max(0.0, -float(profile.min()))
                     bump = max(0.0, float(np.max(profile - np.minimum.accumulate(profile))))
                     return max(dark, bump)
 
-                if np.isfinite(b).all() and outer.sum() >= 12 and len(bins) >= 3:
+                if np.isfinite(b).all() and outer.sum() >= 12 and len(counts) >= 3:
                     rb, ra = rings(b), rings(a)
                     scores.append(
                         dict(
@@ -1194,9 +1398,70 @@ class StellarHaloProcessor(QualityProcessor):
     FLAT_RING_FWHM = (1.3, 3.0)
     FLAT_TEXTURE_KEPT = 0.5
 
+    # Géométries des profils par (rayon, décalage sous-pixel, FWHM) : les mêmes
+    # étoiles reviennent à chaque candidat d'une recherche.
+    _GEOMETRIES = BoundedCache(2048)
+    # Mesures de l'image avant (profil, grain) par plan, puis par étoile.
+    _BEFORE_CACHE = BoundedCache(8)
+    BEFORE_STARS = 8192
+
+    @classmethod
+    def profile_geometry(
+        cls, radius: int, dx: float, dy: float, fwhm: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Anneau lointain, cœur, bords des anneaux de 1 px et leurs index (``ring_rows``).
+
+        Les masques sont ceux d'origine, évalués une fois par géométrie.
+        """
+        def build() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
+            yy, xx = np.indices((2*radius + 1, 2*radius + 1))
+            rr = np.hypot(xx - dx - radius, yy - dy - radius)
+            edges = np.arange(cls.HALO_INNER_FWHM * fwhm, cls.HALO_OUTER_FWHM * fwhm, 1.0)
+            gather, counts = ring_rows([(rr >= r) & (rr < r + 1) for r in edges])
+            return ((rr >= far_lo) & (rr < far_hi), rr < max(1.0, .5 * fwhm), edges, gather, counts)
+        return cls._GEOMETRIES.get((radius, float(dx), float(dy), float(fwhm)), build)
+
+    @classmethod
+    def _before_profile(
+        cls, before: np.ndarray, x: float, y: float, fwhm: float,
+    ) -> tuple | None:
+        """Mesures d'une étoile sur l'image avant seule, ou None si non jugeable.
+
+        (fenêtre, fond lointain, σ du ciel, pic en σ, profil moins le fond,
+        profondeur en σ, remontée) ; None pour une FWHM invalide, au bord,
+        pour une valeur non finie, un anneau lointain trop pauvre, un σ nul
+        ou un pic sous HALO_MIN_PEAK_SIGMA σ.
+        """
+        if not np.isfinite(fwhm) or fwhm <= 0:
+            return None
+        radius = int(np.ceil(cls.HALO_FAR_FWHM[1] * fwhm))
+        cx, cy = int(round(x)), int(round(y))
+        if (min(cx, cy) < radius or cx + radius >= before.shape[1]
+                or cy + radius >= before.shape[0]):
+            return None
+        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
+        b = before[window]
+        if not np.isfinite(b).all():
+            return None
+        far, core, _, gather, counts = cls.profile_geometry(radius, x - cx, y - cy, fwhm)
+        if far.sum() < cls.HALO_MIN_FAR_PIXELS:
+            return None
+        sky = float(np.median(b[far]))
+        sigma = 1.4826 * float(np.median(np.abs(b[far] - sky)))
+        if not np.isfinite(sigma) or sigma <= 0:
+            return None
+        peak = (float(b[core].max()) - sky) / sigma
+        if peak < cls.HALO_MIN_PEAK_SIGMA:
+            return None
+        profile = ring_medians(b, gather, counts) - sky
+        return (window, sky, sigma, peak, profile,
+                min(0.0, float(profile.min())) / sigma, cls._rebound(profile))
+
     @classmethod
     def star_profiles(
         cls, before: np.ndarray, after: np.ndarray, x: float, y: float, fwhm: float,
+        measured: BoundedCache | None = None,
     ) -> dict[str, float] | None:
         """Écarts de profil d'une étoile en σ du ciel, ou None si non jugeable.
 
@@ -1208,6 +1473,9 @@ class StellarHaloProcessor(QualityProcessor):
             Centre en pixels du tableau (colonne, ligne).
         fwhm : float
             FWHM avant traitement, en pixels.
+        measured : BoundedCache, optional
+            Mesures de l'image avant déjà faites, propres à ``before`` : une
+            recherche juge chaque étoile contre la même image avant.
 
         Returns
         -------
@@ -1218,41 +1486,29 @@ class StellarHaloProcessor(QualityProcessor):
             touche le bord, si σ est nul ou non fini, ou si son pic n'atteint
             pas HALO_MIN_PEAK_SIGMA σ.
         """
-        if not np.isfinite(fwhm) or fwhm <= 0:
+        if measured is None:
+            reference = cls._before_profile(before, x, y, fwhm)
+        else:
+            reference = measured.get(
+                ('profile', float(x), float(y), float(fwhm)),
+                lambda: cls._before_profile(before, x, y, fwhm))
+        if reference is None:
             return None
-        far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
-        radius = int(np.ceil(far_hi))
+        window, sky_b, sigma, peak, profile_b, depth_b, rebound_b = reference
+        a = after[window]
+        if not np.isfinite(a).all():
+            return None
+        radius = (window[0].stop - window[0].start) // 2
         cx, cy = int(round(x)), int(round(y))
-        if (min(cx, cy) < radius or cx + radius >= before.shape[1]
-                or cy + radius >= before.shape[0]):
-            return None
-        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
-        b, a = before[window], after[window]
-        if not (np.isfinite(b).all() and np.isfinite(a).all()):
-            return None
-        yy, xx = np.indices(b.shape)
-        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
-        far = (rr >= far_lo) & (rr < far_hi)
-        if far.sum() < cls.HALO_MIN_FAR_PIXELS:
-            return None
-        sky_b, sky_a = float(np.median(b[far])), float(np.median(a[far]))
-        sigma = 1.4826 * float(np.median(np.abs(b[far] - sky_b)))
-        if not np.isfinite(sigma) or sigma <= 0:
-            return None
-        peak = (float(b[rr < max(1.0, .5 * fwhm)].max()) - sky_b) / sigma
-        if peak < cls.HALO_MIN_PEAK_SIGMA:
-            return None
-        edges = np.arange(cls.HALO_INNER_FWHM * fwhm, cls.HALO_OUTER_FWHM * fwhm, 1.0)
-        rings = [(rr >= r) & (rr < r + 1) for r in edges]
-        profile_b = np.array([np.median(b[ring]) for ring in rings]) - sky_b
-        profile_a = np.array([np.median(a[ring]) for ring in rings]) - sky_a
-        depth_b = min(0.0, float(profile_b.min())) / sigma
+        far, _, edges, gather, counts = cls.profile_geometry(radius, x - cx, y - cy, fwhm)
+        sky_a = float(np.median(a[far]))
+        profile_a = ring_medians(a, gather, counts) - sky_a
         depth_a = min(0.0, float(profile_a.min())) / sigma
         outer = edges >= cls.BRIGHT_RING_INNER_FWHM * fwhm
         scale = np.hypot(sigma, cls.BRIGHT_RING_LOCAL_TOLERANCE * np.clip(profile_b, 0, None))
         bright = (float(((profile_a - profile_b) / scale)[outer].max())
                   if outer.any() else 0.0)
-        rebound = (cls._rebound(profile_a) - cls._rebound(profile_b)) / sigma
+        rebound = (cls._rebound(profile_a) - rebound_b) / sigma
         return dict(before_sigma=depth_b, after_sigma=depth_a,
                     dark_added_sigma=depth_b - depth_a,
                     bright_added_sigma=bright, rebound_added_sigma=rebound,
@@ -1268,28 +1524,75 @@ class StellarHaloProcessor(QualityProcessor):
         dans l'anneau rapporté à l'anneau lointain HALO_FAR_FWHM de la même
         image ; puis après sur avant. None au bord, ou sans grain mesurable.
         """
-        far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
-        radius = int(np.ceil(far_hi))
-        cx, cy = int(round(x)), int(round(y))
-        if (not np.isfinite(fwhm) or fwhm <= 0 or min(cx, cy) < radius
-                or cx + radius >= before.shape[1] or cy + radius >= before.shape[0]):
-            return None
-        window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
-        yy, xx = np.indices((2 * radius + 1, 2 * radius + 1))
-        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
-        ring = (rr >= cls.FLAT_RING_FWHM[0] * fwhm) & (rr <= cls.FLAT_RING_FWHM[1] * fwhm)
-        far = (rr >= far_lo) & (rr < far_hi)
-        size = max(3, 2 * int(round(fwhm / 2)) + 1)
-        grains = []
-        for plane in (before[window], after[window]):
-            if not np.isfinite(plane).all():
-                return None
-            hp = plane - median_filter(plane, size=size, mode='nearest')
+        return cls.texture_kept_many(before, after, [(x, y, fwhm)])[0]
+
+    @classmethod
+    def texture_kept_many(
+        cls, before: np.ndarray, after: np.ndarray,
+        stars: Sequence[tuple[float, float, float]],
+        backend: TorchComputeBackend | None = None,
+        measured: BoundedCache | None = None,
+    ) -> list[float | None]:
+        """texture_kept de plusieurs étoiles (x, y, FWHM), mêmes résultats.
+
+        Les fenêtres de même forme et de même taille de filtre sont filtrées
+        ensemble par ``backend.median_filter`` (identique à SciPy) ; sans
+        moteur, une à une par SciPy. ``measured`` (propre à ``before``) garde
+        le grain de l'image avant de chaque étoile : seule la fenêtre après
+        est alors filtrée.
+        """
+        results: list[float | None] = [None] * len(stars)
+        groups: dict[tuple[int, int], list[tuple]] = {}
+        for index, (x, y, fwhm) in enumerate(stars):
+            if not np.isfinite(fwhm) or fwhm <= 0:
+                continue
+            far_lo, far_hi = (f * fwhm for f in cls.HALO_FAR_FWHM)
+            radius = int(np.ceil(far_hi))
+            cx, cy = int(round(x)), int(round(y))
+            if (min(cx, cy) < radius or cx + radius >= before.shape[1]
+                    or cy + radius >= before.shape[0]):
+                continue
+            window = np.s_[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1]
+            b, a = before[window], after[window]
+            if not (np.isfinite(b).all() and np.isfinite(a).all()):
+                continue
+            yy, xx = np.indices((2 * radius + 1, 2 * radius + 1))
+            rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
+            ring = (rr >= cls.FLAT_RING_FWHM[0] * fwhm) & (rr <= cls.FLAT_RING_FWHM[1] * fwhm)
+            far = (rr >= far_lo) & (rr < far_hi)
+            size = max(3, 2 * int(round(fwhm / 2)) + 1)
+            key = ('grain', float(x), float(y), float(fwhm))
+            known = measured.peek(key) if measured is not None else BoundedCache.MISSING
+            groups.setdefault((radius, size), []).append((index, ring, far, b, a, key, known))
+
+        def grain(plane: np.ndarray, smooth: np.ndarray, ring: np.ndarray,
+                  far: np.ndarray) -> float | None:
+            """Grain de l'anneau sur celui de l'anneau lointain, None s'il n'est pas mesurable."""
+            hp = plane - smooth
             inner, outer = robust_sigma(hp[ring]), robust_sigma(hp[far])
             if not (np.isfinite(inner) and np.isfinite(outer)) or outer <= 0:
                 return None
-            grains.append(inner / outer)
-        return grains[1] / grains[0] if grains[0] > 0 else None
+            return inner / outer
+
+        for (_, size), members in groups.items():
+            planes = [plane for _, _, _, b, a, _, known in members
+                      for plane in ((a,) if known is not BoundedCache.MISSING else (b, a))]
+            if backend is not None and len({p.dtype for p in planes}) == 1:
+                filtered = backend.median_filter(np.stack(planes), size, 'nearest')
+            else:
+                filtered = [median_filter(p, size=size, mode='nearest') for p in planes]
+            k = 0
+            for index, ring, far, b, a, key, known in members:
+                if known is BoundedCache.MISSING:
+                    known = grain(b, filtered[k], ring, far)
+                    k += 1
+                    if measured is not None:
+                        measured.put(key, known)
+                after_grain = grain(a, filtered[k], ring, far)
+                k += 1
+                if known is not None and after_grain is not None:
+                    results[index] = after_grain / known if known > 0 else None
+        return results
 
     @staticmethod
     def _rebound(profile: np.ndarray) -> float:
@@ -1301,11 +1604,14 @@ class StellarHaloProcessor(QualityProcessor):
         channels = []
         for before, after in zip(self.context.before, self.context.candidate):
             stars, positions = [], {}
+            measured = self._BEFORE_CACHE.get(
+                array_key(before), lambda: BoundedCache(self.BEFORE_STARS))
             for pair in self.context.pairs:
                 x = pair["x_before"] - .5
                 y = (before.shape[0] - pair["y_before"] - .5 if self.context.top_down
                      else pair["y_before"] - .5)
-                profile = self.star_profiles(before, after, x, y, pair["fwhm_before_px"])
+                profile = self.star_profiles(before, after, x, y, pair["fwhm_before_px"],
+                                             measured)
                 if profile is not None:
                     stars.append(dict(reference_id=pair["reference_id"], **profile))
                     positions[pair["reference_id"]] = (x, y, pair["fwhm_before_px"])
@@ -1320,10 +1626,13 @@ class StellarHaloProcessor(QualityProcessor):
                         :self.MIN_BRIGHT_STARS]
             bright = [s['bright_added_sigma'] for s in bright_stars]
             rebound = [s['rebound_added_sigma'] for s in bright_stars]
-            # Grain mesuré sur le seul quart brillant : deux filtres médians par étoile.
-            for star in bright_stars:
-                star['texture_kept'] = self.texture_kept(
-                    before, after, *positions[star['reference_id']])
+            # Grain mesuré sur le seul quart brillant : filtres médians groupés
+            # sur le moteur des masques, celui de l'image avant une fois par étoile.
+            textures = self.texture_kept_many(
+                before, after, [positions[s['reference_id']] for s in bright_stars],
+                quality_backend(self.context), measured)
+            for star, texture in zip(bright_stars, textures):
+                star['texture_kept'] = texture
             kept = [s['texture_kept'] for s in bright_stars if s['texture_kept'] is not None]
             top = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.BRIGHTEST_STARS]
             brightest = [s['bright_added_sigma'] for s in top]
@@ -1475,6 +1784,185 @@ class ChromaticFringeProcessor(QualityProcessor):
         )
 
 
+class StellarGhostProcessor(QualityProcessor):
+    """Qualité — copie décalée des étoiles et baisse de leurs pics.
+
+    Siril 1.4.6 (``rl -loadpsf``) peut ajouter à chaque étoile une copie
+    décalée de quelques FWHM, à la même position relative partout dans
+    l'image. Les contrôles par étoile ne la voient pas : la copie est faible
+    et tombe hors de leurs couronnes, et le catalogue mesure toujours une FWHM
+    plus petite.
+
+    Copie décalée : autocorrélation du champ d'étoiles, normalisée à 1 au
+    décalage nul, après moins avant. Champ d'étoiles : luminance (moyenne des
+    canaux) moins son flou gaussien de σ = HIGHPASS_FWHM FWHM, borné à
+    [0, centile CLIP_QUANTILE] (les étoiles les plus brillantes ne dominent
+    pas). Une copie commune à toutes les étoiles crée un pic à son décalage ;
+    une netteté légitime ne fait que resserrer le pic central. Valeur
+    retenue : maximum de l'excès dans la couronne GHOST_RING_FWHM.
+    FWHM : médiane des étoiles appariées avant traitement.
+
+    Pics : pic de la luminance dans le disque PEAK_CORE_FWHM, moins la
+    médiane de l'anneau FAR_FWHM, après sur avant, pour chaque étoile
+    appariée non saturée de pic ≥ MIN_PEAK_SIGMA σ du ciel. Valeur
+    retenue : médiane du quart le plus brillant. Une netteté conserve le
+    flux et resserre le cœur : le pic monte.
+
+    Calibrage (rapport sur les sorties rl de Siril et de notre moteur) :
+    excès ≤ 0,011 sans copie, ≥ 0,032 avec ; rapport des pics ≥ 1,006 sans
+    copie, 0,78 à 1,008 avec. None sans étoile appariée ou jugeable.
+    """
+
+    stage_key = 'stellar_ghosts'
+    stage_label = 'Qualité — copie décalée des étoiles et pics stellaires'
+
+    HIGHPASS_FWHM = 2.0
+    CLIP_QUANTILE = 99.9
+    GHOST_RING_FWHM = (1.5, 6.0)
+    PEAK_CORE_FWHM = 0.5
+    FAR_FWHM = StellarHaloProcessor.HALO_FAR_FWHM
+    MIN_PEAK_SIGMA = StellarHaloProcessor.HALO_MIN_PEAK_SIGMA
+    BRIGHT_STAR_QUANTILE = StellarHaloProcessor.BRIGHT_STAR_QUANTILE
+    MIN_BRIGHT_STARS = StellarHaloProcessor.MIN_BRIGHT_STARS
+    # Pic avant d'au moins cette fraction du maximum : étoile saturée, exclue.
+    SATURATION_FRACTION = 0.95
+    # Autocorrélations de l'image avant, par contenu et FWHM.
+    _BEFORE_CACHE = BoundedCache(8)
+
+    @classmethod
+    def autocorrelation(cls, luminance: np.ndarray, fwhm: float) -> np.ndarray:
+        """Autocorrélation centrée du champ d'étoiles, 1 au décalage nul.
+
+        Parameters
+        ----------
+        luminance : numpy.ndarray
+            Plan 2D fini.
+        fwhm : float
+            FWHM des étoiles, en pixels, strictement positive.
+
+        Returns
+        -------
+        numpy.ndarray
+            Fenêtre carrée de demi-côté ceil(GHOST_RING_FWHM[1] × fwhm),
+            décalage nul au centre (ligne, colonne). Nulle si le champ est
+            constant.
+        """
+        from scipy import fft
+
+        plane = np.asarray(luminance, dtype=np.float32)
+        field = plane - gaussian_filter(plane, cls.HIGHPASS_FWHM * fwhm)
+        field = np.clip(field, 0, np.percentile(field, cls.CLIP_QUANTILE))
+        field -= field.mean()
+        power = np.abs(fft.rfft2(field, workers=-1)) ** 2
+        correlation = fft.irfft2(power, s=field.shape, workers=-1)
+        radius = int(np.ceil(cls.GHOST_RING_FWHM[1] * fwhm))
+        rows = np.arange(-radius, radius + 1) % field.shape[0]
+        cols = np.arange(-radius, radius + 1) % field.shape[1]
+        window = correlation[np.ix_(rows, cols)]
+        zero = float(correlation[0, 0])
+        return window / zero if zero > 0 else np.zeros_like(window)
+
+    @classmethod
+    def ghost_excess(
+        cls, before: np.ndarray, after: np.ndarray, fwhm: float,
+    ) -> dict[str, float] | None:
+        """Plus fort excès d'autocorrélation dans la couronne, et son décalage.
+
+        Masque commun : pixels finis dans les deux images. Hors masque, chaque
+        image est complétée par la médiane de ses propres pixels sur ce
+        masque : un seul NaN rendrait sinon tout le champ non fini. None sans
+        pixel fini commun.
+        """
+        finite = np.isfinite(before) & np.isfinite(after)
+        if not finite.any():
+            return None
+        if not finite.all():
+            before = np.where(finite, before, np.median(before[finite]))
+            after = np.where(finite, after, np.median(after[finite]))
+        # L'image avant est la même pour tous les candidats d'une recherche.
+        reference = cls._BEFORE_CACHE.get(
+            (array_key(before), float(fwhm)), lambda: cls.autocorrelation(before, fwhm))
+        excess = cls.autocorrelation(after, fwhm) - reference
+        radius = excess.shape[0] // 2
+        dy, dx = np.mgrid[-radius:radius + 1, -radius:radius + 1]
+        rr = np.hypot(dy, dx)
+        ring = (rr >= cls.GHOST_RING_FWHM[0] * fwhm) & (rr <= cls.GHOST_RING_FWHM[1] * fwhm)
+        masked = np.where(ring, excess, -np.inf)
+        k = np.unravel_index(int(np.argmax(masked)), masked.shape)
+        return dict(excess=float(masked[k]), dy_px=int(dy[k]), dx_px=int(dx[k]),
+                    distance_fwhm=float(rr[k] / fwhm))
+
+    @classmethod
+    def star_peak(
+        cls, plane: np.ndarray, x: float, y: float, fwhm: float,
+    ) -> tuple[float, float, float] | None:
+        """Pic au-dessus du fond, pic brut et σ du ciel ; None si non jugeable.
+
+        x, y : centre en pixels du tableau (colonne, ligne) ; fwhm en pixels.
+        None au bord, pour des valeurs non finies ou un σ non positif.
+        """
+        if not np.isfinite(fwhm) or fwhm <= 0:
+            return None
+        radius = int(np.ceil(cls.FAR_FWHM[1] * fwhm))
+        cx, cy = int(round(x)), int(round(y))
+        if (min(cx, cy) < radius or cx + radius >= plane.shape[1]
+                or cy + radius >= plane.shape[0]):
+            return None
+        stamp = np.asarray(plane[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1],
+                           dtype=np.float64)
+        if not np.isfinite(stamp).all():
+            return None
+        yy, xx = np.indices(stamp.shape)
+        rr = np.hypot(xx - (x - cx) - radius, yy - (y - cy) - radius)
+        far = stamp[(rr >= cls.FAR_FWHM[0] * fwhm) & (rr < cls.FAR_FWHM[1] * fwhm)]
+        sky = float(np.median(far))
+        sigma = 1.4826 * float(np.median(np.abs(far - sky)))
+        if sigma <= 0:
+            return None
+        top = float(stamp[rr <= max(1.0, cls.PEAK_CORE_FWHM * fwhm)].max())
+        return top - sky, top, sigma
+
+    def _process(self, args: argparse.Namespace) -> JSONReport:
+        """Mesure la copie décalée et le rapport des pics des étoiles appariées."""
+        before = np.mean(self.context.before, axis=0)
+        after = np.mean(self.context.candidate, axis=0)
+        pairs = self.context.pairs
+        if not pairs:
+            return dict(ghost=None, max_stellar_ghost=None, peak_stars=[],
+                        peak_star_count=0, min_stellar_peak_ratio=None)
+        fwhm = float(np.median([p['fwhm_before_px'] for p in pairs]))
+        ghost = self.ghost_excess(before, after, fwhm)
+        ceiling = self.SATURATION_FRACTION * float(np.nanmax(before))
+        height = before.shape[0]
+        stars = []
+        for pair in pairs:
+            x = pair['x_before'] - .5
+            y = (height - pair['y_before'] - .5 if self.context.top_down
+                 else pair['y_before'] - .5)
+            star_fwhm = pair['fwhm_before_px']
+            b = self.star_peak(before, x, y, star_fwhm)
+            a = self.star_peak(after, x, y, star_fwhm)
+            if (b is None or a is None or b[0] <= 0 or b[1] >= ceiling
+                    or b[0] / b[2] < self.MIN_PEAK_SIGMA):
+                continue
+            stars.append(dict(reference_id=pair['reference_id'], peak_sigma=b[0] / b[2],
+                              ratio=a[0] / b[0]))
+        bright = stars
+        if len(stars) >= self.MIN_BRIGHT_STARS:
+            limit = float(np.quantile([s['peak_sigma'] for s in stars],
+                                      self.BRIGHT_STAR_QUANTILE))
+            bright = [s for s in stars if s['peak_sigma'] >= limit]
+            if len(bright) < self.MIN_BRIGHT_STARS:
+                bright = sorted(stars, key=lambda s: -s['peak_sigma'])[:self.MIN_BRIGHT_STARS]
+        return dict(
+            ghost=None if ghost is None else dict(ghost, fwhm_px=fwhm),
+            max_stellar_ghost=None if ghost is None else ghost['excess'],
+            peak_stars=stars, peak_star_count=len(bright),
+            min_stellar_peak_ratio=float(np.median([s['ratio'] for s in bright]))
+            if bright else None,
+        )
+
+
 def _measured_max(channels: list[JSONReport], key: str) -> float | None:
     """Maximum des canaux mesurés ; None seulement si aucun ne l'est.
 
@@ -1508,7 +1996,7 @@ class ArtifactQualityProcessor(QualityProcessor):
     def parameter_children(cls) -> tuple[type[processor], ...]:
         """Déclare le graphe complet des mesures selon le mode scientifique."""
         return (LegacyNoiseProcessor, StellarRingProcessor, StellarHaloProcessor,
-                ChromaticFringeProcessor, ReferenceEvaluationProcessor)
+                ChromaticFringeProcessor, StellarGhostProcessor, ReferenceEvaluationProcessor)
 
     def _process(self, args: argparse.Namespace) -> JSONReport:
         """Assemble les diagnostics indépendants en conservant les champs historiques."""
@@ -1516,16 +2004,20 @@ class ArtifactQualityProcessor(QualityProcessor):
         from lib.restoration_quality import reference_for
 
         # Contrôles de natures différentes, indépendants : exécutés simultanément.
-        calls: list[tuple[type[QualityProcessor], QualityContext | None]] = [
-            (LegacyNoiseProcessor, None), (StellarRingProcessor, None),
-            (StellarHaloProcessor, None), (ChromaticFringeProcessor, None),
-        ]
         reliable = getattr(args, 'quality_mode', 'reliable') != 'legacy'
+        reference = reference_for(self.context.source, args) if reliable else None
+        # Les contrôles sur l'original n'empruntent à la référence que son
+        # moteur de filtres (quality_backend) : leurs plans restent l'original.
+        direct = replace(self.context, reference=reference) if reliable else None
+        calls: list[tuple[type[QualityProcessor], QualityContext | None]] = [
+            (LegacyNoiseProcessor, direct), (StellarRingProcessor, direct),
+            (StellarHaloProcessor, direct), (ChromaticFringeProcessor, direct),
+            (StellarGhostProcessor, direct),
+        ]
         if reliable:
-            reference = reference_for(self.context.source, args)
             calls.append((ReferenceEvaluationProcessor,
                           replace(self.context, before=reference.data, reference=reference)))
-        noise, rings, halos, fringes, *reference_reports = self.children(args, calls)
+        noise, rings, halos, fringes, ghosts, *reference_reports = self.children(args, calls)
         channels = [
             dict(before, **ring, **halo) for before, ring, halo
             in zip(noise['channels'], rings['channels'], halos['channels'])
@@ -1543,6 +2035,9 @@ class ArtifactQualityProcessor(QualityProcessor):
             max_flat_ring_fraction=_measured_max(channels, 'flat_ring_fraction'),
             chromatic_fringes=fringes,
             max_chromatic_fringe=fringes['chromatic_fringe_added'],
+            stellar_ghosts=ghosts,
+            max_stellar_ghost=ghosts['max_stellar_ghost'],
+            min_stellar_peak_ratio=ghosts['min_stellar_peak_ratio'],
             legacy_noise_ratio=max(c['noise_ratio'] for c in channels),
             high_frequency_residual=channels,
             quality_mode=getattr(args, 'quality_mode', 'reliable'),

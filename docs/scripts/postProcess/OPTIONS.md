@@ -192,6 +192,14 @@ pour le [bruit sur tuiles](noise-tiles.md), sans changer les autres diagnostics.
 sans surcharge, ils suivent `--compute-backend auto` ou `cpu`. Les fenêtres
 retenues, mesures de flux et seuils gardent les mêmes définitions.
 
+`--quality-mask-backend auto|cpu|cuda|mps` (défaut non défini : héritage de
+`--compute-backend`) surcharge le moteur de la
+[préparation de la référence de qualité](quality-processors.md#preparation-reference) :
+flous gaussiens des masques, cartes locales par tuiles et filtres médians des
+contrôles d'artefacts. CUDA reproduit SciPy au bit près ; MPS calcule les
+flous en float32, avec un écart de quelques pixels de masque accepté. La voie
+MPS n'a jamais été exécutée sur un vrai Mac.
+
 
 [Aberration Remover](aberration-stage.md) est une étape optique indépendante,
 après la photométrie et avant la restauration. Il n'est plus comparé aux
@@ -275,5 +283,13 @@ désactivable par `--disable-aberration` ; il ne participe pas à ce raccourci.
 Les options `--deconvolution-…` (PSF, recherche du pas Siril, moteur
 Richardson-Lucy amorti `--deconvolution-rl…`, correction du halo sombre) sont
 regroupées dans [la référence de la déconvolution](deconvolution.md#deconvolution-options).
+Trois options d'essai de Richardson-Lucy y figurent, sans changer les
+défauts : `--deconvolution-rl-damping-scale` (`intensity` par défaut ;
+`pixel`, `relative` ou `poisson`), `--deconvolution-rl-damping-relative`
+(`0.1`, tolérance `k` de l'échelle `relative`) et
+`--deconvolution-rl-relative-candidate` / `--no-deconvolution-rl-relative-candidate`
+(désactivé ; cherche aussi chaque largeur de PSF avec l'échelle `relative`,
+`T` 3 et `k` 0,3). Voir les [échelles d'amortissement](deconvolution.md#rl-damping-scales)
+et le [candidat relatif](deconvolution.md#rl-relative-candidate).
 Les options de qualité et des chaînes sont dans
 [Qualité astrophotographique](quality.md#paramètres).

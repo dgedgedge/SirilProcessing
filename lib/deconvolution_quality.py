@@ -359,12 +359,24 @@ def log_quality_diagnostics(
              thresholds.get('max_flat_ring_fraction', .1)),
             ('frange colorée ajoutée (médiane du quart brillant)', artifacts.get('max_chromatic_fringe'),
              thresholds.get('max_chromatic_fringe', .03)),
+            ('copie décalée des étoiles (excès d’autocorrélation)',
+             artifacts.get('max_stellar_ghost'), thresholds.get('max_stellar_ghost', .02)),
         ]:
             if value is None:
                 logging.info('%s — %s : UNKNOWN ; échantillon fiable insuffisant', label, name)
             else:
                 logging.info('%s — %s : %.5f ; maximum %.5f ; %s', label, name,
                              value, limit, 'conforme' if value <= limit else 'REJET')
+    peaks = artifacts.get('min_stellar_peak_ratio') if artifacts else None
+    if artifacts and 'min_stellar_peak_ratio' in thresholds:
+        if peaks is None:
+            logging.info('%s — rapport des pics stellaires : UNKNOWN ; '
+                         'échantillon fiable insuffisant', label)
+        else:
+            limit = thresholds['min_stellar_peak_ratio']
+            logging.info('%s — rapport des pics stellaires (médiane du quart brillant) : '
+                         '%.5f ; minimum %.5f ; %s', label, peaks, limit,
+                         'conforme' if peaks >= limit else 'REJET : pics en baisse')
     flux = quality.get('criteria', {}).get('stellar_flux_loss')
     if flux:
         if flux.get('value') is None:
@@ -392,6 +404,8 @@ def assess_quality(
     max_brightest_rebound_sigma: float = 0.5,
     max_flat_rings: float = 0.1,
     max_chromatic_fringe: float = 0.03,
+    max_stellar_ghost: float = 0.02,
+    min_stellar_peak_ratio: float = 1.0,
 ) -> JSONReport:
     """Sépare efficacité et artefacts pour piloter l'arrêt de la recherche de pas.
 
@@ -410,6 +424,12 @@ def assess_quality(
     canal (≥ 0,047 dès 2 itérations, franges visibles). Les motifs
     ``dark_halos``, ``bright_rings``, ``ring_rebounds``, ``flat_rings`` et
     ``chromatic_fringes`` sont des artefacts : ils arrêtent la montée du pas.
+    ``max_stellar_ghost`` borne l'excès d'autocorrélation du champ d'étoiles
+    (copie décalée de chaque étoile, StellarGhostProcessor) : 0,02 sépare les
+    sorties saines (≤ 0,011) des copies de rl de Siril 1.4.6 (≥ 0,032).
+    ``min_stellar_peak_ratio`` exige que le pic médian du quart brillant ne
+    baisse pas : une netteté qui conserve le flux le fait monter. Les motifs
+    ``stellar_ghosts`` et ``stellar_peak_loss`` sont des artefacts.
     Une
     mesure absente (aucune étoile jugeable) reste UNKNOWN dans les critères,
     sans bloquer.
@@ -462,13 +482,19 @@ def assess_quality(
     fringe = artifacts.get("max_chromatic_fringe")
     if fringe is not None and fringe > max_chromatic_fringe:
         reasons.append("chromatic_fringes")
+    ghost = artifacts.get("max_stellar_ghost")
+    if ghost is not None and ghost > max_stellar_ghost:
+        reasons.append("stellar_ghosts")
+    peaks = artifacts.get("min_stellar_peak_ratio")
+    if peaks is not None and peaks < min_stellar_peak_ratio:
+        reasons.append("stellar_peak_loss")
     if stellar_flux_loss(artifacts)["status"] == "FAIL":
         reasons.append("stellar_flux_loss")
     artifact_failure = any(
         r in reasons
         for r in ("roundness_degraded", "noise_amplification", "stellar_rings", "dark_halos",
                   "bright_rings", "ring_rebounds", "flat_rings", "chromatic_fringes",
-                  "stellar_flux_loss")
+                  "stellar_ghosts", "stellar_peak_loss", "stellar_flux_loss")
     )
     diffuse = artifacts.get('diffuse', {})
     if artifacts.get('stellar_flux', {}).get('blocking') and artifacts['stellar_flux'].get('status') == 'FAIL':
@@ -481,7 +507,8 @@ def assess_quality(
         criteria=quality_criteria(comparison, artifacts, min_gain, max_noise, max_rings,
                                   max_dark_halos, max_bright_rings, max_brightest_ring_sigma,
                                   max_ring_rebounds, max_brightest_rebound_sigma,
-                                  max_flat_rings, max_chromatic_fringe),
+                                  max_flat_rings, max_chromatic_fringe,
+                                  max_stellar_ghost, min_stellar_peak_ratio),
         accepted=not reasons,
         artifact_failure=artifact_failure,
         reasons=reasons,
@@ -497,6 +524,8 @@ def assess_quality(
             max_brightest_rebound_sigma=max_brightest_rebound_sigma,
             max_flat_ring_fraction=max_flat_rings,
             max_chromatic_fringe=max_chromatic_fringe,
+            max_stellar_ghost=max_stellar_ghost,
+            min_stellar_peak_ratio=min_stellar_peak_ratio,
         ),
     )
 
@@ -635,6 +664,7 @@ def quality_criteria(
     max_bright_rings: float = .1, max_brightest_ring_sigma: float = .5,
     max_ring_rebounds: float = .1, max_brightest_rebound_sigma: float = .5,
     max_flat_rings: float = .1, max_chromatic_fringe: float = .03,
+    max_stellar_ghost: float = .02, min_stellar_peak_ratio: float = 1.0,
 ) -> JSONReport:
     """Expose PASS/FAIL/UNKNOWN et l’incertitude du gain stellaire par groupes.
 
@@ -695,6 +725,19 @@ def quality_criteria(
             'NO_JUDGEABLE_STAR' if artifacts.get('max_chromatic_fringe') is None
             else 'CHROMATIC_FRINGE_LIMIT',
             value=artifacts.get('max_chromatic_fringe'), threshold=max_chromatic_fringe),
+        stellar_ghosts=criterion(
+            'UNKNOWN' if artifacts.get('max_stellar_ghost') is None
+            else 'PASS' if artifacts['max_stellar_ghost'] <= max_stellar_ghost else 'FAIL',
+            'NO_MATCHED_STAR' if artifacts.get('max_stellar_ghost') is None
+            else 'STELLAR_GHOST_LIMIT',
+            value=artifacts.get('max_stellar_ghost'), threshold=max_stellar_ghost),
+        stellar_peaks=criterion(
+            'UNKNOWN' if artifacts.get('min_stellar_peak_ratio') is None
+            else 'PASS' if artifacts['min_stellar_peak_ratio'] >= min_stellar_peak_ratio
+            else 'FAIL',
+            'NO_JUDGEABLE_STAR' if artifacts.get('min_stellar_peak_ratio') is None
+            else 'STELLAR_PEAK_LIMIT',
+            value=artifacts.get('min_stellar_peak_ratio'), threshold=min_stellar_peak_ratio),
         diffuse=artifacts.get('diffuse', criterion('UNKNOWN', 'LEGACY_MODE')),
         stellar_flux_loss=stellar_flux_loss(artifacts),
     )

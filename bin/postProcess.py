@@ -9,7 +9,8 @@ correction optique conditionnelle Aberration Remover, puis
 comparaison des chaînes complètes de débruitage et de déconvolution,
 avec contrôles locaux et finaux sur une référence commune. L’option
 --no-restoration-compare-chains rétablit la comparaison par étape.
-Cosmic Clarity et Siril participent par défaut ; --disable-clarity écarte Clarity.
+Par défaut, GraXpert débruite et Richardson-Lucy accentue ;
+--restoration-all-engines ajoute Cosmic Clarity et Siril.
 
 Le script utilise PostProcessingProcessor, commun avec lightProcess, pour
 exécuter les traitements, diagnostics et exports.

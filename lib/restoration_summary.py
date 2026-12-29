@@ -17,6 +17,7 @@ class RestorationSummary:
 
     PARAMETER_NAMES = (
         "quality_mode",
+        "restoration_all_engines",
         "restoration_previews",
         "restoration_early_stop",
         "restoration_early_stop_score",
@@ -30,6 +31,8 @@ class RestorationSummary:
         "deconvolution_min_gain",
         "deconvolution_max_noise",
         "deconvolution_max_rings",
+        "deconvolution_max_stellar_ghost",
+        "deconvolution_min_stellar_peak_ratio",
         "denoise_max_blur",
         "quality_min_noise_gain",
         "quality_max_flux_loss",

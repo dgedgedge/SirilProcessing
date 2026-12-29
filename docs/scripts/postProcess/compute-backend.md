@@ -15,7 +15,7 @@ les parseurs de la séquence et de ses moteurs.
 | Cosmic Clarity | CUDA disponible, puis MPS Apple disponible, CPU sinon | PyTorch CPU |
 | GraXpert | Fournisseur ONNX GPU/CoreML fonctionnel, CPU sinon | ONNX CPU |
 | AutoGHS | PyTorch CUDA, puis MPS (float32), après contrôle et budget mémoire ; NumPy sinon | NumPy/SciPy |
-| Couleur finale, bruit et filtres diffus | PyTorch CUDA puis MPS, CPU sinon ; petits lots de bruit sur CPU | NumPy/SciPy |
+| Couleur finale, bruit, filtres diffus, masques de qualité, Richardson-Lucy | PyTorch CUDA puis MPS, CPU sinon ; petits lots de bruit sur CPU | NumPy/SciPy |
 
 En `auto`, chaque moteur qui choisit le CPU faute d'accélérateur utilisable
 émet un **WARNING** avec son nom, l'OS et la cause. Cela couvre un paquet/pilote
@@ -36,12 +36,21 @@ le CPU faute de mémoire libre. Pour l'éviter,
 [`release_accelerator_memory`](../../../lib/gpu_memory.py) rend ces réserves au
 pilote :
 
-- avant chaque étape de la séquence de post-traitement ;
+- avant chaque étape de la séquence de post-traitement, après le
+  ramasse-miettes Python ;
 - juste avant la mesure de mémoire libre des moteurs PyTorch (couleur finale,
-  bruit, filtres diffus, Richardson-Lucy) et d'AutoGHS.
+  bruit, filtres diffus, masques de qualité, Richardson-Lucy) et d'AutoGHS.
 
-La fonction lance d'abord le ramasse-miettes Python. Elle vide ensuite la
-réserve PyTorch CUDA, ou, sans CUDA, la réserve MPS lorsqu'elle est utilisée,
+Avant une étape, la fonction lance d'abord le ramasse-miettes Python, qui
+libère les tableaux GPU encore retenus par des cycles d'objets. Au
+précontrôle des moteurs PyTorch, elle vide seulement les réserves
+(`collect=False`) ; si la mémoire libre mesurée ne suffit pas, le
+ramasse-miettes est lancé, les réserves vidées de nouveau, puis la mémoire
+mesurée une seconde fois. Un ramasse-miettes coûte environ 50 ms sur un gros
+tas Python, et une recherche de netteté construit plusieurs moteurs par
+candidat.
+
+La fonction vide la réserve PyTorch CUDA, ou, sans CUDA, la réserve MPS lorsqu'elle est utilisée,
 ainsi que les réserves CuPy de mémoire GPU et de mémoire hôte épinglée. Seules les
 bibliothèques déjà chargées sont concernées : la fonction n'en importe aucune.
 Elle ne crée pas de contexte CUDA pour mesurer : sans PyTorch CUDA initialisé
@@ -102,7 +111,7 @@ il n'est pas nécessaire d'indiquer le fabricant ou le moteur Apple.
 Les surcharges propres aux moteurs restent prioritaires :
 
 - `--cosmic-device auto|cpu|cuda|mps` ; défaut `null`, donc héritage du choix général ;
-- `--quality-noise-backend`, `--quality-diffuse-backend`, `--final-color-backend` : `auto|cpu|cuda|mps`, défaut `null` ;
+- `--quality-noise-backend`, `--quality-diffuse-backend`, `--quality-mask-backend`, `--final-color-backend` : `auto|cpu|cuda|mps`, défaut `null` ;
 - `--graxpert-gpu` / `--no-graxpert-gpu` ; défaut `null`, donc héritage également ;
 - `--deconvolution-rl-backend auto|cpu|cuda|mps` pour le Richardson-Lucy amorti ;
   défaut `null`, donc héritage du choix général.

@@ -17,6 +17,13 @@ from lib.type_defs import JSONReport, StarMeasurement
 FWHM_TO_SIGMA = 2 * np.sqrt(2 * np.log(2))
 MIN_REFERENCE_SNR = 10.0
 MAX_FIT_EVALUATIONS = 150
+# measure_stars : au-delà de 8 processus, aucun gain mesuré sur ~130
+# ajustements par candidat ; sous 32 ajustements, le transfert coûte plus.
+STAR_FIT_WORKERS = 8
+STAR_FIT_MIN_TASKS = 32
+# Mémoire résidente d'un processus d'ajustement : mesurée à 94 Mio (dont
+# 60 Mio propres, PSS), marge comprise ; borne aussi le nombre de processus.
+STAR_FIT_WORKER_BYTES = 128 << 20
 
 
 def image_plane(path: Path | str, layer: int) -> np.ndarray:
@@ -52,17 +59,73 @@ def measure_star(
     2.5 sigma, avec incertitude du fond ; bruit corrélé et photons ne sont pas
     modélisés. Une convergence sur une borne ou une covariance singulière est
     refusée. Les résidus sont audités sans imposer un seuil non calibré.
+    Le jacobien est analytique : neuf fois moins d'évaluations du modèle que
+    les différences finies, et un minimum égal ou meilleur.
     """
+    _check_radius(radius)
+    window = _star_window(plane.shape, star)
+    if window is None:
+        return None, dict(reference_id=star['id'], reason='edge_window')
+    ix, iy, half = window
+    return fit_star_patch(plane[iy-half:iy+half+1, ix-half:ix+half+1], star, radius, ix, iy, half)
+
+
+def _check_radius(radius: float) -> None:
+    """Refuse un rayon d'appariement non fini ou non positif."""
     if not np.isfinite(radius) or radius <= 0:
         raise ValueError('Rayon de mesure invalide')
-    cx, cy = star['x'] - 0.5, star['y'] - 0.5
+
+
+def _star_window(shape: tuple[int, ...], star: StarMeasurement) -> tuple[int, int, int] | None:
+    """Centre entier et demi-côté de la fenêtre d'ajustement ; None si elle sort du plan."""
     half = max(6, int(np.ceil(3 * star['fwhm'])))
-    ix, iy = int(round(cx)), int(round(cy))
-    height, width = plane.shape
-    audit: JSONReport = dict(reference_id=star['id'])
+    ix, iy = int(round(star['x'] - 0.5)), int(round(star['y'] - 0.5))
+    height, width = shape
     if ix - half < 0 or iy - half < 0 or ix + half >= width or iy + half >= height:
-        return None, dict(**audit, reason='edge_window')
-    patch = plane[iy-half:iy+half+1, ix-half:ix+half+1]
+        return None
+    return ix, iy, half
+
+
+def measure_stars(
+    plane: np.ndarray, stars: list[StarMeasurement], radius: float,
+) -> list[tuple[StarMeasurement | None, JSONReport]]:
+    """measure_star de chaque étoile, dans l'ordre, ajustements répartis sur des processus.
+
+    Seule la fenêtre de chaque étoile est transmise à fit_star_patch
+    (lib.parallel_tasks.process_map, au plus STAR_FIT_WORKERS processus et
+    autant que la RAM disponible en loge à STAR_FIT_WORKER_BYTES chacun, en
+    série sous STAR_FIT_MIN_TASKS ajustements) : résultats identiques à
+    measure_star appelé en série.
+    """
+    from lib.cpu_config import CpuConfig
+    from lib.parallel_tasks import process_map
+
+    _check_radius(radius)
+    results: list[tuple[StarMeasurement | None, JSONReport] | None] = [None] * len(stars)
+    tasks, slots = [], []
+    for index, star in enumerate(stars):
+        window = _star_window(plane.shape, star)
+        if window is None:
+            results[index] = None, dict(reference_id=star['id'], reason='edge_window')
+            continue
+        ix, iy, half = window
+        tasks.append((np.ascontiguousarray(plane[iy-half:iy+half+1, ix-half:ix+half+1]),
+                      star, radius, ix, iy, half))
+        slots.append(index)
+    fitted = process_map(fit_star_patch, tasks,
+                         workers=min(CpuConfig.get_limit(), STAR_FIT_WORKERS),
+                         minimum_tasks=STAR_FIT_MIN_TASKS, worker_bytes=STAR_FIT_WORKER_BYTES)
+    for index, result in zip(slots, fitted):
+        results[index] = result
+    return results  # type: ignore[return-value]
+
+
+def fit_star_patch(
+    patch: np.ndarray, star: StarMeasurement, radius: float, ix: int, iy: int, half: int,
+) -> tuple[StarMeasurement | None, JSONReport]:
+    """Ajustement de measure_star sur la fenêtre centrée en (ix, iy), de demi-côté half."""
+    cx, cy = star['x'] - 0.5, star['y'] - 0.5
+    audit: JSONReport = dict(reference_id=star['id'])
     if not np.isfinite(patch).all():
         return None, dict(**audit, reason='nonfinite_pixels')
     yy, xx = np.mgrid[-half:half+1, -half:half+1]
@@ -89,7 +152,29 @@ def measure_star(
         model = bg + gx*xx + gy*yy + a*np.exp(-.5*((u/sx)**2+(v/sy)**2))
         return ((model-patch)/noise).ravel()
 
-    fit = least_squares(residual, initial, bounds=(lower, upper), max_nfev=MAX_FIT_EVALUATIONS)
+    linear = np.stack((np.full(patch.shape, 1/noise), xx/noise, yy/noise))
+
+    def jacobian(parameters: np.ndarray) -> np.ndarray:
+        """Dérivées analytiques des résidus, au lieu de neuf évaluations par différences finies."""
+        a, x, y, sx, sy, angle, _, _, _ = parameters
+        cos, sin = np.cos(angle), np.sin(angle)
+        u = (xx-x)*cos + (yy-y)*sin
+        v = -(xx-x)*sin + (yy-y)*cos
+        profile = np.exp(-.5*((u/sx)**2+(v/sy)**2)) / noise
+        weighted = a*profile
+        ux, vy = u/sx**2, v/sy**2
+        columns = np.empty((9, *patch.shape))
+        columns[6:] = linear
+        columns[0] = profile
+        columns[1] = weighted*(ux*cos - vy*sin)
+        columns[2] = weighted*(ux*sin + vy*cos)
+        columns[3] = weighted*u*ux/sx
+        columns[4] = weighted*v*vy/sy
+        columns[5] = weighted*u*v*(1/sy**2 - 1/sx**2)
+        return columns.reshape(9, -1).T
+
+    fit = least_squares(residual, initial, jac=jacobian, bounds=(lower, upper),
+                        max_nfev=MAX_FIT_EVALUATIONS)
     if not fit.success or not np.isfinite(fit.x).all():
         return None, dict(**audit, reason='fit_failed')
     a, x, y, sx, sy, angle, bg, gx, gy = fit.x

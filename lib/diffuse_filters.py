@@ -19,15 +19,129 @@ class DiffuseFilterBackend(TorchComputeBackend):
     """Sélectionne CPU/CUDA/MPS avant toute fenêtre, sans reprise après panne."""
 
     BYTES_PER_PIXEL = 128
+    # Image entière, par canal : avant et différence, copies de bord, sortie,
+    # plans filtrés gardés et seuils (float32).
+    IMAGE_BYTES_PER_PIXEL = 48
 
-    def __init__(self, requested: str, maximum_pixels: int, *, requires_float64: bool = False) -> None:
-        """Estime 128 octets par pixel avant le précontrôle commun CUDA/MPS."""
+    def __init__(self, requested: str, maximum_pixels: int, *, requires_float64: bool = False,
+                 image_pixels: int = 0) -> None:
+        """Estime 128 octets par pixel de fenêtre avant le précontrôle commun CUDA/MPS.
+
+        ``image_pixels`` > 0 propose le mode image entière (``image_multiscale``),
+        retenu sur GPU si ses plans tiennent aussi dans 80 % de la mémoire libre.
+        """
         if not isinstance(maximum_pixels, int) or maximum_pixels < 0:
             raise ValueError('Nombre maximal de pixels invalide')
         self.windows = self.scales = 0
         self.maximum_pixels = maximum_pixels
         super().__init__(requested, maximum_pixels * self.BYTES_PER_PIXEL,
                          engine='Signal diffus', requires_float64=requires_float64)
+        free = self.device_info.get('free_bytes', max(
+            0, self.device_info.get('recommended_bytes', 0) - self.device_info.get('driver_allocated_bytes', 0)))
+        self.image_mode = (self.name != 'cpu' and image_pixels > 0
+                           and image_pixels * self.IMAGE_BYTES_PER_PIXEL <= .8 * free)
+
+    @staticmethod
+    def _scale_result(amplitude: float, scale: float, sigma: float) -> JSONReport:
+        """Mesure d'une échelle : médiane retirée et son caractère détectable."""
+        detectable = bool(abs(amplitude) > 3*sigma/max(1, min(2*np.sqrt(np.pi)*scale, 8)))
+        return dict(scale_px=scale, residual_median=amplitude, significant=detectable)
+
+    def image_multiscale(
+        self, before: np.ndarray, after: np.ndarray, sigma_plane: np.ndarray,
+        windows: Sequence[tuple[slice, slice, np.ndarray, float, float, float]],
+        scales: Sequence[float], source_sigma: float,
+    ) -> list[tuple[list[JSONReport], bool]]:
+        """``multiscale`` des fenêtres d'un canal, filtré une fois sur l'image entière.
+
+        ``windows`` : (lignes, colonnes, ouverture, fond avant, fond après, σ).
+        Avant et après − avant sont filtrés une fois par échelle sur toute
+        l'image ; chaque fenêtre en extrait sa partie, puis retranche ses fonds
+        (noyau de somme 1). L'appelant garantit une marge de fenêtre au moins
+        égale au rayon des noyaux autour de l'ouverture : les bords réfléchis
+        de la fenêtre n'y entrent pas. Différences d'arrondi float32
+        seulement, dans la tolérance du mode fenêtre. Toutes les fenêtres sont
+        traitées ensemble à chaque échelle (pixels d'ouverture rassemblés,
+        tri par fenêtre puis par valeur) : médianes identiques à celles de
+        chaque fenêtre prise seule, une seule lecture du GPU par canal.
+        """
+        if not self.image_mode:
+            raise RuntimeError('Mode image entière non retenu au précontrôle')
+        if before.shape != after.shape or before.shape != sigma_plane.shape or before.ndim != 2:
+            raise ValueError('Plans diffus 2D de mêmes dimensions requis')
+        if any(array.dtype != np.float32 for array in (before, after, sigma_plane)):
+            raise ValueError('Mode image entière réservé aux plans float32')
+        torch = self.torch
+        outputs: list[tuple[list[JSONReport], bool]] = [([], False) for _ in windows]
+        if not windows:
+            return outputs
+        # Niveau commun proche du ciel : avant − niveau est exact pour le ciel
+        # (Sterbenz) et la structure filtrée reste petite, avec l'arrondi de
+        # la fenêtre centrée sur son fond.
+        level = np.float32(np.median([bg_before for _, _, _, bg_before, _, _ in windows]))
+        # Pixels d'ouverture de toutes les fenêtres, fenêtre par fenêtre (les
+        # ouvertures dilatées peuvent se recouvrir : un pixel figure dans
+        # chacune), et fonds retranchés à chaque pixel, arrondis en float32
+        # comme le scalaire Python retranché d'un tenseur float32.
+        width = before.shape[1]
+        pixels, owners, structure_offsets, removed_offsets = [], [], [], []
+        for index, (ys, xs, aperture, bg_before, bg_after, _) in enumerate(windows):
+            rows, columns = np.nonzero(aperture)
+            pixels.append((rows + ys.start) * width + columns + xs.start)
+            owners.append(np.full(rows.size, index, np.int32))   # clé de tri int32 (MPS)
+            structure_offsets.append(np.full(rows.size, np.float32(bg_before) - level, np.float32))
+            removed_offsets.append(np.full(rows.size, bg_after - bg_before, np.float32))
+        sizes = np.array([len(entry) for entry in pixels])
+        self.windows += len(windows)
+        self.scales += len(windows) * len(scales)
+        if not sizes.sum():
+            return outputs
+        with torch.inference_mode():
+            def device(values: np.ndarray) -> torch.Tensor:
+                return torch.as_tensor(np.concatenate(values), device=self.device)
+
+            planes = torch.as_tensor(np.stack((before - level, after - before)), device=self.device)[:, None]
+            pixels, owners = device(pixels), device(owners)
+            structure_offsets, removed_offsets = device(structure_offsets), device(removed_offsets)
+            threshold = torch.as_tensor(source_sigma*sigma_plane/8, device=self.device).flatten()[pixels]
+            starts = torch.as_tensor(np.concatenate(([0], np.cumsum(sizes)[:-1])), device=self.device)
+            last = int(sizes.sum()) - 1
+            infinity = torch.full((last + 1,), float('inf'), dtype=planes.dtype, device=self.device)
+            counts, medians = [], []
+            for scale in scales:
+                filtered = self._torch_gaussian(planes, scale)
+                structure = filtered[0, 0].flatten()[pixels] - structure_offsets
+                removed = filtered[1, 0].flatten()[pixels] - removed_offsets
+                del filtered
+                valid = structure > threshold
+                count = torch.zeros(len(windows), dtype=torch.int64, device=self.device)
+                count.index_add_(0, owners, valid.to(torch.int64))
+                nans = torch.zeros(len(windows), dtype=torch.int64, device=self.device)
+                nans.index_add_(0, owners, (valid & torch.isnan(removed)).to(torch.int64))
+                # Tri par valeur, puis tri stable par fenêtre : chaque fenêtre
+                # garde ses valeurs retenues triées, les exclues (+∞) après.
+                keyed = torch.where(valid, removed, infinity)
+                order = keyed.argsort(stable=True)
+                order = order[owners[order].argsort(stable=True)]
+                ordered = keyed[order]
+                high = (starts + count // 2).clamp(max=last)
+                low = (starts + (count // 2 - 1).clamp(min=0)).clamp(max=last)
+                upper, lower = ordered[high], ordered[low]
+                middle = torch.where(count % 2 == 1, upper, (lower + upper) / 2)
+                medians.append(torch.where(nans > 0, torch.full_like(middle, float('nan')), middle))
+                counts.append(count)
+            # Une seule lecture par canal : effectifs et médianes de toutes les échelles.
+            counts = torch.stack(counts).cpu().numpy()
+            medians = torch.stack(medians).cpu().numpy()
+        for scale, scale_counts, scale_medians in zip(scales, counts, medians):
+            for index, (count, median) in enumerate(zip(scale_counts, scale_medians)):
+                if count < 32:
+                    continue
+                result = self._scale_result(float(median), scale, windows[index][5])
+                results, corroborated = outputs[index]
+                results.append(result)
+                outputs[index] = (results, corroborated or result['significant'])
+        return outputs
 
     def multiscale(
         self, centered: np.ndarray, difference: np.ndarray, aperture: np.ndarray,
@@ -79,14 +193,15 @@ class DiffuseFilterBackend(TorchComputeBackend):
                     amplitude = float(np.median(removed[valid])) if count >= 32 else None
                 self.scales += 1
                 if amplitude is not None:
-                    detectable = bool(abs(amplitude) > 3*sigma/max(1, min(2*np.sqrt(np.pi)*scale, 8)))
-                    corroborated |= detectable
-                    results.append(dict(scale_px=scale, residual_median=amplitude, significant=detectable))
+                    result = self._scale_result(amplitude, scale, sigma)
+                    corroborated |= result['significant']
+                    results.append(result)
         return results, corroborated
 
     def report(self) -> JSONReport:
         """Expose le moteur effectif, sa raison et le volume filtré."""
         return dict(name=self.name, implementation='pytorch' if self.name != 'cpu' else 'scipy',
+                    mode='image' if self.image_mode else 'window',
                     requested=self.requested, reason=self.reason, required_bytes=self.required_bytes,
                     bytes_per_pixel=self.BYTES_PER_PIXEL, filtered_windows=self.windows,
                     filtered_scales=self.scales, device=self.device_info)
