@@ -585,11 +585,35 @@ Ce contrôle vise la copie de chaque étoile, au même décalage de quelques FWH
 dans toute l'image, qu'ajoute parfois le `rl` de Siril 1.4.6
 ([PSF complétée](#siril-psf-padding)). Les contrôles par étoile ne la voient
 pas : la copie est faible, tombe hors de leurs couronnes, et le catalogue
-mesure toujours une FWHM plus petite. Sur les sorties de `rl` de Siril et du
-moteur du projet de quatre images, l'excès valait au plus 0,011 sans copie et
-au moins 0,032 avec ; le rapport des pics au moins 1,006 sans copie, de 0,78 à
-1,008 avec. Le seuil de 0,02 sépare donc les deux groupes ; celui des pics,
-seul, ne les sépare pas et complète le premier. Les deux seuils sont réglables
+mesure toujours une FWHM plus petite. L'étalonnage repose sur deux jeux de
+sorties de `rl` de Siril et du moteur du projet. Le premier porte sur quatre
+images. Le second porte sur quatre images pour les sorties de Siril et sur six
+pour le moteur du projet (détail sous le tableau) :
+
+| Sorties | Excès | Rapport des pics |
+|---|---|---|
+| Premier jeu, sans copie | ≤ 0,011 | ≥ 1,006 |
+| Premier jeu, avec copie | ≥ 0,032 | 0,78 à 1,008 |
+| Second jeu, `rl` de Siril, PSF de 13 px non complétée, avec copie | 0,0143 à 0,2479 | 0,9856 à 0,9943 |
+| Second jeu, `rl` de Siril, PSF complétée à 15 px, sans copie | ≤ 0,0008 | 1,0016 à 1,0046 |
+| Second jeu, moteur du projet, 0,5 à 40 itérations équivalentes | ≤ 0,0199 | 1,13 à 5,0 |
+
+Le second jeu porte sur le tiers central des images débruitées par GraXpert.
+Le moteur du projet y a été mesuré de 0,5 à 10 itérations équivalentes sur
+six images, à 20 et 40 sur les deux où l'excès montait le plus. Dans tout le
+second jeu, Siril compris, les étoiles jugées sont des maxima locaux à au
+moins 10 σ du fond, pas les étoiles détectées par Siril ; en production, le
+contrôle apparie les étoiles détectées par Siril, et l'étalonnage du rapport
+des pics n'est pas vérifié sur cette population. Aucun critère
+ne sépare seul tous les cas : une copie forte peut garder un rapport des pics
+au-dessus de 1 (premier jeu), une copie faible un excès sous
+0,02 (0,0143, second jeu). Ensemble, ils rejettent toutes les copies mesurées
+et acceptent toutes les sorties saines. Les marges sont étroites : l'excès du
+moteur du projet atteint 0,0199 à 20 itérations équivalentes, ce qui interdit
+d'abaisser le seuil de 0,02 ; dans le second jeu, le rapport des pics vaut au
+plus 0,9943 avec copie et au moins 1,0016 pour le `rl` sain de Siril, alors
+que des copies du premier jeu dépassent 1 (jusqu'à 1,008) et ne sont
+rejetées que par l'excès. Les deux seuils sont réglables
 (`--deconvolution-max-stellar-ghost` dans ]0 ; 1],
 `--deconvolution-min-stellar-peak-ratio` dans ]0 ; 2]) ; ils valent pour les
 contrôles locaux de Siril, de Richardson-Lucy et de Cosmic Clarity, et pour le
@@ -717,8 +741,10 @@ défauts).
   image 1,5 itération alors que `γ = 0,25` s'arrêtait à 1,25.
 - La complétion de la PSF à 15 px contourne un défaut de Siril 1.4.6 dont la
   cause n'est pas établie ; une copie reste possible avec d'autres PSF.
-  Le contrôle des copies décalées, propre au projet, a été étalonné sur
-  quatre images et n'est pas validé au-delà. Son calcul est une
+  Le contrôle des copies décalées, propre au projet, a été étalonné sur les
+  deux jeux décrits [plus haut](#stellar-ghosts) (quatre images pour le
+  premier ; quatre pour les sorties de Siril et six pour le moteur du projet
+  dans le second) et n'est pas validé au-delà. Son calcul est une
   autocorrélation par FFT de l'image entière par candidat, celle de l'image
   avant étant [réutilisée](quality-processors.md). Il prend environ une
   seconde par essai sur une image de galaxie. En parallèle des autres
