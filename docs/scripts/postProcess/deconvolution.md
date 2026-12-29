@@ -552,14 +552,27 @@ sont fixes dans le code.
 Les diagnostics d'étoiles brillantes (`StellarHaloProcessor`) sont mesurés en
 σ du ciel local (MAD de l'anneau 6–8 FWHM), sur les étoiles dont le pic
 dépasse 10 σ ; leurs définitions figurent dans
-[Processeurs des contrôles](quality-processors.md#stellar-halo-processor). Les
-franges colorées (`ChromaticFringeProcessor`) sont décrites dans
-[la même page](quality-processors.md#chromatic-fringe-processor) ; le critère
-`chromatic_fringes` (raison `CHROMATIC_FRINGE_LIMIT` quand il est jugé) reste
-UNKNOWN sur une image monochrome, avec la raison `NO_JUDGEABLE_STAR`. Un diagnostic sans étoile jugeable reste UNKNOWN
-(`NO_JUDGEABLE_STAR`), sans rejet. Le seuil de frange de 0,03 sépare une
-netteté qui conserve la forme commune des canaux d'une déconvolution canal
-par canal aux franges visibles.
+[Processeurs des contrôles](quality-processors.md#stellar-halo-processor). Un
+diagnostic sans étoile jugeable reste UNKNOWN (`NO_JUDGEABLE_STAR`), sans
+rejet.
+
+<a id="chromatic-fringes"></a>
+
+**Franges colorées.** `ChromaticFringeProcessor` est décrit dans
+[Processeurs des contrôles](quality-processors.md#chromatic-fringe-processor) ;
+le critère `chromatic_fringes` (raison `CHROMATIC_FRINGE_LIMIT` quand il est
+jugé) reste UNKNOWN sur une image monochrome, avec la raison
+`NO_JUDGEABLE_STAR`. Le seuil de 0,03 sépare une netteté qui conserve la
+forme commune des canaux d'une déconvolution canal par canal aux franges
+visibles. Sur quatre images, les débruitages GraXpert et Cosmic Clarity
+n'ajoutent pas de frange (valeurs toutes négatives, de −0,019 à −0,0002 ; le
+critère ne s'y applique pas) et la netteté Cosmic Clarity va de 0,017 à
+0,094, avec un halo teinté visible à 0,059. Richardson-Lucy amorti ne
+dépasse pas 0,029 en 218 essais de sa recherche, répartis entre neuf images.
+Réserve : la couronne de mesure est fixée par la FWHM avant traitement ;
+quand les étoiles rétrécissent de 40 % ou plus, elle tombe dans leurs ailes
+et la mesure peut surestimer la frange (0,068 pour des franges peu visibles
+sur un amas globulaire).
 
 <a id="stellar-ghosts"></a>
 

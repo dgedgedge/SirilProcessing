@@ -140,8 +140,11 @@ Dans une chaîne qui associe débruitage et netteté, le dédoublement est jugé
 au contrôle local de la netteté, pas au contrôle final : comparé à l'image
 d'origine, non débruitée, le débruitage seul fausse cette mesure. La baisse
 des pics est jugée aux deux contrôles
-([détail](../scripts/postProcess/deconvolution.md#stellar-ghosts)). En mode
-fiable, une netteté qui retire de la lumière aux étoiles est rejetée.
+([détail](../scripts/postProcess/deconvolution.md#stellar-ghosts)). Sur une
+image couleur, une netteté qui ajoute un liseré coloré au bord des étoiles
+brillantes est aussi rejetée : l'écart de teinte ajouté ne doit pas dépasser
+0,03 ([mesure, étalonnage et limite](../scripts/postProcess/deconvolution.md#chromatic-fringes)).
+En mode fiable, une netteté qui retire de la lumière aux étoiles est rejetée.
 Par défaut, les autres mesures de conservation du flux et du signal diffus
 sont des diagnostics, sans rejet.
 
