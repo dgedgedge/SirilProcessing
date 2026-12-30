@@ -476,6 +476,15 @@ def test_coherent_elongation_cap_is_shown_with_its_reason() -> None:
             {'frames': frames, 'max_coherent_elongation': disabled})
         assert 'Plafond d’allongement cohérent : désactivé.' in html
     assert 'Plafond d’allongement' not in ProcessingHtmlReport._stellar_selection_view({'frames': []})
+    html = ProcessingHtmlReport._stellar_selection_view(
+        {'frames': frames, 'max_coherent_elongation': 1.32,
+         'elongation_cap_raised_to': 1.42, 'best_coherent_elongation': 1.37})
+    assert ('<p class="warning">Plafond d’allongement cohérent relevé à 1.42 : '
+            'même la meilleure pose retenue (1.37)') in html
+    html = ProcessingHtmlReport._stellar_selection_view(
+        {'frames': frames, 'max_coherent_elongation': 1.32,
+         'elongation_cap_raised_to': None, 'best_coherent_elongation': None})
+    assert 'relevé' not in html
     decisions = [{'source': 'trail.fits', 'status': 'rejected', 'checks': [],
                   'profile': {'status': 'rejected', 'coherent_elongation': 1.4123}}]
     html = ProcessingHtmlReport._decision_trace_view(decisions, [])

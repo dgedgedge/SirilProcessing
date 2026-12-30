@@ -100,7 +100,7 @@ Une configuration enregistrée ou des arguments CLI peuvent les remplacer.
 | Nombre d’étoiles Siril | `--nbstars-filter` | `1.8k` | Rejette les écarts dans les deux sens autour de la médiane |
 | Plafond FWHM non pondérée | `--max-fwhm` | `0` | Désactivé ; plafond absolu en pixels natifs |
 | Profils stellaires | `--stellar-profile-filter` / `--no-stellar-profile-filter` | Activé | Rejette un étalement ou un allongement généralisé sur les poses restantes |
-| Plafond d’allongement cohérent | `--stellar-profile-max-elongation` | `1.32` | Rejette une pose traînée, même si toute la série l’est ; 0 désactive |
+| Plafond d’allongement cohérent | `--stellar-profile-max-elongation` | `1.32` | Rejette une pose traînée, même si beaucoup le sont ; relevé si même la meilleure pose le dépasse ; 0 désactive |
 | Seuil robuste des profils | `--stellar-profile-sigma` | `3` | Coefficient de dispersion robuste, avec marges minimales |
 | Pondération FWHM | `--no-fwhm-weighted` pour désactiver | Activée | Répète davantage les meilleures entrées |
 | Répétitions FWHM supplémentaires | `--fwhm-weight-max-extra` | `1` | Maximum supplémentaire par entrée mesurée |

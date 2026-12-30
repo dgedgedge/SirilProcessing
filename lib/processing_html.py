@@ -673,10 +673,11 @@ class ProcessingHtmlReport:
                 'Un coefficient plus élevé rend ces limites plus tolérantes ; '
                 'ce coefficient n’est pas un seuil directement comparé à une étoile.',
             'stellar_profile_max_elongation — Plafond d’allongement cohérent':
-                'Plafond absolu, indépendant de la série, du rapport des axes '
-                'porté par l’ellipticité médiane des étoiles de la pose. Il '
-                'écarte une pose dont les étoiles sont allongées dans une même '
-                'direction (traînée, bougé), même si toute la série l’est. Des '
+                'Plafond absolu du rapport des axes porté par l’ellipticité '
+                'médiane des étoiles de la pose. Il écarte une pose dont les '
+                'étoiles sont allongées dans une même direction (traînée, bougé), '
+                'même si beaucoup le sont. Si même la meilleure pose le dépasse, '
+                'il est relevé à son niveau plus 0,05, avec un avertissement. Des '
                 'étoiles allongées dans des directions dispersées ne le '
                 'dépassent pas. 0 désactive ce plafond.',
             'roundness_weighted — Pondération par rondeur':
@@ -1659,6 +1660,17 @@ class ProcessingHtmlReport:
             ceiling = payload['max_coherent_elongation']
             parts.append('<p>Plafond d’allongement cohérent : ' + escape(
                 'désactivé' if ceiling is None or ceiling == 0 else ProcessingHtmlReport._quality_value(ceiling)) + '.</p>')
+        raised, best = payload.get('elongation_cap_raised_to'), payload.get('best_coherent_elongation')
+        if raised is not None:
+            parts.append('<p class="warning">Plafond d’allongement cohérent relevé à '
+                         + escape(ProcessingHtmlReport._quality_value(raised))
+                         + ' : même la meilleure pose retenue ('
+                         + escape(ProcessingHtmlReport._quality_value(best))
+                         + ') dépassait le plafond. Allongement commun à la série, '
+                         'de cause non déterminée (instrument, atmosphère ou suivi '
+                         'identique sur toutes les poses) : les poses voisines de la '
+                         'meilleure sont conservées et le stack peut rester '
+                         'allongé.</p>')
         frames = payload.get('frames', [])
         frames = [frame for frame in frames if isinstance(frame, dict)] if isinstance(frames, list) else []
         thresholds_html, group_labels = ProcessingHtmlReport._profile_thresholds(payload.get('references'), frames)

@@ -121,7 +121,7 @@ axes vaut :
 
 ```text
 allongement cohérent = √((1 + |e|) / (1 − |e|))
-pose rejetée si allongement cohérent > 1,32
+pose rejetée si allongement cohérent > plafond (1,32 par défaut)
 ```
 
 Des étoiles allongées dans des directions dispersées, comme avec des
@@ -135,6 +135,23 @@ des étoiles (pixels au-dessus de 20 % du pic). Sous cette rondeur, les étoiles
 sont visiblement allongées. C’est un choix d’étalonnage sur des poses réelles,
 non une valeur prescrite par la littérature.
 
+Si toutes les poses encore retenues dont l’allongement cohérent est mesurable
+dépassent le plafond, celui-ci les supprimerait toutes. Leur allongement peut
+venir de l’instrument (capteur incliné, collimation), de l’atmosphère
+(dispersion près de l’horizon) ou d’une traînée de suivi identique sur toutes
+les poses ; le filtre ne distingue pas ces causes, dont le diagnostic reste à
+faire. Le plafond est alors relevé, pour cette sélection seulement, à la
+meilleure valeur plus 0,05. La meilleure valeur est le minimum fini des
+allongements cohérents parmi les poses non rejetées par les critères
+relatifs, tous groupes de comparaison confondus. Le plafond relevé s’applique
+à toutes les poses mesurées de la sélection : celles proches de la meilleure
+sont gardées, les plus allongées restent écartées. Sans valeur finie retenue,
+le plafond reste inchangé. Le journal émet un avertissement et le rapport HTML
+l’affiche, avec le plafond relevé et la meilleure valeur : le stack peut
+rester allongé. Tant qu’au moins une pose encore retenue passe sous le
+plafond, celui-ci s’applique tel quel. La marge de 0,05 est un choix, non un
+étalonnage, et ce relèvement n’a été vérifié que sur des séries synthétiques.
+
 Un même défaut peut satisfaire plusieurs critères ; les logs comptent le
 retrait une seule fois, dans l’ordre R80, allongement cohérent, puis plafond.
 
@@ -143,7 +160,7 @@ retrait une seule fois, dans l’ordre R80, allongement cohérent, puis plafond.
 | `--stellar-profile-filter` | Activé | Analyse et filtre les profils |
 | `--no-stellar-profile-filter` | — | Désactive la mesure et le rejet |
 | `--stellar-profile-sigma` | `3` | Coefficient robuste, fini et strictement positif |
-| `--stellar-profile-max-elongation` | `1.32` | Plafond absolu de l’allongement cohérent ; 0 le désactive, sinon il doit dépasser 1 |
+| `--stellar-profile-max-elongation` | `1.32` | Plafond absolu de l’allongement cohérent, relevé si toutes les poses retenues le dépassent ; 0 le désactive, sinon il doit dépasser 1 |
 
 Une erreur de lecture, un manque d’étoiles ou de poses de référence est
 **non concluant** : ce contrôle ne rejette pas la pose sur cette seule base.
@@ -172,9 +189,12 @@ faux positifs n’est pas mesuré.
 La référence suppose une majorité de poses acceptables à échantillonnage
 comparable. Une série uniformément floue peut passer ; le plafond
 `--max-fwhm` reste disponible pour imposer une limite externe. Une série
-uniformément traînée est écartée par le plafond d’allongement cohérent ; si
-toutes les poses d’une partie le dépassent, la partie n’a plus de pose
-retenue. La correspondance entre ce plafond et la rondeur par moments n’a été
+uniformément traînée n’est écartée par le plafond d’allongement cohérent que
+si au moins une pose encore retenue passe sous ce plafond ; sinon le plafond
+est relevé et seules les poses dépassant la meilleure de plus de 0,05 sont
+écartées. Le
+plafond ne distingue pas la cause d’un allongement commun (suivi, optique ou
+atmosphère). La correspondance entre ce plafond et la rondeur par moments n’a été
 établie que sur une seule série d’acquisitions. Les champs denses,
 nébulosités, ailes très faibles, saturation non identifiée et profils dépassant
 l’ouverture peuvent rendre les mesures non concluantes ou les biaiser.

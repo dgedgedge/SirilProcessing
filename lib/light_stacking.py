@@ -220,8 +220,9 @@ class SessionStackingProcessor(processor):
             default=config["stellar_profile_max_elongation"],
             help=(
                 "Plafond absolu de l'allongement cohérent d'une pose (rapport des "
-                "axes de l'ellipticité médiane de ses étoiles), indépendant de la "
-                "série ; 0 désactive (défaut : %(default)s)."
+                "axes de l'ellipticité médiane de ses étoiles) ; relevé à la "
+                "meilleure pose + 0,05 si même celle-ci le dépasse ; 0 désactive "
+                "(défaut : %(default)s)."
             ),
         )
         parser.add_argument(

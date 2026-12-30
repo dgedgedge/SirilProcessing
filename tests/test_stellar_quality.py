@@ -95,35 +95,104 @@ def test_spatial_consensus_and_direction_prevent_isolated_rejections():
     assert localized['status'] == directions['status'] == 'accepted'
 
 
-def test_coherent_elongation_cap_rejects_uniformly_trailed_series():
-    """Une série entièrement traînée passe la limite relative, pas le plafond absolu.
+def trailed_frame(elongation=1.5):
+    """Pose dont toutes les étoiles sont allongées dans le même sens."""
+    frame = measured_frame(elongation=elongation)
+    e = (elongation**2 - 1) / (elongation**2 + 1)
+    frame['e1'] = e
+    for star in frame['stars']:
+        star['e1'] = e
+    return frame
+
+
+def test_coherent_elongation_cap_rejects_trailed_minority():
+    """Des poses traînées minoritaires passent la limite relative, pas le plafond.
 
     Les étoiles alignées d'allongement 1,5 donnent e1 = (1,5² − 1)/(1,5² + 1) ;
     dispersées, leur ellipticité médiane s'annule et la pose reste acceptée.
+    Le plafond s'applique aussi aux poses sans groupe de référence.
     """
-    e = (1.5**2 - 1) / (1.5**2 + 1)
-    trailed = []
-    for _ in range(10):
-        frame = measured_frame(elongation=1.5)
-        frame['e1'] = e
-        for star in frame['stars']:
-            star['e1'] = e
-        trailed.append(frame)
-    small = [deepcopy(trailed[0]) for _ in range(3)]
+    healthy = [measured_frame() for _ in range(12)]
+    trailed = [trailed_frame() for _ in range(3)]
+    small = [trailed_frame() for _ in range(2)]
     for frame in small:
         frame['group'][7] = 1100  # groupe trop petit : pas de référence relative
     scattered = measured_frame(elongation=1.5)
     scattered['e1'], scattered['e2'] = 0., 0.
-    frames = deepcopy(trailed + small + [scattered])
+    frames = deepcopy(healthy + trailed + small + [scattered])
     classify_stellar_profiles(frames, {})
-    assert all(frame['reasons'] == ['elongation_cap'] for frame in frames[:-1])
-    assert frames[0]['coherent_elongation'] == pytest.approx(1.5)
-    assert all(frame['status'] == 'rejected' for frame in frames[:-1])
+    assert [frame['status'] for frame in frames] == (
+        ['accepted'] * 12 + ['rejected'] * 3 + ['rejected'] * 2 + ['accepted'])
+    assert all(frame['reasons'] == ['elongation_cap'] for frame in frames[12:17])
+    assert frames[12]['coherent_elongation'] == pytest.approx(1.5)
     assert frames[-1]['coherent_elongation'] == pytest.approx(1)
+    report = {}
+    classify_stellar_profiles(deepcopy(healthy + trailed), {}, report)
+    assert report == dict(max_coherent_elongation=1.32, elongation_cap_raised_to=None,
+                          best_coherent_elongation=None)
     for ceiling in (0, 1.6):
-        frames = deepcopy(trailed)
+        frames = deepcopy(healthy + trailed)
         classify_stellar_profiles(frames, {'stellar_profile_max_elongation': ceiling})
         assert all(frame['status'] == 'accepted' for frame in frames)
+
+
+def test_coherent_elongation_cap_follows_a_uniformly_elongated_series():
+    """Un allongement commun à toute la série ne la vide pas : plafond relevé.
+
+    Le plafond devient la meilleure pose retenue plus 0,05 : un défaut fixe
+    garde ses poses, une traînée qui s'y ajoute reste écartée. Une pose déjà
+    rejetée par un autre critère ne fixe pas ce plancher.
+    """
+    defect = [trailed_frame(1.35 + 0.005*n) for n in range(10)]
+    frames, report = deepcopy(defect), {}
+    classify_stellar_profiles(frames, {}, report)
+    assert all(frame['status'] == 'accepted' and frame['reasons'] == [] for frame in frames)
+    assert report['best_coherent_elongation'] == pytest.approx(1.35)
+    assert report['elongation_cap_raised_to'] == pytest.approx(1.40)
+    frames = deepcopy(defect + [trailed_frame(1.45)])  # sous la limite relative 1,5
+    classify_stellar_profiles(frames, {})
+    assert [frame['reasons'] for frame in frames[-2:]] == [[], ['elongation_cap']]
+    best = measured_frame(r80=10)
+    best['e1'] = defect[0]['e1'] - 0.05  # plus ronde, mais rejetée sur r80
+    frames, report = deepcopy(defect + [best]), {}
+    classify_stellar_profiles(frames, {}, report)
+    assert frames[-1]['reasons'] == ['r80']
+    assert report['best_coherent_elongation'] == pytest.approx(1.35)
+    one_below = deepcopy(defect[1:] + [measured_frame()])
+    classify_stellar_profiles(one_below, {})
+    assert [frame['status'] for frame in one_below] == ['rejected'] * 9 + ['accepted']
+
+
+def test_filter_reports_and_logs_a_raised_elongation_cap(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Le relèvement passe du classement au masque, au rapport et au journal."""
+    from types import SimpleNamespace
+
+    import lib.stellar_quality as stellar_quality
+
+    lengths = [1.35 + 0.005*n for n in range(10)] + [1.45]
+    images = [SimpleNamespace(number=n + 1, processing_path=Path(f'pose-{n + 1}.fits'),
+                              registration=lambda: SimpleNamespace(fwhm=4.0))
+              for n in range(len(lengths))]
+
+    def measure(image, window):
+        frame = trailed_frame(lengths[image.number - 1])
+        frame.update(number=image.number, source=str(image.processing_path))
+        return frame
+
+    monkeypatch.setattr(stellar_quality, 'measure_stellar_profiles', measure)
+    mask = np.ones(len(images), bool)
+    with caplog.at_level('DEBUG'):
+        report = filter_stellar_profiles(images, mask, {})
+    assert mask.tolist() == [True] * 10 + [False]
+    assert report['max_coherent_elongation'] == 1.32
+    assert report['elongation_cap_raised_to'] == pytest.approx(1.40)
+    assert report['best_coherent_elongation'] == pytest.approx(1.35)
+    warning = [r for r in caplog.records if r.levelname == 'WARNING']
+    assert len(warning) == 1 and 'relevé de 1.320 à 1.400' in warning[0].getMessage()
+    assert 'cause non déterminée' in warning[0].getMessage()
+    assert 'pose-11.fits ; allongement cohérent=1.450, plafond=1.400' in caplog.text
 
 
 @pytest.mark.parametrize('ceiling', [1, 0.5, -1, float('nan'), float('inf')])

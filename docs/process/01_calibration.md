@@ -131,7 +131,12 @@ rééchantillonnage :
 3. profils stellaires mesurés dans les pixels : étalement et allongement communs
    à beaucoup d’étoiles, comparés aux autres poses ; s’y ajoute une limite
    absolue d’allongement dans une même direction, qui écarte les poses
-   traînées même quand toute la série l’est.
+   traînées même quand beaucoup le sont. Si toutes les poses encore retenues
+   dont cet allongement est mesurable la dépassent, la limite est relevée au
+   plus petit allongement mesuré parmi elles, plus 0,05, avec un
+   avertissement, pour ne pas vider la sélection. Ce repli ne détermine pas la
+   cause de l’allongement (instrument, atmosphère ou suivi) ; l’image empilée
+   peut rester allongée.
 
 Les poses rejetées restent sur le disque. Les meilleures poses retenues reçoivent
 un poids plus élevé, réalisé par des répétitions au moment de l’empilement ; ces
