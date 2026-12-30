@@ -119,6 +119,37 @@ def test_blackpoint_is_first_positive_rgb_value() -> None:
         assert bp == 0
 
 
+@pytest.mark.parametrize("device", ["numpy", "torch-cpu", "torch-cuda"])
+def test_blackpoint_never_exceeds_one_by_float32_rounding(device: str) -> None:
+    """Aucun dépassement de 1 par arrondi float32 ; une entrée > 1 n'est pas bornée.
+
+    Avec 1 - BP calculé en float64 et un numérateur float32, x = 1 donnait
+    1 + 1 ulp pour une partie des BP : le JPEG d'essai, contrôlé par
+    validate_rgb, échouait alors sur ce seul arrondi.
+    """
+    points = np.random.default_rng(0).uniform(1e-4, 0.2, 2000)
+    data = np.array([1, np.nextafter(np.float32(1), np.float32(0)), 0.5, 1.5],
+                    dtype=np.float32)
+    raw = np.array([(data - float(bp)) / (1 - float(bp)) for bp in points])
+    assert (raw[:, :2] > 1).any()  # le défaut corrigé existe sur ces BP
+    if device == "numpy":
+        xp, convert, values = np, np.asarray, data
+    else:
+        torch = pytest.importorskip("torch")
+        from lib.torch_backend import TorchArrayAPI
+
+        name = device.removeprefix("torch-")
+        if name == "cuda" and not torch.cuda.is_available():
+            pytest.skip("CUDA indisponible")
+        xp = TorchArrayAPI(SimpleNamespace(torch=torch, name=name, device=torch.device(name)))
+        convert, values = (lambda t: t.cpu().numpy()), torch.from_numpy(data).to(name)
+    for bp in points:
+        shifted = convert(linear_blackpoint(values, float(bp), xp=xp))
+        assert shifted.dtype == np.float32
+        assert shifted[:3].max() <= 1
+        assert shifted[3] > 1
+
+
 @pytest.mark.parametrize("target", [0.8, 0.9, 1.0])
 def test_optimizer_completes_dynamic_range(target: float) -> None:
     """RANGE atteint la cible paramétrée sur un fond peu étendu."""

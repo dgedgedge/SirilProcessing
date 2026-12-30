@@ -255,10 +255,22 @@ def ghs_rgb(
 def linear_blackpoint(
     data: np.ndarray, BP: float, *, xp: ModuleType = np
 ) -> np.ndarray:
-    """Reproduit linstretch RGB indépendant : max(0,(x-BP)/(1-BP))."""
+    """Reproduit linstretch RGB indépendant : max(0,(x-BP)/(1-BP)).
+
+    Le dénominateur 1-BP est arrondi dans la précision des pixels, comme le
+    numérateur, qui ne le dépasse donc pas pour x <= 1 : le quotient arrondi
+    reste <= 1 (1 exactement en NumPy ; 1 ou 1 - 1 ulp sur CUDA, où la
+    division par un scalaire passe par son inverse). Calculé en float64 puis
+    divisé en float32, il rendait 1 + 1 ulp près du blanc pour une partie des
+    BP, refusé ensuite par validate_rgb. Une entrée au-dessus de 1 n'est pas
+    bornée. Aucun tableau supplémentaire.
+    """
     if not np.isfinite(BP) or not 0 <= BP < 1:
         raise ValueError("Point noir hors de [0,1[")
-    return xp.maximum(0, (data - BP) / (1 - BP))
+    single = str(getattr(data, "dtype", "")).endswith("float32")
+    precision = np.float32 if single else np.float64
+    point = precision(BP)
+    return xp.maximum(0, (data - float(point)) / float(precision(1) - point))
 
 
 def render_chroma(

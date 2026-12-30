@@ -67,7 +67,13 @@ optimisations séparées ni d'un écrêtage RGB final.
 
 Le point noir reproduit `max(0,(x-BP)/(1-BP))` **par canal**, conformément au
 `linstretch -BP=... -clipmode=rgbblend` effectivement observé. Il n'est pas
-appliqué comme un changement de luminance liée.
+appliqué comme un changement de luminance liée. Pour x ≤ 1, le résultat exact
+ne dépasse pas 1. En float32, `1-BP` est arrondi dans la précision des pixels,
+comme le numérateur : le quotient arrondi reste alors au plus égal à 1. Un
+dénominateur calculé en float64 rendait 1 + 1 ulp près du blanc pour une
+partie des BP, et le contrôle de [0, 1] refusait l'essai intermédiaire, par
+exemple à l'écriture de son JPEG de diagnostic. Une entrée au-dessus de 1
+n'est pas bornée et reste refusée par ce contrôle.
 
 Les vecteurs [`auto_ghs_siril_1_4_4.json`](../../../tests/data/auto_ghs_siril_1_4_4.json)
 proviennent de cinq exécutions GHS avec SP, LP, HP, D et B variés, plus le point
