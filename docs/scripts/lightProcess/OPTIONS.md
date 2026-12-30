@@ -15,7 +15,7 @@
 | Exécution | `--siril-path`, `--siril-mode`, `--dry-run`, `--log-level` |
 | Alignement | `--align-transform`, `--stack-platesolve` / `--no-stack-platesolve` |
 | Sélection | `--fwhm-filter`, `--max-fwhm`, `--fwhm-reject-percent`, `--roundness-filter`, `--nbstars-filter` |
-| Profils stellaires | `--stellar-profile-filter`, `--no-stellar-profile-filter`, `--stellar-profile-sigma` |
+| Profils stellaires | `--stellar-profile-filter`, `--no-stellar-profile-filter`, `--stellar-profile-sigma`, `--stellar-profile-max-elongation` |
 | Pondération | `--no-fwhm-weighted`, `--no-roundness-weighted` et maxima de répétitions associés |
 | Empilement | `--stack-method`, `--rejection-method`, `--rejection-param1`, `--rejection-param2` |
 | Drizzle | `--drizzle`, `--drizzle-scale`, `--drizzle-pixfrac`, `--drizzle-kernel` |

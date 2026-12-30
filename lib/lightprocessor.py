@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import logging
 import math
 import os
@@ -166,6 +167,34 @@ class LightProcessor(ParameterizedComponent):
         set_aside = max((directory.stat().st_ctime for directory in set_aside_dirs),
                         default=0.0)
         return latest_input > stack_time or set_aside > stack_time
+
+    @staticmethod
+    def _stack_inputs_path(combined_output: Path) -> Path:
+        """Liste des poses empilées, écrite à côté du stack après sa réussite."""
+        return combined_output.with_suffix(".inputs.json")
+
+    @classmethod
+    def _stack_inputs_match(cls, combined_output: Path, inputs: Sequence[Path]) -> bool:
+        """Le stack existant a-t-il été produit à partir exactement de ces poses ?
+
+        Les dates seules ne suffisent pas : une relance qui ne retrouve qu'une
+        partie des poses ne rend aucun dossier plus récent. Sans liste, cas des
+        stacks antérieurs, le stack est reconstruit.
+        """
+        try:
+            recorded = json.loads(cls._stack_inputs_path(combined_output).read_text())
+        except (OSError, ValueError):
+            return False
+        return recorded == sorted(str(Path(path).absolute()) for path in inputs)
+
+    @classmethod
+    def _write_stack_inputs(cls, combined_output: Path, inputs: Sequence[Path]) -> None:
+        """Enregistre les poses d'un stack réussi, de façon atomique."""
+        path = cls._stack_inputs_path(combined_output)
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(
+            sorted(str(Path(item).absolute()) for item in inputs), indent=1) + "\n")
+        temporary.replace(path)
 
     @classmethod
     def process_target(
@@ -387,18 +416,25 @@ class LightProcessor(ParameterizedComponent):
                 ).rglob(f"*_calibrated{SequenceCalibrationProcessor.OBSOLETE_SUFFIX}*")
                 if directory.is_dir()
             ]
-            if (
+            reusable = (
                 not args.force_stacking
                 and existing
                 and cache_matches(existing, stack_params)
                 and not cls._should_rebuild_stack(existing, calibrated_dirs, set_aside_dirs)
-            ):
+            )
+            if reusable and not cls._stack_inputs_match(existing, session_outputs):
+                logging.info(
+                    "Reconstruction du stack : poses différentes de celles du stack existant")
+                reusable = False
+            if reusable:
                 log_section(f"Réutilisation du stack existant : {root.name}")
                 logging.info("Stack final déjà à jour pour %s : %s", root.name, existing)
                 result.output_image = existing
                 return result
 
             stack_report: dict[str, object] = {}
+            for candidate in candidates:
+                cls._stack_inputs_path(candidate).unlink(missing_ok=True)
             report = SessionStackingProcessor().post_process(
                 input_path=session_outputs[0],
                 output_path=stack_output_dir / f"{stack_name}_combined.fits",
@@ -415,6 +451,8 @@ class LightProcessor(ParameterizedComponent):
             output_image = report.get("output_image")
             if isinstance(output_image, str) and Path(output_image).is_file():
                 result.output_image = Path(output_image)
+                if Path(output_image) in candidates:
+                    cls._write_stack_inputs(Path(output_image), session_outputs)
                 logging.info("Sortie combinée créée pour la session %s : %s", root, output_image)
             else:
                 logging.error("Échec de la sortie combinée pour la session %s", root)
@@ -1546,15 +1584,22 @@ class LightProcessor(ParameterizedComponent):
         )
         sources_match = SequenceCalibrationProcessor.sources_match(
             calibrated_output_dir, sources)
+        # Une calibration interrompue laisse moins de FITS que de lights : elle
+        # n'est pas réutilisée partiellement.
+        complete_output = len(existing_outputs) == len(light_infos)
         if existing_output and not flat_cache_matches:
             logging.info("Recalibration nécessaire : changement du mode d'utilisation des flats")
         elif existing_output and not sources_match:
             logging.info(
                 "Recalibration nécessaire : darks ou flats différents de la calibration "
                 "précédente, ou non enregistrés")
+        elif existing_output and not complete_output:
+            logging.info(
+                "Recalibration nécessaire : %d FITS calibrés pour %d lights",
+                len(existing_outputs), len(light_infos))
         if (
             existing_output and not self.force_reprocess and not needs_native_cfa
-            and flat_cache_matches and sources_match
+            and flat_cache_matches and sources_match and complete_output
         ):
             logging.info(
                 "%s=== Réutilisation des lights déjà calibrées : groupe %s ===",
@@ -1568,8 +1613,8 @@ class LightProcessor(ParameterizedComponent):
                     sequence_name, calibrated_output_dir
                 )
             logging.info("Résultats calibrés disponibles : %s", calibrated_output_dir)
-            # Enregistrer le fichier existant dans la liste des sorties
-            self.output_files.append(existing_output)
+            # Toutes les poses calibrées rejoignent le stack, comme après calibration.
+            self.output_files.extend(existing_outputs)
             self.session_stats["kept_for_stacking"] += len(light_infos)
             return True
 

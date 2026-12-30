@@ -132,7 +132,7 @@ flowchart TD
         DARK_FOUND -->|"Oui : groupe entier<br/>ou sous-groupes _D1, _D2…"| FLAT_SELECTION
         DARK_MODE -->|Non| FLAT_SELECTION["Sélectionner les flats compatibles<br/>sous-session, panneau puis racine<br/>Garder la durée de pose majoritaire"]
         FLAT_SELECTION --> FLAT_MASTER["Darks activés : chercher le dark des flats<br/>depuis leur niveau, sinon un master bias"]
-        FLAT_MASTER --> CALIBRATED_CACHE{"Calibrations exportées réutilisables ?<br/>même empreinte des sources,<br/>sans --force, CFA adapté"}
+        FLAT_MASTER --> CALIBRATED_CACHE{"Calibrations exportées réutilisables ?<br/>même empreinte des sources,<br/>une par light, sans --force, CFA adapté"}
         CALIBRATED_CACHE -->|Non| PREPARE_LIGHTS["Préparer la séquence de lights"]
         CALIBRATED_CACHE -->|Oui| REUSE_GROUP["Réutiliser les calibrations<br/>et leur séquence"]
         REUSE_GROUP --> NEXT

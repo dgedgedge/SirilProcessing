@@ -74,9 +74,11 @@ def test_low_signal_and_saturation_are_inconclusive(tmp_path):
 
 
 def measured_frame(r80=4, elongation=1.1, sectors=3):
+    """Pose mesurée dont l'ellipticité e1 correspond à son rapport d'axes."""
+    e1 = (elongation**2 - 1) / (elongation**2 + 1)
     return dict(status='measured', group=[1000, 1000, None, None, 1, 1, 3.76, 555., None],
-                r80=r80, elongation=elongation, e1=.5, e2=0,
-                stars=[dict(r80=r80, elongation=elongation, e1=.5, e2=0, sector=n%sectors)
+                r80=r80, elongation=elongation, e1=e1, e2=0,
+                stars=[dict(r80=r80, elongation=elongation, e1=e1, e2=0, sector=n%sectors)
                        for n in range(30)])
 
 
@@ -85,9 +87,49 @@ def test_spatial_consensus_and_direction_prevent_isolated_rejections():
     localized = measured_frame(r80=10, sectors=1)
     directions = measured_frame(elongation=2)
     for n, star in enumerate(directions['stars']):
-        star['e1'], star['e2'] = np.cos(n*2*np.pi/30), np.sin(n*2*np.pi/30)
+        star['e1'], star['e2'] = .6*np.cos(n*2*np.pi/30), .6*np.sin(n*2*np.pi/30)
+    # Comme measure_stellar_profiles : ellipticité de la pose = médiane des étoiles.
+    directions['e1'] = float(np.median([star['e1'] for star in directions['stars']]))
+    directions['e2'] = float(np.median([star['e2'] for star in directions['stars']]))
     classify_stellar_profiles(baseline+[localized, directions], {})
     assert localized['status'] == directions['status'] == 'accepted'
+
+
+def test_coherent_elongation_cap_rejects_uniformly_trailed_series():
+    """Une série entièrement traînée passe la limite relative, pas le plafond absolu.
+
+    Les étoiles alignées d'allongement 1,5 donnent e1 = (1,5² − 1)/(1,5² + 1) ;
+    dispersées, leur ellipticité médiane s'annule et la pose reste acceptée.
+    """
+    e = (1.5**2 - 1) / (1.5**2 + 1)
+    trailed = []
+    for _ in range(10):
+        frame = measured_frame(elongation=1.5)
+        frame['e1'] = e
+        for star in frame['stars']:
+            star['e1'] = e
+        trailed.append(frame)
+    small = [deepcopy(trailed[0]) for _ in range(3)]
+    for frame in small:
+        frame['group'][7] = 1100  # groupe trop petit : pas de référence relative
+    scattered = measured_frame(elongation=1.5)
+    scattered['e1'], scattered['e2'] = 0., 0.
+    frames = deepcopy(trailed + small + [scattered])
+    classify_stellar_profiles(frames, {})
+    assert all(frame['reasons'] == ['elongation_cap'] for frame in frames[:-1])
+    assert frames[0]['coherent_elongation'] == pytest.approx(1.5)
+    assert all(frame['status'] == 'rejected' for frame in frames[:-1])
+    assert frames[-1]['coherent_elongation'] == pytest.approx(1)
+    for ceiling in (0, 1.6):
+        frames = deepcopy(trailed)
+        classify_stellar_profiles(frames, {'stellar_profile_max_elongation': ceiling})
+        assert all(frame['status'] == 'accepted' for frame in frames)
+
+
+@pytest.mark.parametrize('ceiling', [1, 0.5, -1, float('nan'), float('inf')])
+def test_invalid_elongation_cap_is_rejected(ceiling):
+    with pytest.raises(ValueError, match='stellar_profile_max_elongation'):
+        classify_stellar_profiles([], {'stellar_profile_max_elongation': ceiling})
 
 
 def test_reference_accepts_plate_solved_focal_variations_but_separates_sampling():
@@ -190,9 +232,10 @@ def test_pixel_filter_excludes_defects_before_stacking(
     assert seq.path.read_bytes() == original
     report = json.loads((tmp_path/'03_quality/stellar_profiles.json').read_text())
     assert report['rejected'] == 2 and report['remaining'] == 10
-    assert report['frames'][1]['reasons'] == ['r80', 'elongation']
+    assert report['frames'][1]['reasons'] == ['r80', 'elongation', 'elongation_cap']
     assert 'étalement R80 : 2 image(s) retirée(s)' in caplog.text
     assert 'allongement cohérent : 0 image(s) retirée(s)' in caplog.text
+    assert 'allongement au-delà du plafond : 0 image(s) retirée(s)' in caplog.text
     rejections = [record for record in caplog.records
                   if record.getMessage().startswith('Rejet profils stellaires')]
     assert len(rejections) == 2

@@ -129,7 +129,9 @@ rééchantillonnage :
    en pixels), rondeur et nombre d’étoiles, comparés aux autres
    poses de la séquence ;
 3. profils stellaires mesurés dans les pixels : étalement et allongement communs
-   à beaucoup d’étoiles.
+   à beaucoup d’étoiles, comparés aux autres poses ; s’y ajoute une limite
+   absolue d’allongement dans une même direction, qui écarte les poses
+   traînées même quand toute la série l’est.
 
 Les poses rejetées restent sur le disque. Les meilleures poses retenues reçoivent
 un poids plus élevé, réalisé par des répétitions au moment de l’empilement ; ces
@@ -200,7 +202,11 @@ Références : [alignement et empilement](../scripts/lightProcess/treatments/STA
   sélection, sauf avec un profil à extraction R/GB (voir plus haut).
 - **Aucune pose admissible ou alignement impossible** : l’étape échoue, sans
   produire de stack.
-- **Relance** : les calibrations et un stack compatible sont réutilisés ; voir les
+- **Relance** : un groupe déjà calibré n’est réutilisé que s’il compte un FITS
+  calibré par light, sinon il est recalibré ; toutes ses poses calibrées
+  rejoignent alors le stack. Un stack compatible n’est réutilisé que s’il a été
+  produit à partir exactement des mêmes poses, dont la liste est enregistrée
+  après chaque stack réussi ; sans cette liste, il est reconstruit. Voir les
   [règles de reprise](../scripts/lightProcess/treatments/OUTPUTS.md#réutilisation-et-relance).
 
 Les [schémas détaillés](../scripts/lightProcess/treatments/README.md) montrent

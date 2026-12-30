@@ -461,6 +461,28 @@ def test_shared_profile_limits_precede_frame_tables_for_new_and_old_reports() ->
     assert 'référence des seuils :' not in html
 
 
+def test_coherent_elongation_cap_is_shown_with_its_reason() -> None:
+    """Le plafond, l'allongement cohérent par pose et son motif sont lisibles."""
+    frames = [{'source': 'trail.fits', 'status': 'rejected', 'reasons': ['elongation_cap'],
+               'coherent_elongation': 1.4123}]
+    html = ProcessingHtmlReport._stellar_selection_view(
+        {'frames': frames, 'max_coherent_elongation': 1.32})
+    assert 'Plafond d’allongement cohérent : 1.32.' in html
+    assert '<th>Allongement cohérent</th>' in html
+    assert 'Plafond d’allongement cohérent dépassé' in html and 'elongation_cap' not in html
+    assert '<td>1.41</td>' in html
+    for disabled in (None, 0):  # le producteur écrit None pour un plafond à 0
+        html = ProcessingHtmlReport._stellar_selection_view(
+            {'frames': frames, 'max_coherent_elongation': disabled})
+        assert 'Plafond d’allongement cohérent : désactivé.' in html
+    assert 'Plafond d’allongement' not in ProcessingHtmlReport._stellar_selection_view({'frames': []})
+    decisions = [{'source': 'trail.fits', 'status': 'rejected', 'checks': [],
+                  'profile': {'status': 'rejected', 'coherent_elongation': 1.4123}}]
+    html = ProcessingHtmlReport._decision_trace_view(decisions, [])
+    assert '>Allongement cohérent</span></span></th>' in html
+    assert '<td>1.41</td>' in html.replace(' class="criteria-group-start"', '')
+
+
 def test_pose_basename_links_preserve_sessions_and_rebase_moved_results(results: Path) -> None:
     """Les poses homonymes gardent leur session et les liens restent déplaçables."""
     calibration = results / '01_calibration'

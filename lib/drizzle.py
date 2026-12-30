@@ -748,7 +748,8 @@ def run_stack(
         profile_steps: list[JSONReport] = []
         profile_survivors = after_quality
         profile_reasons_seen: set[int] = set()
-        for criterion, label in [('r80', 'Étalement R80'), ('elongation', 'Allongement cohérent')]:
+        for criterion, label in [('r80', 'Étalement R80'), ('elongation', 'Allongement cohérent'),
+                                 ('elongation_cap', 'Allongement au-delà du plafond')]:
             rejected_indices = {
                 int(frame['sequence_index']) for frame in stellar_report.get('frames', [])
                 if criterion in frame.get('reasons', [])

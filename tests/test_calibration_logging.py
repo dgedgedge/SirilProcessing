@@ -148,6 +148,8 @@ def test_calibration_reuse_does_not_announce_new_processing(
     """Une relance indique les sorties réutilisées sans annoncer un nouveau flat."""
     processor, run_script = calibration
     assert processor.process_session({"drizzle": "off"})
+    calibrated = sorted(processor.output_files)
+    assert len(calibrated) == 2
     run_script.reset_mock()
     processor.dry_run = dry_run
     caplog.clear()
@@ -158,6 +160,25 @@ def test_calibration_reuse_does_not_announce_new_processing(
     assert "=== Création du master flat" not in caplog.text
     assert "=== Calibration des lights" not in caplog.text
     assert ("[DRY-RUN] === Réutilisation" in caplog.text) == dry_run
+    # Toutes les poses calibrées rejoignent le stack, pas seulement la première.
+    assert sorted(processor.output_files[2:]) == calibrated
+
+
+def test_partial_calibration_is_not_reused(
+    calibration: tuple[LightProcessor, Mock], caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un dossier calibré incomplet est recalibré au lieu d'être réutilisé en partie."""
+    processor, run_script = calibration
+    assert processor.process_session({"drizzle": "off"})
+    calibrated = sorted(processor.output_files)
+    calibrated[-1].unlink()
+    run_script.reset_mock()
+    caplog.clear()
+    caplog.set_level(logging.INFO)
+    processor.process_session({"drizzle": "off"})
+    assert "Recalibration nécessaire : 1 FITS calibrés pour 2 lights" in caplog.text
+    assert "=== Réutilisation des lights déjà calibrées" not in caplog.text
+    run_script.assert_called()
 
 
 def test_dry_run_keeps_api_call_details_in_debug(

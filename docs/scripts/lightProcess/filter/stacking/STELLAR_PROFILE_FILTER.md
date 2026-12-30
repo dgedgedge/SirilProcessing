@@ -112,14 +112,38 @@ Cette direction provient des médianes de `e1` et `e2`.
 
 Les marges de 25 % et le rapport minimal de 1,5 empêchent une dispersion quasi
 nulle de rendre la sélection excessivement sensible. Une étoile double isolée
-ne suffit pas à rejeter une pose. Un même défaut peut satisfaire les deux
-critères ; les logs comptent le retrait une seule fois, R80 d’abord.
+ne suffit pas à rejeter une pose.
+
+Ces deux seuils sont relatifs à la série : une série entièrement traînée les
+passe. Un **plafond absolu d’allongement cohérent** s’y ajoute. Il porte sur
+l’ellipticité médiane de la pose, `e = (e1, e2)` médians, dont le rapport des
+axes vaut :
+
+```text
+allongement cohérent = √((1 + |e|) / (1 − |e|))
+pose rejetée si allongement cohérent > 1,32
+```
+
+Des étoiles allongées dans des directions dispersées, comme avec des
+aberrations de champ, donnent une ellipticité médiane faible : elles ne
+dépassent pas le plafond. Une traînée ou un bougé, qui allongent toutes les
+étoiles dans le même sens, le dépassent. Ce plafond s’applique aussi aux poses
+d’un groupe trop petit pour avoir une référence. Sans dimension, il ne dépend
+ni de la focale ni de l’échantillonnage. La valeur 1,32 correspond à une
+rondeur de 0,65 mesurée indépendamment par les moments d’ordre deux du cœur
+des étoiles (pixels au-dessus de 20 % du pic). Sous cette rondeur, les étoiles
+sont visiblement allongées. C’est un choix d’étalonnage sur des poses réelles,
+non une valeur prescrite par la littérature.
+
+Un même défaut peut satisfaire plusieurs critères ; les logs comptent le
+retrait une seule fois, dans l’ordre R80, allongement cohérent, puis plafond.
 
 | Option | Défaut | Effet |
 |---|---|---|
 | `--stellar-profile-filter` | Activé | Analyse et filtre les profils |
 | `--no-stellar-profile-filter` | — | Désactive la mesure et le rejet |
 | `--stellar-profile-sigma` | `3` | Coefficient robuste, fini et strictement positif |
+| `--stellar-profile-max-elongation` | `1.32` | Plafond absolu de l’allongement cohérent ; 0 le désactive, sinon il doit dépasser 1 |
 
 Une erreur de lecture, un manque d’étoiles ou de poses de référence est
 **non concluant** : ce contrôle ne rejette pas la pose sur cette seule base.
@@ -146,8 +170,12 @@ faux positifs n’est pas mesuré.
 ## Limites
 
 La référence suppose une majorité de poses acceptables à échantillonnage
-comparable. Une série uniformément mauvaise peut passer ; le plafond
-`--max-fwhm` reste disponible pour imposer une limite externe. Les champs denses,
+comparable. Une série uniformément floue peut passer ; le plafond
+`--max-fwhm` reste disponible pour imposer une limite externe. Une série
+uniformément traînée est écartée par le plafond d’allongement cohérent ; si
+toutes les poses d’une partie le dépassent, la partie n’a plus de pose
+retenue. La correspondance entre ce plafond et la rondeur par moments n’a été
+établie que sur une seule série d’acquisitions. Les champs denses,
 nébulosités, ailes très faibles, saturation non identifiée et profils dépassant
 l’ouverture peuvent rendre les mesures non concluantes ou les biaiser.
 Le R80 peut manquer une composante secondaire peu lumineuse ; les moments

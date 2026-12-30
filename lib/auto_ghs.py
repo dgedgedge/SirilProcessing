@@ -270,6 +270,8 @@ def linear_blackpoint(
     single = str(getattr(data, "dtype", "")).endswith("float32")
     precision = np.float32 if single else np.float64
     point = precision(BP)
+    if point >= 1:
+        raise ValueError("Point noir trop proche de 1 pour la précision des pixels")
     return xp.maximum(0, (data - float(point)) / float(precision(1) - point))
 
 

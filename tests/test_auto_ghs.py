@@ -1020,3 +1020,11 @@ def test_float32_transfer_follows_float64_reference(parameters: dict[str, float]
     values = np.linspace(0, 1, 400001, dtype=np.float32)
     reference = ghs_transfer(values.astype(np.float64), **parameters)
     np.testing.assert_allclose(ghs_transfer(values, **parameters), reference, rtol=0, atol=2e-6)
+
+
+def test_blackpoint_rounded_to_one_is_refused() -> None:
+    """Un BP < 1 arrondi à 1 en float32 annulerait le dénominateur : refusé."""
+    data = np.full(4, 0.5, dtype=np.float32)
+    with pytest.raises(ValueError, match="trop proche de 1"):
+        linear_blackpoint(data, 1 - 2**-26)
+    assert linear_blackpoint(data.astype(np.float64), 1 - 2**-26).max() == 0
