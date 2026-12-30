@@ -48,10 +48,14 @@ une géométrie invalide reste bloquante.
 <a id="metadata-check"></a>
 
 `GeometryQualityProcessor` exige aussi que le moteur conserve `ROWORDER`
-(orientation), `BUNIT`, `BAYERPAT`, les clés WCS (`CTYPE`, `CRPIX`, `CRVAL`,
-`CDELT`, `CD`, `PC`, `PV`, `PS`, `RADESYS`, `EQUINOX`, coefficients SIP `A_`,
-`B_`, `AP_`, `BP_`), prises dans les deux en-têtes : une clé retirée ou
-ajoutée par le moteur est un rejet. Les extensions FITS sont comparées à
+(orientation), `BUNIT`, `BAYERPAT` et les clés WCS suivantes, sous leurs
+formes exactes du standard, repère alternatif compris : `CTYPEi`, `CRPIXi`,
+`CRVALi`, `CDELTi`, `CUNITi`, `CROTAi`, `CDi_j`, `PCi_j`, `PVi_m`, `PSi_m`,
+`WCSAXES`, `LONPOLE`, `LATPOLE`, `RADESYS` (et l'ancien `RADECSYS`), `EQUINOX`
+et les coefficients SIP (`A_`, `B_`, `AP_`, `BP_` suivis de `ORDER`, `DMAX` ou
+`p_q`). Ces clés sont prises dans les deux en-têtes : une de ces clés retirée ou
+ajoutée par le moteur est un rejet, une clé ajoutée hors de cette liste
+(`PSF…`, `CDATE`) ne l'est pas. Les extensions FITS sont comparées à
 l'identique, en nombre, en-têtes et données. Dans l'en-tête principal, les
 textes sont comparés à l'identique. Si les deux
 en-têtes sont en ICRS, `EQUINOX`, qui ne s'y applique pas, est retiré de la

@@ -130,8 +130,10 @@ publiée si le candidat est retenu
 En mode fiable, le mode par défaut, le contrôle vérifie aussi que le moteur
 conserve l'orientation de l'image, ses unités, son WCS (World Coordinate
 System : les métadonnées qui relient chaque pixel à sa position dans le ciel)
-et les extensions du fichier FITS. Un écart d'arrondi sur une valeur numérique
-est toléré ; toute autre modification bloque le candidat
+et les extensions du fichier FITS. Il porte sur une liste précise de clés : un
+écart d'arrondi sur une de leurs valeurs numériques est toléré, toute autre
+modification, suppression ou ajout d'une de ces clés bloque le candidat ; une
+clé ajoutée hors de cette liste ne le bloque pas
 ([contrôle des métadonnées](../scripts/postProcess/quality-processors.md#metadata-check)).
 
 Les mesures portent sur la finesse et la rondeur des étoiles, les étoiles

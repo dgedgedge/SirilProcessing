@@ -12,6 +12,7 @@ import copy
 import hashlib
 import logging
 import math
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -677,29 +678,9 @@ class QualityReference:
         before, after = fits.getheader(source), fits.getheader(candidate)
         keys = {"ROWORDER", "BUNIT", "BAYERPAT"}
         # Clés des deux en-têtes : une clé WCS ajoutée par le moteur (terme SIP,
-        # PV) change aussi la solution astrométrique.
-        keys |= {
-            key
-            for key in (*before, *after)
-            if key.startswith(
-                (
-                    "CTYPE",
-                    "CRPIX",
-                    "CRVAL",
-                    "CDELT",
-                    "CD",
-                    "PC",
-                    "PV",
-                    "PS",
-                    "RADESYS",
-                    "EQUINOX",
-                    "A_",
-                    "B_",
-                    "AP_",
-                    "BP_",
-                )
-            )
-        }
+        # PV) change aussi la solution astrométrique. Motifs exacts du standard,
+        # pour qu'une clé ajoutée hors WCS (PSF*, CDATE…) ne soit pas rejetée.
+        keys |= {key for key in (*before, *after) if WCS_KEY.fullmatch(key)}
         # EQUINOX ne s'applique qu'aux repères FK4/FK5 : en ICRS, Siril peut le
         # retirer sans changer la solution astrométrique.
         if all(
@@ -733,6 +714,15 @@ class QualityReference:
 # reste zéro. Chaque terme ne varie que de 1e-10 de sa propre valeur : pour PC
 # ou CDELT, environ 1e-6 px à 10 000 px du centre de référence.
 WCS_REL_TOL = 1e-10
+# Clés WCS (FITS WCS papiers I et II, convention SIP), lettre de repère
+# alternatif comprise : CTYPEi, CRPIXi, CRVALi, CDELTi, CUNITi, CROTAi, CDi_j,
+# PCi_j, PVi_m, PSi_m, WCSAXES, LONPOLE, LATPOLE, RADESYS (et l'ancien
+# RADECSYS), EQUINOX ; A_, B_, AP_, BP_ suivis de ORDER, DMAX ou p_q.
+WCS_KEY = re.compile(
+    r"(?:(?:CTYPE|CRPIX|CRVAL|CDELT|CUNIT|CROTA)\d+|(?:CD|PC|PV|PS)\d+_\d+"
+    r"|WCSAXES|LONPOLE|LATPOLE|RADESYS|RADECSYS|EQUINOX)[A-Z]?"
+    r"|(?:A|B|AP|BP)_(?:ORDER|DMAX|\d+_\d+)"
+)
 
 
 def _same_header_value(before: object, after: object) -> bool:

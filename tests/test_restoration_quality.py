@@ -379,6 +379,12 @@ def test_metadata_ignores_equinox_only_in_icrs(
         ("A_4_0", 5e-13, True),
         ("PC2_1", None, True),
         ("B_2_0", 1e-6, True),
+        ("CRVAL1A", 10.0, True),
+        ("CUNIT1", "arcsec", True),
+        ("CROTA2", 1.0, True),
+        ("LONPOLE", 0.0, True),
+        ("PSFTYPE", "MOFFAT", False),
+        ("CDATE", "2026-12-29", False),
         ("CTYPE1", "RA---SIN", True),
     ],
 )
@@ -386,7 +392,7 @@ def test_metadata_tolerates_only_rounding_of_numeric_wcs(
     tmp_path: Path, key: str, after_value: float | str | None, rejected: bool,
 ) -> None:
     """Arrondi relatif accepté ; vrai écart, terme nul ou SIP minuscule modifié,
-    clé retirée ou ajoutée, texte changé refusés."""
+    clé WCS retirée ou ajoutée, texte changé refusés ; clé hors WCS ajoutée admise."""
     from astropy.io import fits as _fits
     from lib.restoration_quality import QualityReference
 
