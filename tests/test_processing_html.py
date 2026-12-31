@@ -485,6 +485,14 @@ def test_coherent_elongation_cap_is_shown_with_its_reason() -> None:
         {'frames': frames, 'max_coherent_elongation': 1.32,
          'elongation_cap_raised_to': None, 'best_coherent_elongation': None})
     assert 'relevé' not in html
+    html = ProcessingHtmlReport._stellar_selection_view({'frames': frames, 'elongation_diagnosis': {
+        'cause': 'tracking_ra', 'label': 'suivi en ascension droite : erreur périodique ou guidage',
+        'evidence': {'frames': 7, 'amplitude_variation': 0.74, 'orientation_coherence': 0.99,
+                     'pattern_share': 0.1, 'offset_east': 4.6, 'offset_north': None}}})
+    assert ('Cause probable de l’allongement des 7 pose(s) au-delà du plafond : suivi en '
+            'ascension droite') in html
+    assert 'écart à l’axe AD (°) 4.60' in html and 'écart à l’axe Déc' not in html
+    assert 'Cause probable' not in ProcessingHtmlReport._stellar_selection_view({'frames': frames})
     decisions = [{'source': 'trail.fits', 'status': 'rejected', 'checks': [],
                   'profile': {'status': 'rejected', 'coherent_elongation': 1.4123}}]
     html = ProcessingHtmlReport._decision_trace_view(decisions, [])

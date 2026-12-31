@@ -1666,11 +1666,29 @@ class ProcessingHtmlReport:
                          + escape(ProcessingHtmlReport._quality_value(raised))
                          + ' : même la meilleure pose retenue ('
                          + escape(ProcessingHtmlReport._quality_value(best))
-                         + ') dépassait le plafond. Allongement commun à la série, '
-                         'de cause non déterminée (instrument, atmosphère ou suivi '
-                         'identique sur toutes les poses) : les poses voisines de la '
-                         'meilleure sont conservées et le stack peut rester '
-                         'allongé.</p>')
+                         + ') dépassait le plafond. Allongement commun à la série '
+                         '(instrument, atmosphère ou suivi identique sur toutes les '
+                         'poses ; cause probable ci-dessous si elle est établie) : '
+                         'les poses voisines de la meilleure sont conservées et le '
+                         'stack peut rester allongé.</p>')
+        diagnosis = payload.get('elongation_diagnosis')
+        if isinstance(diagnosis, dict) and isinstance(diagnosis.get('evidence'), dict):
+            evidence = diagnosis['evidence']
+            clues = [('variabilité de l’allongement entre poses', 'amplitude_variation'),
+                     ('cohérence des orientations', 'orientation_coherence'),
+                     ('part du motif dans le champ', 'pattern_share'),
+                     ('écart à l’axe AD (°)', 'offset_east'),
+                     ('écart à l’axe Déc (°)', 'offset_north'),
+                     ('écart au zénith (°)', 'offset_zenith'),
+                     ('hauteur (°)', 'altitude')]
+            listed = '; '.join(label + ' ' + ProcessingHtmlReport._quality_value(evidence[key])
+                               for label, key in clues if evidence.get(key) is not None)
+            parts.append('<p>Cause probable de l’allongement des '
+                         + escape(str(evidence.get('frames', '?')))
+                         + ' pose(s) au-delà du plafond : '
+                         + escape(str(diagnosis.get('label', 'indéterminée')))
+                         + '. Indices : ' + escape(listed or 'aucun') + '. Ce diagnostic est '
+                         'un indice ; il ne change aucune décision.</p>')
         frames = payload.get('frames', [])
         frames = [frame for frame in frames if isinstance(frame, dict)] if isinstance(frames, list) else []
         thresholds_html, group_labels = ProcessingHtmlReport._profile_thresholds(payload.get('references'), frames)

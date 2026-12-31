@@ -134,9 +134,11 @@ rééchantillonnage :
    traînées même quand beaucoup le sont. Si toutes les poses encore retenues
    dont cet allongement est mesurable la dépassent, la limite est relevée au
    plus petit allongement mesuré parmi elles, plus 0,05, avec un
-   avertissement, pour ne pas vider la sélection. Ce repli ne détermine pas la
+   avertissement, pour ne pas vider la sélection. Ce repli ne dépend pas de la
    cause de l’allongement (instrument, atmosphère ou suivi) ; l’image empilée
-   peut rester allongée.
+   peut rester allongée. Un diagnostic propose une cause probable, d’après la
+   variation de l’allongement dans le champ, son orientation par rapport au
+   ciel et sa variabilité d’une pose à l’autre, sans changer la sélection.
 
 Les poses rejetées restent sur le disque. Les meilleures poses retenues reçoivent
 un poids plus élevé, réalisé par des répétitions au moment de l’empilement ; ces

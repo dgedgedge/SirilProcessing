@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
@@ -467,6 +468,33 @@ def classify_stellar_profiles(
     return references
 
 
+def _describe_elongation(frame: JSONReport, path: Path) -> None:
+    """Ajoute orientation, motif dans le champ et axes du ciel d'une pose mesurée.
+
+    Ces indices servent au seul diagnostic de cause ; un en-tête illisible ou
+    sans WCS laisse simplement les axes du ciel absents.
+    """
+    from lib.elongation_diagnosis import field_terms, orientation, sky_axes
+
+    if "e1" not in frame or "e2" not in frame:
+        return
+    frame["orientation"] = orientation(frame["e1"], frame["e2"])
+    try:
+        header = fits.getheader(path)
+    except (OSError, ValueError, fits.VerifyError):
+        return
+    try:
+        width, height = float(header["NAXIS1"]), float(header["NAXIS2"])
+    except (KeyError, TypeError, ValueError, fits.VerifyError):
+        return
+    field = field_terms(frame.get("stars", []), width, height)
+    if field is not None:
+        frame["field"] = field
+    sky = sky_axes(header)
+    if sky is not None:
+        frame["sky"] = sky
+
+
 def filter_stellar_profiles(
     images: Sequence[SequenceImage], mask: np.ndarray, cfg: ConfigMap
 ) -> JSONReport:
@@ -489,6 +517,7 @@ def filter_stellar_profiles(
     JSONReport
         Measurements, thresholds, decisions and aggregate rejection counts.
     """
+    from lib.elongation_diagnosis import diagnose_series
     from lib.stellar_quality import measure_stellar_profiles
 
     before = int(mask.sum())
@@ -528,19 +557,29 @@ def filter_stellar_profiles(
                 "Profils stellaires non mesurés : %s ; %s", image.processing_path, exc
             )
         frame["sequence_index"] = int(index)
+        _describe_elongation(frame, image.processing_path)
         report["frames"].append(frame)
     report["references"] = classify_stellar_profiles(report["frames"], cfg, report)
+    report["elongation_diagnosis"] = diagnose_series(
+        report["frames"], report["max_coherent_elongation"] or 0.0)
+    if report["elongation_diagnosis"] is not None:
+        evidence = report["elongation_diagnosis"]["evidence"]
+        logging.info(
+            "Sélection qualité — cause probable de l’allongement de %d pose(s) : %s",
+            evidence["frames"], report["elongation_diagnosis"]["label"],
+        )
     references = {reference["reference_id"]: reference for reference in report["references"]}
     ceiling = report["elongation_cap_raised_to"] or report["max_coherent_elongation"]
     if report["elongation_cap_raised_to"] is not None:
         logging.warning(
             "Sélection qualité — plafond d’allongement relevé de %.3f à %.3f : la "
-            "meilleure pose retenue atteint %.3f ; allongement commun à la série, "
-            "de cause non déterminée (instrument, atmosphère ou suivi identique "
-            "sur toutes les poses) ; le stack peut rester allongé",
+            "meilleure pose retenue atteint %.3f ; allongement commun à la série "
+            "(instrument, atmosphère ou suivi identique sur toutes les poses), cause "
+            "probable : %s ; le stack peut rester allongé",
             report["max_coherent_elongation"],
             report["elongation_cap_raised_to"],
             report["best_coherent_elongation"],
+            (report["elongation_diagnosis"] or {}).get("label", "indéterminée"),
         )
     for reason, label in [
         ("r80", "étalement R80"),

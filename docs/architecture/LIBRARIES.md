@@ -60,6 +60,7 @@
 | [lightprocessor.py](../../lib/lightprocessor.py) | Découvrir les sessions de lights, grouper les images et orchestrer leur calibration |
 | [light_calibration.py](../../lib/light_calibration.py) | Calibrer une séquence de lights et construire récursivement le master flat associé avec l'interface commune des traitements |
 | [light_stacking.py](../../lib/light_stacking.py) | Empiler les FITS calibrés d'une session avec l'interface commune des traitements |
+| [elongation_diagnosis.py](../../lib/elongation_diagnosis.py) | Proposer une cause probable à l’allongement cohérent des poses (motif dans le champ, orientation par rapport au ciel, variabilité) |
 | [quality_filter.py](../../lib/quality_filter.py) | Centraliser les décisions de sélection, les contrôles d’alignement et les pondérations des poses |
 | [stellar_quality.py](../../lib/stellar_quality.py) | Mesurer la forme et l’étalement des étoiles dans les pixels des images |
 | [drizzle.py](../../lib/drizzle.py) | Évaluer l’intérêt du Drizzle et orchestrer les étapes du stacking |

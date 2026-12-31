@@ -139,8 +139,9 @@ Si toutes les poses encore retenues dont l’allongement cohérent est mesurable
 dépassent le plafond, celui-ci les supprimerait toutes. Leur allongement peut
 venir de l’instrument (capteur incliné, collimation), de l’atmosphère
 (dispersion près de l’horizon) ou d’une traînée de suivi identique sur toutes
-les poses ; le filtre ne distingue pas ces causes, dont le diagnostic reste à
-faire. Le plafond est alors relevé, pour cette sélection seulement, à la
+les poses ; le relèvement ne dépend pas de ces causes, dont le
+[diagnostic](#diagnostic-de-la-cause-de-lallongement) n’est qu’un indice.
+Le plafond est alors relevé, pour cette sélection seulement, à la
 meilleure valeur plus 0,05. La meilleure valeur est le minimum fini des
 allongements cohérents parmi les poses non rejetées par les critères
 relatifs, tous groupes de comparaison confondus. Le plafond relevé s’applique
@@ -154,6 +155,85 @@ plafond, celui-ci s’applique tel quel. La marge de 0,05 est un choix, non un
 
 Un même défaut peut satisfaire plusieurs critères ; les logs comptent le
 retrait une seule fois, dans l’ordre R80, allongement cohérent, puis plafond.
+
+### Diagnostic de la cause de l’allongement
+
+Quand au moins une pose dépasse le plafond initial, le programme propose une
+cause probable, sans changer aucune décision. Il s’appuie sur trois
+signatures, calculées sur les étoiles déjà mesurées et sur l’en-tête FITS :
+
+- **motif dans le champ** : l’ellipticité complexe des étoiles est ajustée
+  par moindres carrés selon `e = a + b r² e^{2iφ}`, où `r` est la distance
+  au centre divisée par la demi-diagonale de l’image et `φ` l’angle de la
+  position depuis l’axe x. `a` et `b` sont complexes : `a` est commun à tout
+  le champ ; seule la partie réelle de `b` est conservée (positive : motif
+  radial, négative : tangentiel). La dispersion des médianes des neuf
+  secteurs demande au moins 12 étoiles et trois secteurs d’au moins trois
+  étoiles. Les médianes sectorielles sont prises composante par composante.
+  La variance sectorielle est la moyenne des distances complexes au carré
+  de ces médianes à leur moyenne. On lui soustrait un terme de bruit, on
+  borne le résultat à 0, puis sa racine carrée donne la dispersion. Ce terme
+  vaut le carré de 1,4826 fois la médiane des distances
+  des ellipticités à leur médiane, divisé par N/S, où N compte toutes les
+  étoiles mesurées et S les secteurs retenus. La part du motif vaut
+  dispersion / (|a| + dispersion). Un mouvement (suivi, bougé) ou
+  l’atmosphère allongent les étoiles de la même façon partout ; une
+  aberration optique (collimation, inclinaison, courbure de champ) varie
+  d’une région à l’autre ;
+- **orientation par rapport au ciel**, si l’en-tête porte un WCS céleste
+  (World Coordinate System, les métadonnées qui relient les pixels aux
+  coordonnées du ciel) : écart du grand axe aux directions est-ouest (axe de
+  l’ascension droite, AD) et nord-sud (axe de la déclinaison, Déc) au centre
+  de la pose. Avec la latitude (`SITELAT`), la longitude (`SITELONG`) du lieu
+  et la date de la pose (`DATE-OBS`), le programme mesure aussi l’écart à la
+  direction du zénith, le point du ciel à la verticale de l’observateur, et
+  la hauteur de la cible au-dessus de l’horizon, en degrés. L’angle
+  parallactique situe cette verticale par rapport au nord céleste ; il se
+  calcule à partir du temps sidéral, l’angle de rotation de la Terre par
+  rapport aux étoiles, obtenu ici sans table externe ;
+- **variabilité entre poses** : coefficient de variation de
+  (allongement cohérent − 1) sur toutes les poses mesurées, et cohérence des
+  orientations des poses au-delà du plafond (0 dispersées, 1 identiques).
+
+Les critères portent sur les poses dont l’allongement cohérent est fini et
+l’orientation mesurée. La variabilité est l’écart type de
+(allongement cohérent − 1) divisé par sa moyenne, sur toutes ces poses. Les
+autres indices ne portent que sur celles au-delà du plafond initial : la part
+du motif est la médiane sur les poses dont le motif est disponible ; la
+cohérence est le module de la moyenne de `e^{2iθ}`, où `θ` est l’orientation
+du grand axe de chaque pose ; chaque écart à un axe du ciel est la médiane,
+modulo 180°, des écarts des poses qui disposent de cet axe. Un axe
+indisponible ne satisfait pas le critère d’alignement ; « à moins de 20° »
+signifie un écart inférieur ou égal à 20°.
+
+| Cause proposée | Condition, dans cet ordre |
+|---|---|
+| Optique | Part médiane du motif > 0,5 |
+| Poses isolées (bougé, rafale, incident ponctuel) | Une seule pose au-delà du plafond initial, ou plusieurs représentant au plus 10 % des poses mesurées |
+| Indéterminée | Cohérence des orientations < 0,8 |
+| Dispersion atmosphérique | À moins de 20° du zénith, mais pas des axes AD ou Déc |
+| Suivi en ascension droite | À moins de 20° de l’axe AD, variabilité ≥ 0,3 |
+| Suivi en déclinaison | À moins de 20° de l’axe Déc, variabilité ≥ 0,3 |
+| Suivi (direction constante) | Variabilité ≥ 0,5 |
+| Défaut fixe uniforme (astigmatisme, inclinaison, collimation) | Variabilité < 0,3 |
+| Indéterminée | Autres cas |
+
+Le journal donne la cause en INFO, et dans l’avertissement d’un plafond
+relevé ; le rapport HTML l’affiche avec ses indices, et le rapport JSON garde
+pour chaque pose son orientation, son motif (`field`) et ses axes du ciel
+(`sky`). Ces seuils sont provisoires, choisis au vu de huit séries réelles,
+dont trois seulement ont des poses au-delà du plafond ; les causes optique,
+dispersion, déclinaison et défaut fixe ne sont vérifiées que sur des séries
+synthétiques. Sans WCS dans l’en-tête des poses
+calibrées, l’orientation par rapport au ciel manque et seules la variabilité
+et le motif jouent. Un astigmatisme centré, uniforme dans le champ et stable,
+est classé « défaut fixe » ; une traînée de suivi régulière d’une pose à
+l’autre peut l’être aussi. Le décalage chromatique propre à la dispersion
+atmosphérique (rouge et bleu séparés verticalement) n’est pas mesuré. La
+hauteur de la cible est seulement rapportée : aucun seuil de hauteur ne
+conditionne la dispersion atmosphérique, qui peut donc être proposée même
+pour une cible haute. Un alignement sur le zénith n’en est pas une preuve
+physique.
 
 | Option | Défaut | Effet |
 |---|---|---|
@@ -192,9 +272,9 @@ comparable. Une série uniformément floue peut passer ; le plafond
 uniformément traînée n’est écartée par le plafond d’allongement cohérent que
 si au moins une pose encore retenue passe sous ce plafond ; sinon le plafond
 est relevé et seules les poses dépassant la meilleure de plus de 0,05 sont
-écartées. Le
-plafond ne distingue pas la cause d’un allongement commun (suivi, optique ou
-atmosphère). La correspondance entre ce plafond et la rondeur par moments n’a été
+écartées. Le plafond ne distingue pas la cause d’un allongement commun
+(suivi, optique ou atmosphère) ; le diagnostic n’en propose qu’une cause
+probable. La correspondance entre ce plafond et la rondeur par moments n’a été
 établie que sur une seule série d’acquisitions. Les champs denses,
 nébulosités, ailes très faibles, saturation non identifiée et profils dépassant
 l’ouverture peuvent rendre les mesures non concluantes ou les biaiser.

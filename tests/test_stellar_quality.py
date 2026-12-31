@@ -191,7 +191,8 @@ def test_filter_reports_and_logs_a_raised_elongation_cap(
     assert report['best_coherent_elongation'] == pytest.approx(1.35)
     warning = [r for r in caplog.records if r.levelname == 'WARNING']
     assert len(warning) == 1 and 'relevé de 1.320 à 1.400' in warning[0].getMessage()
-    assert 'cause non déterminée' in warning[0].getMessage()
+    assert 'cause probable : ' in warning[0].getMessage()
+    assert report['elongation_diagnosis']['cause'] == 'fixed'
     assert 'pose-11.fits ; allongement cohérent=1.450, plafond=1.400' in caplog.text
 
 
