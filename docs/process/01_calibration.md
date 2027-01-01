@@ -134,7 +134,13 @@ rééchantillonnage :
    traînées même quand beaucoup le sont. Si toutes les poses encore retenues
    dont cet allongement est mesurable la dépassent, la limite est relevée au
    plus petit allongement mesuré parmi elles, plus 0,05, avec un
-   avertissement, pour ne pas vider la sélection. Ce repli ne dépend pas de la
+   avertissement, pour ne pas vider la sélection. Dans ce cas, une pose écartée
+   par cette seule limite est conservée si ses deux axes ne dépassent pas ceux
+   d’une pose retenue, et si sa part d’allongement directionnel ne dépasse pas
+   celle de cette pose de plus de 10 %. Ces mesures sont corrigées de l’effet
+   de la fenêtre de mesure. Une turbulence ronde élargit les deux axes et fait
+   paraître une pose floue plus ronde : sans cette garde, la pose la plus floue
+   passerait pour la meilleure. Ce repli ne dépend pas de la
    cause de l’allongement (instrument, atmosphère ou suivi) ; l’image empilée
    peut rester allongée. Un diagnostic propose une cause probable, d’après la
    variation de l’allongement dans le champ, son orientation par rapport au

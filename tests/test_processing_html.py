@@ -481,6 +481,11 @@ def test_coherent_elongation_cap_is_shown_with_its_reason() -> None:
          'elongation_cap_raised_to': 1.42, 'best_coherent_elongation': 1.37})
     assert ('<p class="warning">Plafond d’allongement cohérent relevé à 1.42 : '
             'même la meilleure pose retenue (1.37)') in html
+    assert 'relevé conservées' not in html
+    html = ProcessingHtmlReport._stellar_selection_view(
+        {'frames': frames, 'max_coherent_elongation': 1.32, 'elongation_cap_raised_to': 1.42,
+         'best_coherent_elongation': 1.37, 'elongation_cap_readmitted': 3})
+    assert 'Poses au-delà du plafond relevé conservées : 3.' in html
     html = ProcessingHtmlReport._stellar_selection_view(
         {'frames': frames, 'max_coherent_elongation': 1.32,
          'elongation_cap_raised_to': None, 'best_coherent_elongation': None})

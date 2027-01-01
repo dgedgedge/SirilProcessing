@@ -129,7 +129,7 @@ def test_coherent_elongation_cap_rejects_trailed_minority():
     report = {}
     classify_stellar_profiles(deepcopy(healthy + trailed), {}, report)
     assert report == dict(max_coherent_elongation=1.32, elongation_cap_raised_to=None,
-                          best_coherent_elongation=None)
+                          best_coherent_elongation=None, elongation_cap_readmitted=None)
     for ceiling in (0, 1.6):
         frames = deepcopy(healthy + trailed)
         classify_stellar_profiles(frames, {'stellar_profile_max_elongation': ceiling})
@@ -163,6 +163,63 @@ def test_coherent_elongation_cap_follows_a_uniformly_elongated_series():
     assert [frame['status'] for frame in one_below] == ['rejected'] * 9 + ['accepted']
 
 
+def seeing_frame(seeing2, anisotropy, window=4.0):
+    """Pose à traînée commune : covariance vraie diag(s² + D, s²), moments fenêtrés.
+
+    Comme measure_stamp, la pondération gaussienne de dispersion σw donne les
+    valeurs propres mesurées 1/(1/λ + 1/σw²) ; size = √tr et e1 en découlent.
+    """
+    major, minor = [1 / (1 / value + 1 / window**2) for value in (seeing2 + anisotropy, seeing2)]
+    e1 = (major - minor) / (major + minor)
+    elongation = float(np.sqrt(major / minor))
+    frame = measured_frame(elongation=elongation)
+    frame.update(e1=e1, size=float(np.sqrt(major + minor)), window_sigma_native=window)
+    for star in frame['stars']:
+        star['e1'] = e1
+    return frame
+
+
+def test_raised_cap_keeps_frames_sharper_on_both_axes():
+    """En régime relevé, le plafond ne rejette pas les poses les plus nettes.
+
+    Une traînée commune (D = λ1 − λ2 constant) et une turbulence variable :
+    le rapport des axes baisse quand la turbulence empire, la meilleure pose
+    est la plus floue. Les poses plus nettes, pas plus anisotropes, restent ;
+    une pose plus traînée reste rejetée. Hors relèvement, la garde ne joue pas.
+    """
+    common = [seeing_frame(2.0 + 0.25*n, 6.0) for n in range(10)]
+    extra = seeing_frame(2.5, 12.0)
+    frames, report = deepcopy(common + [extra]), {}
+    classify_stellar_profiles(frames, {}, report)
+    assert min(frame['coherent_elongation'] for frame in frames) > 1.32
+    assert report['elongation_cap_raised_to'] is not None
+    assert [frame['status'] for frame in frames] == ['accepted'] * 10 + ['rejected']
+    assert frames[-1]['reasons'] == ['elongation_cap']
+    assert report['elongation_cap_readmitted'] >= 5
+    readmitted = [frame for frame in frames if 'elongation_cap_dominated_by' in frame]
+    assert len(readmitted) == report['elongation_cap_readmitted']
+    sharpest = frames[0]
+    assert sharpest['coherent_elongation'] > report['elongation_cap_raised_to']
+    assert sharpest['status'] == 'accepted' and sharpest['reasons'] == []
+    # Sans taille ni fenêtre, la garde ne peut pas juger : plafond relevé seul.
+    bare = deepcopy(common)
+    for frame in bare:
+        del frame['size']
+    classify_stellar_profiles(bare, {}, report)
+    assert report['elongation_cap_readmitted'] == 0
+    assert bare[0]['reasons'] == ['elongation_cap']
+    # Hors relèvement, la garde ne joue pas, même pour une pose qu'elle couvrirait :
+    # même traînée (D = 2,4), turbulence meilleure, deux axes plus petits.
+    straddling = [seeing_frame(3.0 + 0.2*n, 2.4) for n in range(10)] + [seeing_frame(1.6, 2.4)]
+    classify_stellar_profiles(straddling, {}, report)
+    assert max(frame['coherent_elongation'] for frame in straddling[:10]) < 1.32
+    assert report['elongation_cap_raised_to'] is None
+    assert report['elongation_cap_readmitted'] is None
+    from lib.quality_filter import _dominating_frame
+    assert _dominating_frame(straddling[-1], straddling[:10]) is not None
+    assert straddling[-1]['reasons'] == ['elongation_cap']
+
+
 def test_filter_reports_and_logs_a_raised_elongation_cap(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -192,6 +249,7 @@ def test_filter_reports_and_logs_a_raised_elongation_cap(
     warning = [r for r in caplog.records if r.levelname == 'WARNING']
     assert len(warning) == 1 and 'relevé de 1.320 à 1.400' in warning[0].getMessage()
     assert 'cause probable : ' in warning[0].getMessage()
+    assert '0 pose(s) au-delà conservée(s)' in warning[0].getMessage()
     assert report['elongation_diagnosis']['cause'] == 'fixed'
     assert 'pose-11.fits ; allongement cohérent=1.450, plafond=1.400' in caplog.text
 

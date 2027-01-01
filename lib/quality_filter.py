@@ -348,6 +348,58 @@ MAX_COHERENT_ELONGATION = 1.32
 # rejeter viderait la sélection. Le plafond est relevé à cette pose plus cette
 # marge, qui garde les poses voisines et écarte celles qui s'en écartent.
 ELONGATION_CAP_MARGIN = 0.05
+# Plafond relevé : l'allongement étant commun, le rapport des axes baisse quand
+# la turbulence empire, et la « meilleure » pose est souvent la plus floue. Une
+# pose n'est alors pas rejetée par le plafond si une pose retenue du même
+# groupe a ses deux axes au moins aussi grands et une part anisotrope
+# (λ1 − λ2) au moins égale, à cette tolérance relative près sur cette part.
+ELONGATION_DOMINANCE_TOLERANCE = 0.10
+
+
+def _dewindowed_axes(frame: JSONReport) -> tuple[float, float] | None:
+    """Valeurs propres λ1 ≥ λ2 de la pose, corrigées de la fenêtre gaussienne.
+
+    Les moments sont pondérés par une gaussienne de dispersion σw : pour une
+    étoile gaussienne de covariance C, on mesure (C⁻¹ + σw⁻² I)⁻¹. On inverse
+    cette relation sur les valeurs propres déduites de la taille médiane
+    (√tr) et de l'ellipticité médiane. Rend None sans ces mesures, ou si une
+    valeur propre atteint σw² (correction instable).
+    """
+    try:
+        size, window = float(frame["size"]), float(frame["window_sigma_native"])
+        e = min(float(np.hypot(frame["e1"], frame["e2"])), 1 - 1e-12)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (np.isfinite(size) and np.isfinite(window) and size > 0 and window > 0):
+        return None
+    corrected = []
+    for measured in (size**2 * (1 + e) / 2, size**2 * (1 - e) / 2):
+        inverse = 1 / measured - 1 / window**2
+        if inverse <= 0:
+            return None
+        corrected.append(1 / inverse)
+    return corrected[0], corrected[1]
+
+
+def _dominating_frame(
+    frame: JSONReport, candidates: Sequence[JSONReport]
+) -> JSONReport | None:
+    """Pose retenue au moins aussi étalée sur les deux axes et aussi anisotrope."""
+    axes = _dewindowed_axes(frame)
+    if axes is None:
+        return None
+    for other in candidates:
+        reference = _dewindowed_axes(other)
+        if reference is None:
+            continue
+        if (
+            reference[0] >= axes[0]
+            and reference[1] >= axes[1]
+            and (reference[0] - reference[1]) * (1 + ELONGATION_DOMINANCE_TOLERANCE)
+            >= axes[0] - axes[1]
+        ):
+            return other
+    return None
 
 
 def coherent_elongation(e1: float, e2: float) -> float:
@@ -373,7 +425,13 @@ def classify_stellar_profiles(
     Thresholds are stored once in each returned reference; frames carry only
     its reference_id. No per-frame copy of the limits is published. When
     given, report receives the coherent elongation ceiling and, if the series
-    forced it up, the raised value and the best retained frame.
+    forced it up, the raised value, the best retained frame and the number of
+    frames kept by the dominance guard (elongation_cap_readmitted, None
+    without a raise). Only when the ceiling is raised, a frame rejected by the
+    ceiling alone is kept if a frame retained after the ceiling, in the same
+    comparison group, covers it (_dominating_frame); the kept frame gets
+    elongation_cap_dominated_by, the number of that frame. Kept frames never
+    serve as references for the others.
     """
     coefficient = float(cfg.get("stellar_profile_sigma", 3))
     if not np.isfinite(coefficient) or coefficient <= 0:
@@ -401,6 +459,7 @@ def classify_stellar_profiles(
                     key = group
                     break
             groups.setdefault(key, []).append(frame)
+    group_of = {id(frame): key for key, frames in groups.items() for frame in frames}
     references = []
     for group, frames in groups.items():
         if len(frames) < 8:
@@ -457,14 +516,35 @@ def classify_stellar_profiles(
     if ceiling and retained and min(retained) > ceiling:
         best = min(retained)
         limit = best + ELONGATION_CAP_MARGIN
+    previous_status = {}
     for frame in measured:
+        frame.pop("elongation_cap_dominated_by", None)
         if limit and frame["coherent_elongation"] > limit:
+            previous_status[id(frame)] = frame["status"]
             frame["reasons"].append("elongation_cap")
             frame["status"] = "rejected"
+    readmitted = 0
+    if best is not None:
+        # Garde de dominance, seulement en régime relevé : comparaison aux
+        # poses retenues après le plafond, dans le même groupe de référence.
+        kept = [frame for frame in measured if frame["status"] != "rejected"]
+        for frame in measured:
+            if frame["reasons"] != ["elongation_cap"]:
+                continue
+            group = group_of.get(id(frame))
+            dominating = _dominating_frame(
+                frame, [other for other in kept if group_of.get(id(other)) == group]
+            )
+            if dominating is not None:
+                frame["reasons"] = []
+                frame["status"] = previous_status[id(frame)]
+                frame["elongation_cap_dominated_by"] = dominating.get("number")
+                readmitted += 1
     if report is not None:
         report["max_coherent_elongation"] = ceiling or None
         report["elongation_cap_raised_to"] = limit if best is not None else None
         report["best_coherent_elongation"] = best
+        report["elongation_cap_readmitted"] = readmitted if best is not None else None
     return references
 
 
@@ -575,11 +655,13 @@ def filter_stellar_profiles(
             "Sélection qualité — plafond d’allongement relevé de %.3f à %.3f : la "
             "meilleure pose retenue atteint %.3f ; allongement commun à la série "
             "(instrument, atmosphère ou suivi identique sur toutes les poses), cause "
-            "probable : %s ; le stack peut rester allongé",
+            "probable : %s ; le stack peut rester allongé ; %d pose(s) au-delà "
+            "conservée(s), ni plus étalée(s) ni plus anisotrope(s) qu'une pose retenue",
             report["max_coherent_elongation"],
             report["elongation_cap_raised_to"],
             report["best_coherent_elongation"],
             (report["elongation_diagnosis"] or {}).get("label", "indéterminée"),
+            report["elongation_cap_readmitted"] or 0,
         )
     for reason, label in [
         ("r80", "étalement R80"),

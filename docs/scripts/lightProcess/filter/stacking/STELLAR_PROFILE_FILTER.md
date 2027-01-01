@@ -153,6 +153,35 @@ rester allongé. Tant qu’au moins une pose encore retenue passe sous le
 plafond, celui-ci s’applique tel quel. La marge de 0,05 est un choix, non un
 étalonnage, et ce relèvement n’a été vérifié que sur des séries synthétiques.
 
+Quand le plafond est relevé, l’allongement est commun à la série, et le
+rapport des axes mêle alors cet allongement et la turbulence. Une turbulence
+ronde de variance s² ajoute s² aux deux valeurs propres λ1 ≥ λ2 de la
+covariance : la part anisotrope λ1 − λ2 ne change pas, mais le rapport des
+axes baisse quand la turbulence empire. La meilleure valeur est donc souvent
+celle de la pose la plus floue, et le plafond relevé écarterait les poses
+plus nettes. Une garde l’évite, en régime relevé seulement : une pose que seul
+le plafond écarte est conservée si une pose retenue du même groupe de
+comparaison a ses deux valeurs propres supérieures ou égales, sans
+tolérance, et une part anisotrope λ1 − λ2 au moins égale à celle de la pose
+divisée par 1,1 (tolérance de 10 % sur cette seule part). Les références
+sont les poses non rejetées juste après l’application du plafond relevé ;
+leur liste reste fixe pendant la garde, et une pose conservée ne sert pas de
+référence aux suivantes. Les valeurs propres viennent de la taille médiane
+(√(λ1 + λ2)) et de l’ellipticité médiane de la pose. Elles sont corrigées de
+la fenêtre gaussienne de dispersion σw des moments, selon l’inversion
+λ = 1 / (1/λmesurée − 1/σw²), exacte pour une étoile gaussienne sans
+troncature ; la mesure coupe les poids à 3σw et travaille sur des pixels,
+la correction est donc approchée. Sans taille ni fenêtre, ou si une valeur
+mesurée atteint σw², la pose reste écartée. Le rapport JSON compte ces
+poses (`elongation_cap_readmitted`) et nomme pour chacune la pose retenue qui
+la couvre (`elongation_cap_dominated_by`) ; le journal et le rapport HTML en
+donnent le nombre. Hors relèvement, le plafond reste un rapport des axes : une
+traînée commune qui place la série de part et d’autre de 1,32 écarte encore
+les poses les plus nettes. Sur les séries réelles, appliquée partout, cette
+garde aurait réadmis la plupart des poses traînées d’une série dont le rejet
+améliorait la rondeur du stack ; elle est donc limitée au régime relevé. Elle
+n’a été vérifiée que sur des étoiles synthétiques.
+
 Un même défaut peut satisfaire plusieurs critères ; les logs comptent le
 retrait une seule fois, dans l’ordre R80, allongement cohérent, puis plafond.
 
@@ -274,7 +303,8 @@ comparable. Une série uniformément floue peut passer ; le plafond
 uniformément traînée n’est écartée par le plafond d’allongement cohérent que
 si au moins une pose encore retenue passe sous ce plafond ; sinon le plafond
 est relevé et seules les poses dépassant la meilleure de plus de 0,05 sont
-écartées. Le plafond ne distingue pas la cause d’un allongement commun
+écartées, sauf si une pose retenue est au moins aussi étalée et aussi
+anisotrope. Le plafond ne distingue pas la cause d’un allongement commun
 (suivi, optique ou atmosphère) ; le diagnostic n’en propose qu’une cause
 probable. La correspondance entre ce plafond et la rondeur par moments n’a été
 établie que sur une seule série d’acquisitions. Les champs denses,

@@ -1671,6 +1671,14 @@ class ProcessingHtmlReport:
                          'poses ; cause probable ci-dessous si elle est établie) : '
                          'les poses voisines de la meilleure sont conservées et le '
                          'stack peut rester allongé.</p>')
+            readmitted = payload.get('elongation_cap_readmitted')
+            if readmitted:
+                parts.append('<p>Poses au-delà du plafond relevé conservées : '
+                             + escape(str(readmitted))
+                             + '. Chacune n’est ni plus étalée sur aucun axe ni plus '
+                             'anisotrope qu’une pose retenue : en allongement commun, '
+                             'le rapport des axes baisse avec la turbulence et '
+                             'rejetterait les poses les plus nettes.</p>')
         diagnosis = payload.get('elongation_diagnosis')
         if isinstance(diagnosis, dict) and isinstance(diagnosis.get('evidence'), dict):
             evidence = diagnosis['evidence']
