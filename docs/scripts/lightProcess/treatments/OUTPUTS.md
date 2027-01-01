@@ -30,16 +30,16 @@ Voir [le pipeline commun et ses erreurs](../../postProcess/pipeline.md).
 
 | Option ou condition | Comportement |
 |---|---|
-| Calibrations existantes, sans `--force` | Réutilisation du groupe exporté, sauf reconstruction nécessaire pour retrouver le CFA natif |
+| Calibrations existantes, sans `--force` | Réutilisation du groupe exporté, toutes ses poses calibrées rejoignant le stack, sauf reconstruction nécessaire pour retrouver le CFA natif ; un dossier dont le nombre de FITS calibrés diffère du nombre de lights est recalibré |
 | `--force` | Retraitement des groupes de calibration ; chaque master flat est reconstruit une fois par exécution |
 | `--force-stacking` | Récupération sur disque des `pp_*.fit(s)` dans les dossiers calibrés des sous-sessions et reconstruction du stack combiné |
-| Stack existant compatible | Réutilisation si le rapport est terminé, les paramètres correspondent et les entrées ne sont pas plus récentes |
+| Stack existant compatible | Réutilisation si le rapport est terminé, les paramètres correspondent, les entrées ne sont pas plus récentes et la liste des poses, enregistrée dans `<nom>_combined.inputs.json` après un stack réussi, est identique ; sans cette liste, le stack est reconstruit |
 | `--keep-intermediate` | Conservation des répertoires temporaires de séquences de calibration |
 | `--purge-target` | Suppression préalable des arborescences de sortie et de travail de l’objet (masters de niveau et anciens dossiers `part_XX` compris) |
 
-La présence de calibrations suffit à permettre leur réutilisation : le cache
-de groupe n’est pas une vérification complète de tous les paramètres de
-calibration. Le cache du stack dispose, lui, de son rapport et de ses réglages.
+Des calibrations complètes, une par light, issues des mêmes darks et flats,
+suffisent à permettre leur réutilisation : le cache de groupe n’est pas une
+vérification complète de tous les paramètres de calibration. Le cache du stack dispose, lui, de son rapport et de ses réglages.
 `--force-stacking` ne signifie pas à lui seul que les calibrations sont refaites.
 Les stacks des versions antérieures du pipeline (avant la version 12) sont
 reconstruits automatiquement pour appliquer le cadrage commun natif de Siril

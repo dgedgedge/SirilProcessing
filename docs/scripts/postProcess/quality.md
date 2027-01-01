@@ -204,7 +204,8 @@ sur au plus 10 % des étoiles, la frange colorée ajoutée de 0,03
 ([`chromatic_fringes`](deconvolution.md#contrôles-dacceptation), étalonnée sur
 quatre images), l'excès d'autocorrélation de 0,02 et le rapport des pics
 stellaires de 1 ([copie décalée](deconvolution.md#stellar-ghosts), étalonnés
-sur quatre images) restent des critères heuristiques. L’incertitude
+sur deux jeux : quatre images, puis quatre pour Siril et six pour le moteur du
+projet) restent des critères heuristiques. L’incertitude
 FWHM par blocs d’étoiles de 128 pixels est diagnostique, sans nouveau rejet strict.
 
 ## Paramètres

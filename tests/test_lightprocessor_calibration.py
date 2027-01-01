@@ -1619,6 +1619,19 @@ def test_stack_is_rebuilt_after_a_calibrated_dir_is_set_aside(tmp_path):
     assert not LightProcessor._should_rebuild_stack(stack, [kept])
 
 
+def test_stack_inputs_must_match_exactly(tmp_path: Path) -> None:
+    """La réutilisation d’un stack exige la liste exacte de ses poses."""
+    stack = tmp_path / "stack_combined.fits"
+    inputs = [tmp_path / "pp_b.fit", tmp_path / "pp_a.fit"]
+    assert not LightProcessor._stack_inputs_match(stack, inputs)
+    LightProcessor._write_stack_inputs(stack, inputs)
+    assert LightProcessor._stack_inputs_match(stack, list(reversed(inputs)))
+    assert not LightProcessor._stack_inputs_match(stack, inputs[:1])
+    assert not LightProcessor._stack_inputs_match(stack, [*inputs, tmp_path / "pp_c.fit"])
+    LightProcessor._stack_inputs_path(stack).write_text("{")
+    assert not LightProcessor._stack_inputs_match(stack, inputs)
+
+
 @pytest.mark.parametrize("unreadable", [False, True])
 def test_single_calibrated_frame_fails_when_r_gb_extraction_is_expected(tmp_path, unreadable):
     """Avec un profil à extraction R/GB, une pose unique n'est pas un composite.

@@ -210,6 +210,16 @@ règles de MPS, deux images réelles ont donné les mêmes décisions que le cal
 habituel du processeur, et un rendu publié écarté d’au plus 2,6e-5. Aucun
 traitement complet n’a encore été exécuté sur un GPU Apple.
 
+L’image du fond reste en simple précision entre ces courbes, et chaque
+recalage du point noir est calculé dans cette précision, sur tous les moteurs :
+dans toutes les phases sauf la phase 4, qui n’en fait pas, sur les essais comme
+sur le rendu retenu. Le point noir et sa distance au blanc y sont arrondis
+comme les pixels, si bien qu’un pixel blanc ne dépasse pas 1 après recalage
+et qu’aucun essai n’est refusé pour un simple arrondi. Des tests le vérifient
+sur le processeur (NumPy et PyTorch) et sur CUDA, pas sur un GPU Apple. Un point
+noir assez proche de 1 pour s’y arrondir arrête l’étape, cas sans portée
+pratique ([point noir](../scripts/postProcess/auto-ghs-algorithm.md#transformation-conforme-à-siril)).
+
 Le renforcement chromatique (phase 4), facultatif et appliqué seulement quand
 la couleur finale est désactivée, calcule lui aussi en simple précision. Il
 ne fait sortir aucune couleur de [0, 1], puisque chacune ne parcourt qu’une

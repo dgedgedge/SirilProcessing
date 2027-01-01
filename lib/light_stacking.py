@@ -15,6 +15,7 @@ from astropy.io import fits
 from lib.logging_utils import log_section
 from lib.multiband_filters import R_GB_EXTRACTION_STRATEGY, STACK_SETTING_KEY
 from lib.processor import processor
+from lib.quality_filter import MAX_COHERENT_ELONGATION
 from lib.siril import Siril, SirilSequence
 from lib.type_defs import ConfigValue, JSONReport
 from lib.siril_api import command
@@ -69,6 +70,7 @@ class SessionStackingProcessor(processor):
         "max_fwhm": 0.0,
         "stellar_profile_filter": True,
         "stellar_profile_sigma": 3.0,
+        "stellar_profile_max_elongation": MAX_COHERENT_ELONGATION,
         "fwhm_reject_percent": 0.0,
         "fwhm_weighted": True,
         "fwhm_weight_max_extra": 1,
@@ -213,6 +215,17 @@ class SessionStackingProcessor(processor):
             help="Coefficient de dispersion robuste pour les profils stellaires (défaut : 3).",
         )
         parser.add_argument(
+            "--stellar-profile-max-elongation",
+            type=float,
+            default=config["stellar_profile_max_elongation"],
+            help=(
+                "Plafond absolu de l'allongement cohérent d'une pose (rapport des "
+                "axes de l'ellipticité médiane de ses étoiles) ; relevé à la "
+                "meilleure pose + 0,05 si même celle-ci le dépasse ; 0 désactive "
+                "(défaut : %(default)s)."
+            ),
+        )
+        parser.add_argument(
             "--fwhm-reject-percent",
             type=float,
             default=config["fwhm_reject_percent"],
@@ -327,6 +340,7 @@ class SessionStackingProcessor(processor):
                 "max_fwhm": args.max_fwhm,
                 "stellar_profile_filter": args.stellar_profile_filter,
                 "stellar_profile_sigma": args.stellar_profile_sigma,
+                "stellar_profile_max_elongation": args.stellar_profile_max_elongation,
                 "fwhm_reject_percent": args.fwhm_reject_percent,
                 "fwhm_weighted": args.fwhm_weighted,
                 "fwhm_weight_max_extra": args.fwhm_weight_max_extra,

@@ -552,14 +552,27 @@ sont fixes dans le code.
 Les diagnostics d'étoiles brillantes (`StellarHaloProcessor`) sont mesurés en
 σ du ciel local (MAD de l'anneau 6–8 FWHM), sur les étoiles dont le pic
 dépasse 10 σ ; leurs définitions figurent dans
-[Processeurs des contrôles](quality-processors.md#stellar-halo-processor). Les
-franges colorées (`ChromaticFringeProcessor`) sont décrites dans
-[la même page](quality-processors.md#chromatic-fringe-processor) ; le critère
-`chromatic_fringes` (raison `CHROMATIC_FRINGE_LIMIT` quand il est jugé) reste
-UNKNOWN sur une image monochrome, avec la raison `NO_JUDGEABLE_STAR`. Un diagnostic sans étoile jugeable reste UNKNOWN
-(`NO_JUDGEABLE_STAR`), sans rejet. Le seuil de frange de 0,03 sépare une
-netteté qui conserve la forme commune des canaux d'une déconvolution canal
-par canal aux franges visibles.
+[Processeurs des contrôles](quality-processors.md#stellar-halo-processor). Un
+diagnostic sans étoile jugeable reste UNKNOWN (`NO_JUDGEABLE_STAR`), sans
+rejet.
+
+<a id="chromatic-fringes"></a>
+
+**Franges colorées.** `ChromaticFringeProcessor` est décrit dans
+[Processeurs des contrôles](quality-processors.md#chromatic-fringe-processor) ;
+le critère `chromatic_fringes` (raison `CHROMATIC_FRINGE_LIMIT` quand il est
+jugé) reste UNKNOWN sur une image monochrome, avec la raison
+`NO_JUDGEABLE_STAR`. Le seuil de 0,03 sépare une netteté qui conserve la
+forme commune des canaux d'une déconvolution canal par canal aux franges
+visibles. Sur quatre images, les débruitages GraXpert et Cosmic Clarity
+n'ajoutent pas de frange (valeurs toutes négatives, de −0,019 à −0,0002 ; le
+critère ne s'y applique pas) et la netteté Cosmic Clarity va de 0,017 à
+0,094, avec un halo teinté visible à 0,059. Richardson-Lucy amorti ne
+dépasse pas 0,029 en 218 essais de sa recherche, répartis entre neuf images.
+Réserve : la couronne de mesure est fixée par la FWHM avant traitement ;
+quand les étoiles rétrécissent de 40 % ou plus, elle tombe dans leurs ailes
+et la mesure peut surestimer la frange (0,068 pour des franges peu visibles
+sur un amas globulaire).
 
 <a id="stellar-ghosts"></a>
 
@@ -585,11 +598,35 @@ Ce contrôle vise la copie de chaque étoile, au même décalage de quelques FWH
 dans toute l'image, qu'ajoute parfois le `rl` de Siril 1.4.6
 ([PSF complétée](#siril-psf-padding)). Les contrôles par étoile ne la voient
 pas : la copie est faible, tombe hors de leurs couronnes, et le catalogue
-mesure toujours une FWHM plus petite. Sur les sorties de `rl` de Siril et du
-moteur du projet de quatre images, l'excès valait au plus 0,011 sans copie et
-au moins 0,032 avec ; le rapport des pics au moins 1,006 sans copie, de 0,78 à
-1,008 avec. Le seuil de 0,02 sépare donc les deux groupes ; celui des pics,
-seul, ne les sépare pas et complète le premier. Les deux seuils sont réglables
+mesure toujours une FWHM plus petite. L'étalonnage repose sur deux jeux de
+sorties de `rl` de Siril et du moteur du projet. Le premier porte sur quatre
+images. Le second porte sur quatre images pour les sorties de Siril et sur six
+pour le moteur du projet (détail sous le tableau) :
+
+| Sorties | Excès | Rapport des pics |
+|---|---|---|
+| Premier jeu, sans copie | ≤ 0,011 | ≥ 1,006 |
+| Premier jeu, avec copie | ≥ 0,032 | 0,78 à 1,008 |
+| Second jeu, `rl` de Siril, PSF de 13 px non complétée, avec copie | 0,0143 à 0,2479 | 0,9856 à 0,9943 |
+| Second jeu, `rl` de Siril, PSF complétée à 15 px, sans copie | ≤ 0,0008 | 1,0016 à 1,0046 |
+| Second jeu, moteur du projet, 0,5 à 40 itérations équivalentes | ≤ 0,0199 | 1,13 à 5,0 |
+
+Le second jeu porte sur le tiers central des images débruitées par GraXpert.
+Le moteur du projet y a été mesuré de 0,5 à 10 itérations équivalentes sur
+six images, à 20 et 40 sur les deux où l'excès montait le plus. Dans tout le
+second jeu, Siril compris, les étoiles jugées sont des maxima locaux à au
+moins 10 σ du fond, pas les étoiles détectées par Siril ; en production, le
+contrôle apparie les étoiles détectées par Siril, et l'étalonnage du rapport
+des pics n'est pas vérifié sur cette population. Aucun critère
+ne sépare seul tous les cas : une copie forte peut garder un rapport des pics
+au-dessus de 1 (premier jeu), une copie faible un excès sous
+0,02 (0,0143, second jeu). Ensemble, ils rejettent toutes les copies mesurées
+et acceptent toutes les sorties saines. Les marges sont étroites : l'excès du
+moteur du projet atteint 0,0199 à 20 itérations équivalentes, ce qui interdit
+d'abaisser le seuil de 0,02 ; dans le second jeu, le rapport des pics vaut au
+plus 0,9943 avec copie et au moins 1,0016 pour le `rl` sain de Siril, alors
+que des copies du premier jeu dépassent 1 (jusqu'à 1,008) et ne sont
+rejetées que par l'excès. Les deux seuils sont réglables
 (`--deconvolution-max-stellar-ghost` dans ]0 ; 1],
 `--deconvolution-min-stellar-peak-ratio` dans ]0 ; 2]) ; ils valent pour les
 contrôles locaux de Siril, de Richardson-Lucy et de Cosmic Clarity, et pour le
@@ -717,8 +754,10 @@ défauts).
   image 1,5 itération alors que `γ = 0,25` s'arrêtait à 1,25.
 - La complétion de la PSF à 15 px contourne un défaut de Siril 1.4.6 dont la
   cause n'est pas établie ; une copie reste possible avec d'autres PSF.
-  Le contrôle des copies décalées, propre au projet, a été étalonné sur
-  quatre images et n'est pas validé au-delà. Son calcul est une
+  Le contrôle des copies décalées, propre au projet, a été étalonné sur les
+  deux jeux décrits [plus haut](#stellar-ghosts) (quatre images pour le
+  premier ; quatre pour les sorties de Siril et six pour le moteur du projet
+  dans le second) et n'est pas validé au-delà. Son calcul est une
   autocorrélation par FFT de l'image entière par candidat, celle de l'image
   avant étant [réutilisée](quality-processors.md). Il prend environ une
   seconde par essai sur une image de galaxie. En parallèle des autres

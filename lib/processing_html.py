@@ -672,6 +672,14 @@ class ProcessingHtmlReport:
                 'fois sa médiane et le seuil d’allongement au moins égal à 1,5. '
                 'Un coefficient plus élevé rend ces limites plus tolérantes ; '
                 'ce coefficient n’est pas un seuil directement comparé à une étoile.',
+            'stellar_profile_max_elongation — Plafond d’allongement cohérent':
+                'Plafond absolu du rapport des axes porté par l’ellipticité '
+                'médiane des étoiles de la pose. Il écarte une pose dont les '
+                'étoiles sont allongées dans une même direction (traînée, bougé), '
+                'même si beaucoup le sont. Si même la meilleure pose le dépasse, '
+                'il est relevé à son niveau plus 0,05, avec un avertissement. Des '
+                'étoiles allongées dans des directions dispersées ne le '
+                'dépassent pas. 0 désactive ce plafond.',
             'roundness_weighted — Pondération par rondeur':
                 'Accorde davantage de poids aux poses retenues dont les étoiles '
                 'sont les plus rondes. Le programme calcule un nombre entier '
@@ -823,6 +831,7 @@ class ProcessingHtmlReport:
             'Plafond FWHM': 'max_fwhm',
             'Contrôle des profils stellaires': 'stellar_profile_filter',
             'Coefficient des seuils de profils': 'stellar_profile_sigma',
+            'Plafond d’allongement cohérent': 'stellar_profile_max_elongation',
             'Pondération par rondeur': 'roundness_weighted',
             'Pondération par FWHM': 'fwhm_weighted',
         }
@@ -1254,8 +1263,8 @@ class ProcessingHtmlReport:
             group_starts.add(column)
             verdict_columns.add(column + fields.index('status'))
             column += len(fields)
-        group_starts.update((column, column + 8))
-        verdict_columns.add(column + 7)  # Verdict du contrôle des profils.
+        group_starts.update((column, column + 9))
+        verdict_columns.add(column + 8)  # Verdict du contrôle des profils.
 
         parts.append(thresholds_html)
         parts.append('<p class="quality-legend"><strong>Légende :</strong> '
@@ -1290,7 +1299,8 @@ class ProcessingHtmlReport:
                              'nbstars_filter': 'nbstars'}.get(key[0], title)
                 parts.append(vertical_header(title, group_start=field == fields[0]))
         for title in ('Groupe des seuils', 'Étoiles mesurées', 'Secteurs', 'r80 (px natifs)',
-                      'Fraction r80', 'elongation', 'Fraction elongation', 'Verdict',
+                      'Fraction r80', 'elongation', 'Fraction elongation',
+                      'Allongement cohérent', 'Verdict',
                       'Pondération par rondeur', 'Pondération par FWHM',
                       'Multiplicité totale', 'Entrées pondérées'):
             parts.append(vertical_header(title, group_start=title in ('Groupe des seuils', 'Pondération par rondeur')))
@@ -1311,7 +1321,7 @@ class ProcessingHtmlReport:
             cells.extend([group_labels[position].replace('Groupe ', ''), profile.get('stars_measured'),
                           profile.get('sectors'), profile.get('r80'), profile.get('r80_fraction'),
                           profile.get('elongation'), profile.get('elongation_fraction'),
-                          profile_status])
+                          profile.get('coherent_elongation'), profile_status])
             weighting = frame.get('weighting', {})
             weighting = weighting if isinstance(weighting, dict) else {}
             cells.extend(weighting.get(key) for key in ('roundness_multiplicity', 'fwhm_multiplicity',
@@ -1518,7 +1528,8 @@ class ProcessingHtmlReport:
             reasons = frame.get('reasons', [])
             if isinstance(reasons, list):
                 labels = {'excluded_by_siril': 'Exclusion Siril : motif détaillé non fourni',
-                          'invalid_registration': 'Diagnostic Python : mesures ou transformation invalides'}
+                          'invalid_registration': 'Diagnostic Python : mesures ou transformation invalides',
+                          'elongation_cap': 'Plafond d’allongement cohérent dépassé'}
                 reasons = ', '.join(labels.get(str(reason), str(reason)) for reason in reasons) or '—'
             measurements = frame.get('measurements', {})
             measurements = measurements if isinstance(measurements, dict) else {}
@@ -1568,6 +1579,7 @@ class ProcessingHtmlReport:
                 'nbstars_filter': 'Filtre nbstars',
                 'stellar_profile_filter': 'Contrôle des profils stellaires',
                 'stellar_profile_sigma': 'Coefficient des seuils de profils',
+                'stellar_profile_max_elongation': 'Plafond d’allongement cohérent',
                 'roundness_weighted': 'Pondération par rondeur',
                 'fwhm_weighted': 'Pondération par FWHM',
             }
@@ -1644,6 +1656,47 @@ class ProcessingHtmlReport:
         for key, label in [('enabled', 'Contrôle activé'), ('rejected', 'Rejets de profils'),
                            ('remaining', 'Restantes après ce contrôle'), ('inconclusive', 'Non concluantes')]:
             parts.append('<p>' + label + ' : ' + escape(str(payload.get(key, '?'))) + '.</p>')
+        if 'max_coherent_elongation' in payload:
+            ceiling = payload['max_coherent_elongation']
+            parts.append('<p>Plafond d’allongement cohérent : ' + escape(
+                'désactivé' if ceiling is None or ceiling == 0 else ProcessingHtmlReport._quality_value(ceiling)) + '.</p>')
+        raised, best = payload.get('elongation_cap_raised_to'), payload.get('best_coherent_elongation')
+        if raised is not None:
+            parts.append('<p class="warning">Plafond d’allongement cohérent relevé à '
+                         + escape(ProcessingHtmlReport._quality_value(raised))
+                         + ' : même la meilleure pose retenue ('
+                         + escape(ProcessingHtmlReport._quality_value(best))
+                         + ') dépassait le plafond. Allongement commun à la série '
+                         '(instrument, atmosphère ou suivi identique sur toutes les '
+                         'poses ; cause probable ci-dessous si elle est établie) : '
+                         'les poses voisines de la meilleure sont conservées et le '
+                         'stack peut rester allongé.</p>')
+            readmitted = payload.get('elongation_cap_readmitted')
+            if readmitted:
+                parts.append('<p>Poses au-delà du plafond relevé conservées : '
+                             + escape(str(readmitted))
+                             + '. Chacune n’est ni plus étalée sur aucun axe ni plus '
+                             'anisotrope qu’une pose retenue : en allongement commun, '
+                             'le rapport des axes baisse avec la turbulence et '
+                             'rejetterait les poses les plus nettes.</p>')
+        diagnosis = payload.get('elongation_diagnosis')
+        if isinstance(diagnosis, dict) and isinstance(diagnosis.get('evidence'), dict):
+            evidence = diagnosis['evidence']
+            clues = [('variabilité de l’allongement entre poses', 'amplitude_variation'),
+                     ('cohérence des orientations', 'orientation_coherence'),
+                     ('part du motif dans le champ', 'pattern_share'),
+                     ('écart à l’axe AD (°)', 'offset_east'),
+                     ('écart à l’axe Déc (°)', 'offset_north'),
+                     ('écart au zénith (°)', 'offset_zenith'),
+                     ('hauteur (°)', 'altitude')]
+            listed = '; '.join(label + ' ' + ProcessingHtmlReport._quality_value(evidence[key])
+                               for label, key in clues if evidence.get(key) is not None)
+            parts.append('<p>Cause probable de l’allongement des '
+                         + escape(str(evidence.get('frames', '?')))
+                         + ' pose(s) au-delà du plafond : '
+                         + escape(str(diagnosis.get('label', 'indéterminée')))
+                         + '. Indices : ' + escape(listed or 'aucun') + '. Ce diagnostic est '
+                         'un indice ; il ne change aucune décision.</p>')
         frames = payload.get('frames', [])
         frames = [frame for frame in frames if isinstance(frame, dict)] if isinstance(frames, list) else []
         thresholds_html, group_labels = ProcessingHtmlReport._profile_thresholds(payload.get('references'), frames)
@@ -1654,20 +1707,21 @@ class ProcessingHtmlReport:
                      '<th>Pose</th><th>Groupe des seuils</th><th>Décision</th><th>Motifs</th>'
                      '<th>Étoiles mesurées</th><th>r80 (px natifs)</th>'
                      '<th>Fraction hors seuil r80</th><th>elongation</th>'
-                     '<th>Fraction hors seuil elongation</th></tr>')
+                     '<th>Fraction hors seuil elongation</th><th>Allongement cohérent</th></tr>')
         statuses = {'inconclusive': 'NON CONCLUANTE', 'unknown': 'NON CONCLUANTE'}
         for position, frame in enumerate(frames):
             reasons = frame.get('reasons', frame.get('reason', '?'))
             if isinstance(reasons, list):
                 labels = {'excluded_by_siril': 'Exclusion Siril : motif détaillé non fourni',
-                          'invalid_registration': 'Diagnostic Python : mesures ou transformation invalides'}
+                          'invalid_registration': 'Diagnostic Python : mesures ou transformation invalides',
+                          'elongation_cap': 'Plafond d’allongement cohérent dépassé'}
                 reasons = ', '.join(labels.get(str(reason), str(reason)) for reason in reasons) or '—'
             values = [frame.get('source', '?'), group_labels[position],
                       statuses.get(frame.get('status'), frame.get('status', '?')),
                       reasons, frame.get('stars_measured', '?'),
                       frame.get('r80', '?'),
                       frame.get('r80_fraction', '?'), frame.get('elongation', '?'),
-                      frame.get('elongation_fraction', '?')]
+                      frame.get('elongation_fraction', '?'), frame.get('coherent_elongation', '?')]
             parts.append('<tr>' + ''.join('<td>' + (ProcessingHtmlReport._source_link(value, directory)
                          if index == 0 else ProcessingHtmlReport._selection_symbol(value)
                          if index == 2 else escape(ProcessingHtmlReport._quality_value(value)))
@@ -1723,6 +1777,7 @@ class ProcessingHtmlReport:
                                   'max_fwhm': 'Plafond FWHM',
                                   'stellar_profile_filter': 'Contrôle des profils stellaires',
                                   'stellar_profile_sigma': 'Coefficient des seuils de profils',
+                                  'stellar_profile_max_elongation': 'Plafond d’allongement cohérent',
                                   'roundness_weighted': 'Pondération par rondeur',
                                   'fwhm_weighted': 'Pondération par FWHM',
                                   'fwhm_filter': 'fwhm', 'roundness_filter': 'registration_roundness',

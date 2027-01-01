@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
@@ -336,19 +337,108 @@ def quality_mask(
     return mask
 
 
+# Allongement cohérent maximal d'une pose : 1,32 correspond à une rondeur de
+# 0,65 mesurée indépendamment (moments d'ordre deux des pixels du cœur, > 20 %
+# du pic), sous laquelle les étoiles sont visiblement allongées. Sans
+# dimension, il ne dépend ni de la focale ni de l'échantillonnage.
+MAX_COHERENT_ELONGATION = 1.32
+# Quand même la meilleure pose retenue dépasse le plafond, l'allongement est
+# commun à la série, de cause non déterminée (défaut fixe de l'instrument,
+# dispersion atmosphérique ou traînée de suivi présente sur toutes les poses) :
+# rejeter viderait la sélection. Le plafond est relevé à cette pose plus cette
+# marge, qui garde les poses voisines et écarte celles qui s'en écartent.
+ELONGATION_CAP_MARGIN = 0.05
+# Plafond relevé : l'allongement étant commun, le rapport des axes baisse quand
+# la turbulence empire, et la « meilleure » pose est souvent la plus floue. Une
+# pose n'est alors pas rejetée par le plafond si une pose retenue du même
+# groupe a ses deux axes au moins aussi grands et une part anisotrope
+# (λ1 − λ2) au moins égale, à cette tolérance relative près sur cette part.
+ELONGATION_DOMINANCE_TOLERANCE = 0.10
+
+
+def _dewindowed_axes(frame: JSONReport) -> tuple[float, float] | None:
+    """Valeurs propres λ1 ≥ λ2 de la pose, corrigées de la fenêtre gaussienne.
+
+    Les moments sont pondérés par une gaussienne de dispersion σw : pour une
+    étoile gaussienne de covariance C, on mesure (C⁻¹ + σw⁻² I)⁻¹. On inverse
+    cette relation sur les valeurs propres déduites de la taille médiane
+    (√tr) et de l'ellipticité médiane. Rend None sans ces mesures, ou si une
+    valeur propre atteint σw² (correction instable).
+    """
+    try:
+        size, window = float(frame["size"]), float(frame["window_sigma_native"])
+        e = min(float(np.hypot(frame["e1"], frame["e2"])), 1 - 1e-12)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (np.isfinite(size) and np.isfinite(window) and size > 0 and window > 0):
+        return None
+    corrected = []
+    for measured in (size**2 * (1 + e) / 2, size**2 * (1 - e) / 2):
+        inverse = 1 / measured - 1 / window**2
+        if inverse <= 0:
+            return None
+        corrected.append(1 / inverse)
+    return corrected[0], corrected[1]
+
+
+def _dominating_frame(
+    frame: JSONReport, candidates: Sequence[JSONReport]
+) -> JSONReport | None:
+    """Pose retenue au moins aussi étalée sur les deux axes et aussi anisotrope."""
+    axes = _dewindowed_axes(frame)
+    if axes is None:
+        return None
+    for other in candidates:
+        reference = _dewindowed_axes(other)
+        if reference is None:
+            continue
+        if (
+            reference[0] >= axes[0]
+            and reference[1] >= axes[1]
+            and (reference[0] - reference[1]) * (1 + ELONGATION_DOMINANCE_TOLERANCE)
+            >= axes[0] - axes[1]
+        ):
+            return other
+    return None
+
+
+def coherent_elongation(e1: float, e2: float) -> float:
+    """Rapport des axes porté par l'ellipticité médiane de la pose.
+
+    Avec e = (λ1 − λ2)/(λ1 + λ2), le rapport des axes vaut
+    √((1 + |e|)/(1 − |e|)). Calculé sur les médianes de e1 et e2, il reste
+    proche de 1 si les étoiles sont allongées dans des directions dispersées
+    (aberrations de champ) et suit l'allongement si elles le sont toutes dans
+    le même sens (traînée, bougé).
+    """
+    norm = min(float(np.hypot(e1, e2)), 1 - 1e-12)
+    return float(np.sqrt((1 + norm) / (1 - norm)))
+
+
 def classify_stellar_profiles(
-    measurements: list[JSONReport], cfg: ConfigMap
+    measurements: list[JSONReport], cfg: ConfigMap, report: JSONReport | None = None
 ) -> JSONReport:
     """Set profile decisions using comparable frames and spatial consensus.
 
     Thresholds are computed once, before either profile criterion rejects.
     The median/MAD assumption is that defective exposures are a minority.
     Thresholds are stored once in each returned reference; frames carry only
-    its reference_id. No per-frame copy of the limits is published.
+    its reference_id. No per-frame copy of the limits is published. When
+    given, report receives the coherent elongation ceiling and, if the series
+    forced it up, the raised value, the best retained frame and the number of
+    frames kept by the dominance guard (elongation_cap_readmitted, None
+    without a raise). Only when the ceiling is raised, a frame rejected by the
+    ceiling alone is kept if a frame retained after the ceiling, in the same
+    comparison group, covers it (_dominating_frame); the kept frame gets
+    elongation_cap_dominated_by, the number of that frame. Kept frames never
+    serve as references for the others.
     """
     coefficient = float(cfg.get("stellar_profile_sigma", 3))
     if not np.isfinite(coefficient) or coefficient <= 0:
         raise ValueError("stellar_profile_sigma doit être fini et strictement positif")
+    ceiling = float(cfg.get("stellar_profile_max_elongation", MAX_COHERENT_ELONGATION))
+    if not np.isfinite(ceiling) or (ceiling != 0 and ceiling <= 1):
+        raise ValueError("stellar_profile_max_elongation doit valoir 0 ou dépasser 1")
     groups = {}
     for frame in measurements:
         frame["reasons"] = []
@@ -369,6 +459,7 @@ def classify_stellar_profiles(
                     key = group
                     break
             groups.setdefault(key, []).append(frame)
+    group_of = {id(frame): key for key, frames in groups.items() for frame in frames}
     references = []
     for group, frames in groups.items():
         if len(frames) < 8:
@@ -409,7 +500,79 @@ def classify_stellar_profiles(
                 ):
                     frame["reasons"].append(reason)
             frame["status"] = "rejected" if frame["reasons"] else "accepted"
+    # Plafond absolu : des poses traînées peuvent passer la limite relative,
+    # qui exige 60 % d'étoiles hors seuil. Il s'applique aussi sans groupe de
+    # référence. Si même la meilleure pose encore retenue le dépasse, il est
+    # relevé pour ne pas vider la série ; le motif s'ajoute aussi à une pose
+    # déjà rejetée par un autre critère.
+    measured = []
+    for frame in measurements:
+        if "e1" in frame and "e2" in frame:
+            frame["coherent_elongation"] = coherent_elongation(frame["e1"], frame["e2"])
+            measured.append(frame)
+    limit, best = ceiling, None
+    retained = [frame["coherent_elongation"] for frame in measured
+                if frame["status"] != "rejected" and np.isfinite(frame["coherent_elongation"])]
+    if ceiling and retained and min(retained) > ceiling:
+        best = min(retained)
+        limit = best + ELONGATION_CAP_MARGIN
+    previous_status = {}
+    for frame in measured:
+        frame.pop("elongation_cap_dominated_by", None)
+        if limit and frame["coherent_elongation"] > limit:
+            previous_status[id(frame)] = frame["status"]
+            frame["reasons"].append("elongation_cap")
+            frame["status"] = "rejected"
+    readmitted = 0
+    if best is not None:
+        # Garde de dominance, seulement en régime relevé : comparaison aux
+        # poses retenues après le plafond, dans le même groupe de référence.
+        kept = [frame for frame in measured if frame["status"] != "rejected"]
+        for frame in measured:
+            if frame["reasons"] != ["elongation_cap"]:
+                continue
+            group = group_of.get(id(frame))
+            dominating = _dominating_frame(
+                frame, [other for other in kept if group_of.get(id(other)) == group]
+            )
+            if dominating is not None:
+                frame["reasons"] = []
+                frame["status"] = previous_status[id(frame)]
+                frame["elongation_cap_dominated_by"] = dominating.get("number")
+                readmitted += 1
+    if report is not None:
+        report["max_coherent_elongation"] = ceiling or None
+        report["elongation_cap_raised_to"] = limit if best is not None else None
+        report["best_coherent_elongation"] = best
+        report["elongation_cap_readmitted"] = readmitted if best is not None else None
     return references
+
+
+def _describe_elongation(frame: JSONReport, path: Path) -> None:
+    """Ajoute orientation, motif dans le champ et axes du ciel d'une pose mesurée.
+
+    Ces indices servent au seul diagnostic de cause ; un en-tête illisible ou
+    sans WCS laisse simplement les axes du ciel absents.
+    """
+    from lib.elongation_diagnosis import field_terms, orientation, sky_axes
+
+    if "e1" not in frame or "e2" not in frame:
+        return
+    frame["orientation"] = orientation(frame["e1"], frame["e2"])
+    try:
+        header = fits.getheader(path)
+    except (OSError, ValueError, fits.VerifyError):
+        return
+    try:
+        width, height = float(header["NAXIS1"]), float(header["NAXIS2"])
+    except (KeyError, TypeError, ValueError, fits.VerifyError):
+        return
+    field = field_terms(frame.get("stars", []), width, height)
+    if field is not None:
+        frame["field"] = field
+    sky = sky_axes(header)
+    if sky is not None:
+        frame["sky"] = sky
 
 
 def filter_stellar_profiles(
@@ -434,6 +597,7 @@ def filter_stellar_profiles(
     JSONReport
         Measurements, thresholds, decisions and aggregate rejection counts.
     """
+    from lib.elongation_diagnosis import diagnose_series
     from lib.stellar_quality import measure_stellar_profiles
 
     before = int(mask.sum())
@@ -473,17 +637,47 @@ def filter_stellar_profiles(
                 "Profils stellaires non mesurés : %s ; %s", image.processing_path, exc
             )
         frame["sequence_index"] = int(index)
+        _describe_elongation(frame, image.processing_path)
         report["frames"].append(frame)
-    report["references"] = classify_stellar_profiles(report["frames"], cfg)
+    report["references"] = classify_stellar_profiles(report["frames"], cfg, report)
+    report["elongation_diagnosis"] = diagnose_series(
+        report["frames"], report["max_coherent_elongation"] or 0.0)
+    if report["elongation_diagnosis"] is not None:
+        evidence = report["elongation_diagnosis"]["evidence"]
+        logging.info(
+            "Sélection qualité — cause probable de l’allongement de %d pose(s) : %s",
+            evidence["frames"], report["elongation_diagnosis"]["label"],
+        )
     references = {reference["reference_id"]: reference for reference in report["references"]}
+    ceiling = report["elongation_cap_raised_to"] or report["max_coherent_elongation"]
+    if report["elongation_cap_raised_to"] is not None:
+        logging.warning(
+            "Sélection qualité — plafond d’allongement relevé de %.3f à %.3f : la "
+            "meilleure pose retenue atteint %.3f ; allongement commun à la série "
+            "(instrument, atmosphère ou suivi identique sur toutes les poses), cause "
+            "probable : %s ; le stack peut rester allongé ; %d pose(s) au-delà "
+            "conservée(s), ni plus étalée(s) ni plus anisotrope(s) qu'une pose retenue",
+            report["max_coherent_elongation"],
+            report["elongation_cap_raised_to"],
+            report["best_coherent_elongation"],
+            (report["elongation_diagnosis"] or {}).get("label", "indéterminée"),
+            report["elongation_cap_readmitted"] or 0,
+        )
     for reason, label in [
         ("r80", "étalement R80"),
         ("elongation", "allongement cohérent"),
+        ("elongation_cap", "allongement au-delà du plafond"),
     ]:
         previous = int(mask.sum())
         for frame in report["frames"]:
             if reason in frame["reasons"] and mask[frame["sequence_index"]]:
                 mask[frame["sequence_index"]] = False
+                if reason == "elongation_cap":
+                    logging.debug(
+                        "Rejet profils stellaires — %s : %s ; allongement cohérent=%.3f, plafond=%.3f",
+                        label, frame["source"], frame["coherent_elongation"], ceiling,
+                    )
+                    continue
                 logging.debug(
                     "Rejet profils stellaires — %s : %s ; mesure=%.3f, seuil=%.3f, fraction=%.3f",
                     label,

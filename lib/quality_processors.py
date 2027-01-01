@@ -1808,9 +1808,13 @@ class StellarGhostProcessor(QualityProcessor):
     retenue : médiane du quart le plus brillant. Une netteté conserve le
     flux et resserre le cœur : le pic monte.
 
-    Calibrage (rapport sur les sorties rl de Siril et de notre moteur) :
-    excès ≤ 0,011 sans copie, ≥ 0,032 avec ; rapport des pics ≥ 1,006 sans
-    copie, 0,78 à 1,008 avec. None sans étoile appariée ou jugeable.
+    Calibrage (sorties rl de Siril et de notre moteur, deux jeux) : excès
+    ≤ 0,0199 sans copie, ≥ 0,0143 avec ; rapport des pics ≥ 1,0016
+    sans copie, 0,78 à 1,008 avec. Aucun critère ne sépare seul les deux
+    groupes ; ensemble, ils rejettent toutes les copies mesurées (détail :
+    deconvolution.md, copie décalée et pics ; second jeu mesuré sur des
+    maxima locaux, non sur les étoiles appariées par Siril). None sans
+    étoile appariée ou jugeable.
     """
 
     stage_key = 'stellar_ghosts'

@@ -240,6 +240,11 @@ def test_mosaic_accepts_cached_session_stacks(
         "_should_rebuild_stack",
         classmethod(lambda cls, *args: False),
     )
+    monkeypatch.setattr(
+        processing.LightProcessor,
+        "_stack_inputs_match",
+        classmethod(lambda cls, *args: True),
+    )
     assert run([root], '--mosaic', '--output-name', 'field') == 0
     stack.assert_not_called()
     call = mosaic.return_value.post_process.call_args.kwargs
@@ -408,9 +413,38 @@ def test_postprocess_reused_stack(
         "_should_rebuild_stack",
         classmethod(lambda cls, *args: False),
     )
+    monkeypatch.setattr(
+        processing.LightProcessor,
+        "_stack_inputs_match",
+        classmethod(lambda cls, *args: True),
+    )
     assert run([root], "--postprocess") == 0
     stack.assert_not_called()
     assert len(postprocess_calls) == 1 and postprocess_calls[0][0] == tmp_path / "out/field/02_mosaic/image.fits"
+
+
+def test_stack_with_other_inputs_is_rebuilt(
+    tmp_path: Path, pipeline: PipelineFixture, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Un stack à jour par ses dates mais fait d’autres poses est reconstruit."""
+    caplog.set_level("INFO")
+    _, run, stack, _, _ = pipeline
+    import lib.lightprocessor as processing
+    root, _ = make_session(tmp_path, "field", 0)
+    image = tmp_path / "out/field/01_calibration/stack_combined.fits"
+    image.parent.mkdir(parents=True)
+    image.touch()
+    processing.LightProcessor._write_stack_inputs(image, [tmp_path / "pp_other.fit"])
+    monkeypatch.setattr("lib.drizzle.cache_matches", lambda *args: True)
+    monkeypatch.setattr(
+        processing.LightProcessor,
+        "_should_rebuild_stack",
+        classmethod(lambda cls, *args: False),
+    )
+    run([root])
+    stack.assert_called()
+    assert "poses différentes de celles du stack existant" in caplog.text
 
 
 def test_failed_mosaic_never_postprocesses_panels(

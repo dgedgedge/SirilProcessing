@@ -368,6 +368,53 @@ def test_metadata_ignores_equinox_only_in_icrs(
         QualityReference.validate_metadata(source, candidate)
 
 
+@pytest.mark.parametrize(
+    ("key", "after_value", "rejected"),
+    [
+        ("PC2_1", 0.992628853415211, False),
+        ("A_4_0", 1.0000000000001e-15, False),
+        ("PC2_1", 0.99262885, True),
+        ("CRPIX1", 1000.001, True),
+        ("PC1_2", 1e-17, True),
+        ("A_4_0", 5e-13, True),
+        ("PC2_1", None, True),
+        ("B_2_0", 1e-6, True),
+        ("CRVAL1A", 10.0, True),
+        ("CUNIT1", "arcsec", True),
+        ("CROTA2", 1.0, True),
+        ("LONPOLE", 0.0, True),
+        ("PSFTYPE", "MOFFAT", False),
+        ("CDATE", "2026-12-29", False),
+        ("CTYPE1", "RA---SIN", True),
+    ],
+)
+def test_metadata_tolerates_only_rounding_of_numeric_wcs(
+    tmp_path: Path, key: str, after_value: float | str | None, rejected: bool,
+) -> None:
+    """Arrondi relatif accepté ; vrai écart, terme nul ou SIP minuscule modifié,
+    clé WCS retirée ou ajoutée, texte changé refusés ; clé hors WCS ajoutée admise."""
+    from astropy.io import fits as _fits
+    from lib.restoration_quality import QualityReference
+
+    data = np.zeros((4, 4), np.float32)
+    values = {
+        "CTYPE1": "RA---TAN-SIP", "CRPIX1": 1000.0, "PC1_2": 0.0,
+        "PC2_1": 0.99262885341521, "A_4_0": 1e-15,
+    }
+    before = _fits.Header(values)
+    changed = {**values, key: after_value}
+    after = _fits.Header({k: v for k, v in changed.items() if v is not None})
+    source, candidate = tmp_path / "source.fits", tmp_path / "candidate.fits"
+    _fits.writeto(source, data, before)
+    _fits.writeto(candidate, data, after)
+
+    if rejected:
+        with pytest.raises(ValueError, match="WCS"):
+            QualityReference.validate_metadata(source, candidate)
+    else:
+        QualityReference.validate_metadata(source, candidate)
+
+
 @pytest.mark.parametrize(('kind', 'tolerance'), [('cuda', 1e-5), ('mps', 5e-3)])
 def test_mask_blurs_on_tensor_path_keep_masks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, tolerance: float,

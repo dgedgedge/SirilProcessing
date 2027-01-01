@@ -425,10 +425,13 @@ def assess_quality(
     ``dark_halos``, ``bright_rings``, ``ring_rebounds``, ``flat_rings`` et
     ``chromatic_fringes`` sont des artefacts : ils arrêtent la montée du pas.
     ``max_stellar_ghost`` borne l'excès d'autocorrélation du champ d'étoiles
-    (copie décalée de chaque étoile, StellarGhostProcessor) : 0,02 sépare les
-    sorties saines (≤ 0,011) des copies de rl de Siril 1.4.6 (≥ 0,032).
+    (copie décalée de chaque étoile, StellarGhostProcessor) : 0,02 borne
+    les sorties saines mesurées (≤ 0,0199) ; une copie faible de rl de
+    Siril 1.4.6 reste dessous (0,0143).
     ``min_stellar_peak_ratio`` exige que le pic médian du quart brillant ne
-    baisse pas : une netteté qui conserve le flux le fait monter. Les motifs
+    baisse pas : une netteté qui conserve le flux le fait monter, une copie
+    le fait le plus souvent baisser (≤ 0,9943 sur le second jeu ; jusqu'à
+    1,008 sur le premier, rejetées par l'excès). Les motifs
     ``stellar_ghosts`` et ``stellar_peak_loss`` sont des artefacts.
     Une
     mesure absente (aucune étoile jugeable) reste UNKNOWN dans les critères,
