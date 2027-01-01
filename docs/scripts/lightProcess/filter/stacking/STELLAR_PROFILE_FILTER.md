@@ -242,10 +242,12 @@ physique.
 | `--stellar-profile-sigma` | `3` | Coefficient robuste, fini et strictement positif |
 | `--stellar-profile-max-elongation` | `1.32` | Plafond absolu de l’allongement cohérent, relevé si toutes les poses retenues le dépassent ; 0 le désactive, sinon il doit dépasser 1 |
 
-Une erreur de lecture, un manque d’étoiles ou de poses de référence est
-**non concluant** : ce contrôle ne rejette pas la pose sur cette seule base.
-Le bilan indique le nombre de résultats non concluants, qui restent détaillés
-dans le rapport.
+Une erreur de lecture ou un manque d’étoiles rend la mesure **non
+concluante** : ce contrôle ne rejette pas la pose sur cette seule base. Un
+groupe de moins de huit poses mesurées ne permet pas les rejets relatifs,
+mais le plafond absolu d’allongement cohérent s’applique à ses poses, avec
+le relèvement décrit plus haut. Le bilan indique le nombre de résultats non
+concluants, qui restent détaillés dans le rapport.
 
 ## Rapports et validation
 
